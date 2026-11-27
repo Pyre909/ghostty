@@ -559,7 +559,8 @@ pub const App = struct {
     /// of where the core may hold a lock. One that cannot be posted is
     /// kept for `run` to ask about (`Window.occlusion_pending`).
     fn postOcclusion(window: *Window) void {
-        if (win32.PostMessageW(window.hwnd, WM_GHOSTTY_OCCLUSION, 0, 0).toBool()) return;
+        const fails = if (builtin.is_test) if (test_post_fails) |f| f(window.hwnd) else false else false;
+        if (!fails and win32.PostMessageW(window.hwnd, WM_GHOSTTY_OCCLUSION, 0, 0).toBool()) return;
         log.warn("cannot post a cloak or lock change err={}", .{win32.GetLastError()});
         window.occlusion_pending = true;
     }
@@ -5814,8 +5815,8 @@ pub fn postTeardown(hwnd: win32.HWND, closing: *bool) void {
     closing.* = false;
 }
 
-/// For tests: whether `postTeardown` fails for a window, as it does for
-/// all when the queue is full.
+/// For tests: whether `postTeardown` and `App.postOcclusion` fail for a
+/// window, as they do for all when the queue is full.
 pub var test_post_fails: if (builtin.is_test) ?*const fn (win32.HWND) bool else void =
     if (builtin.is_test) null else {};
 
@@ -10999,6 +11000,27 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
         defer made.discard();
         try std.testing.expect(!made.unseen());
     }
+
+    // An unlock that cannot be posted to the frame, as with its queue
+    // full: kept for `run` to ask about.
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    const PostFails = struct {
+        fn all(_: win32.HWND) bool {
+            return true;
+        }
+    };
+    defer test_post_fails = null;
+    test_post_fails = &PostFails.all;
+    Told.sent(&app, win32.WTS_SESSION_UNLOCK);
+    test_post_fails = null;
+    testPump();
+    try std.testing.expect(window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.syncDeferredOcclusion();
+    try std.testing.expect(!window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
     // An unlock whose message never came: the frame asks Windows as it
     // is activated, so the terminal a user comes back to draws. No
