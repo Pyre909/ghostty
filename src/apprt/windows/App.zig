@@ -10870,6 +10870,13 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     window.selectTab(1);
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    // A frame made now is unseen from the start: no message tells it
+    // of a lock that came before it.
+    {
+        const made = try Window.createBare(&app, .normal, false);
+        defer made.discard();
+        try std.testing.expect(made.unseen());
+    }
     Told.sent(&app, 1);
     testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
@@ -10913,6 +10920,11 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     Told.sent(&app, win32.WTS_SESSION_UNLOCK);
     testPump();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    {
+        const made = try Window.createBare(&app, .normal, false);
+        defer made.discard();
+        try std.testing.expect(!made.unseen());
+    }
 }
 
 test "win32: a cloaked frame's event reaches that frame, and not another" {

@@ -1288,6 +1288,9 @@ pub fn createBare(app: *App, kind: Kind, transparent: bool) !*Window {
         .quick = kind == .quick,
         .quick_return = null,
         .hidden = .no,
+        // A frame made behind the lock screen, as by a program's request
+        // or a global key, is told of no lock: it was before it.
+        .locked = app.session_locked,
         .quick_animation = null,
         .modal_loops = .{},
         .step_drag = null,
