@@ -119,7 +119,7 @@ pub const WM_GHOSTTY_RENDER_LEFT: win32.UINT = win32.WM_APP + 8;
 /// `handoffRequests` records.
 pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
 /// Posted to a frame by the cloak hook (`App.cloakEvent`) when DWM stops
-/// or starts showing it; its handler asks DWM which (`Window.cloakAsked`).
+/// or starts showing it; its handler asks DWM which (`Window.occlusionAsked`).
 pub const WM_GHOSTTY_CLOAK: win32.UINT = win32.WM_APP + 10;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
@@ -500,7 +500,7 @@ pub const App = struct {
 
     /// Have Windows tell this thread when DWM stops or starts showing one
     /// of its windows, so that a frame on another virtual desktop stops
-    /// its terminals drawing (`Window.cloakChanged`): there is no window
+    /// its terminals drawing (`Window.occlusionChanged`): there is no window
     /// message for it. Without the hook, logged, they draw as if seen.
     pub fn watchCloaks(self: *App) void {
         std.debug.assert(cloak_watch == null);
@@ -533,8 +533,8 @@ pub const App = struct {
     /// terminal's renderer state locked. Telling the terminals from here
     /// would take that lock again, on the thread that holds it. So this
     /// only posts, and the frame asks DWM from the message loop
-    /// (`Window.cloakAsked`). An event that cannot be posted is kept for
-    /// `run` to ask about (`Window.cloak_pending`).
+    /// (`Window.occlusionAsked`). An event that cannot be posted is kept for
+    /// `run` to ask about (`Window.occlusion_pending`).
     fn cloakEvent(
         _: win32.HWINEVENTHOOK,
         _: win32.DWORD,
@@ -550,7 +550,7 @@ pub const App = struct {
             if (window.hwnd != hwnd) continue;
             if (!win32.PostMessageW(window.hwnd, WM_GHOSTTY_CLOAK, 0, 0).toBool()) {
                 log.warn("cannot post a cloak change err={}", .{win32.GetLastError()});
-                window.cloak_pending = true;
+                window.occlusion_pending = true;
             }
             return;
         }
@@ -567,23 +567,23 @@ pub const App = struct {
     /// WM_WTSSESSION_CHANGE: the session was locked or unlocked, or
     /// something else of it changed, which is nothing to a terminal.
     /// Every frame works out again whether its terminals can be seen
-    /// (`Window.cloakAsked`), now or once the core may be told.
+    /// (`Window.occlusionAsked`), now or once the core may be told.
     pub fn sessionChanged(self: *App, what: win32.WPARAM) void {
         self.session_locked = switch (what) {
             win32.WTS_SESSION_LOCK => true,
             win32.WTS_SESSION_UNLOCK => false,
             else => return,
         };
-        for (self.windows.items) |window| window.cloakAsked();
+        for (self.windows.items) |window| window.occlusionAsked();
     }
 
-    /// Have every frame whose cloak could not be read where it changed
-    /// ask DWM now (`Window.cloakAsked`). Called by `run`, where
-    /// `canReenterCore` holds. The list cannot change during the loop:
+    /// Have every frame whose cloak or lock could not be read where it
+    /// changed read both now (`Window.occlusionAsked`). Called by `run`,
+    /// where `canReenterCore` holds. The list cannot change during the loop:
     /// telling a terminal whether it can be seen opens and closes nothing.
-    fn syncDeferredCloaks(self: *App) void {
+    fn syncDeferredOcclusion(self: *App) void {
         for (self.windows.items) |window| {
-            if (window.cloak_pending) window.cloakAsked();
+            if (window.occlusion_pending) window.occlusionAsked();
         }
     }
 
@@ -1911,8 +1911,9 @@ pub const App = struct {
             // And IME work that could not run where it arose (Surface.syncIme).
             self.syncDeferredIme();
 
-            // And a frame's cloak a prompt held back (Window.cloakAsked).
-            self.syncDeferredCloaks();
+            // And what a prompt held back of a frame's cloak or the
+            // session's lock (Window.occlusionAsked).
+            self.syncDeferredOcclusion();
 
             // And a focus move the core asked for outside a key callback,
             // and the work it asked for from inside its frames
@@ -10757,11 +10758,11 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
     try std.testing.expect(!window.cloaked);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
     app.prompt_depth = 0;
-    app.syncDeferredCloaks();
+    app.syncDeferredOcclusion();
     try std.testing.expect(window.cloaked);
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
-    app.syncDeferredCloaks();
-    try std.testing.expect(!window.cloak_pending);
+    app.syncDeferredOcclusion();
+    try std.testing.expect(!window.occlusion_pending);
     try Seen.cloak(window, false);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
@@ -10833,7 +10834,7 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     app.sessionChanged(win32.WTS_SESSION_UNLOCK);
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     app.prompt_depth = 0;
-    app.syncDeferredCloaks();
+    app.syncDeferredOcclusion();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
     // Cloaked while locked: the unlock alone shows nothing.

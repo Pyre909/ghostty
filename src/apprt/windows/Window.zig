@@ -231,17 +231,19 @@ hidden: Hidden,
 /// DWM does not show the frame (DWMWA_CLOAKED), as it does not show one on
 /// a virtual desktop other than the current one: its terminals are told
 /// they cannot be seen (`Surface.reportOcclusion`), as macOS tells those
-/// of a window on another Space. Read from DWM each time (`cloakChanged`).
+/// of a window on another Space. Read from DWM each time
+/// (`occlusionChanged`).
 cloaked: bool = false,
 
 /// What the terminals were last told of the session (`App.session_locked`),
 /// as `cloaked` is what they were told of DWM.
 locked: bool = false,
 
-/// DWM's answer or the session's lock may have changed and has not been read: the change came
-/// where the core could not be told (`cloakAsked`), or its message could
-/// not be posted (`App.cloakEvent`). `App.run` asks again.
-cloak_pending: bool = false,
+/// DWM's answer or the session's lock may have changed and has not been
+/// read: the change came where the core could not be told
+/// (`occlusionAsked`), or its message could not be posted
+/// (`App.cloakEvent`). `App.run` asks again.
+occlusion_pending: bool = false,
 
 /// This window's share of `App.modal_loop_depth`; see `ModalLoops`.
 modal_loops: ModalLoops,
@@ -519,25 +521,32 @@ fn showTab(self: *Window) void {
     if (self.tab().focused) |surface| self.giveFocus(surface);
 }
 
+/// Whether nothing of the frame is on the screen, whatever its layout
+/// shows: the one thing a terminal asks of its window
+/// (`Surface.reportOcclusion`), as GTK's asks `windowSuspended`.
+pub fn unseen(self: *const Window) bool {
+    return self.cloaked or self.locked;
+}
+
 /// DWM may have started or stopped showing the frame (WM_GHOSTTY_CLOAK,
 /// WM_ACTIVATE), or the session been locked or unlocked
-/// (`App.sessionChanged`): read which (`cloakChanged`), unless the core cannot be
-/// entered now (`App.canReenterCore`), as under a prompt, whose loop
-/// dispatches both messages with a core frame beneath it. Then `App.run`
-/// asks again once it can (`cloak_pending`), as it does for the mouse
-/// and the IME.
-pub fn cloakAsked(self: *Window) void {
-    self.cloak_pending = !self.app.canReenterCore();
-    if (!self.cloak_pending) self.cloakChanged();
+/// (`App.sessionChanged`): read which (`occlusionChanged`), unless the
+/// core cannot be entered now (`App.canReenterCore`), as under a prompt,
+/// whose loop dispatches both messages with a core frame beneath it.
+/// Then `App.run` asks again once it can (`occlusion_pending`), as it
+/// does for the mouse and the IME.
+pub fn occlusionAsked(self: *Window) void {
+    self.occlusion_pending = !self.app.canReenterCore();
+    if (!self.occlusion_pending) self.occlusionChanged();
 }
 
 /// Ask DWM whether it shows the frame, and tell every terminal if that
-/// or the session's lock changed. Called where the core may be told (`cloakAsked`).
-/// The answer is DWM's now, whatever the event said, so one that comes
+/// or the session's lock changed. Called where the core may be told
+/// (`occlusionAsked`). The answer is DWM's now, whatever the event said, so one that comes
 /// late or twice does no harm. A query that fails counts as shown: a
 /// terminal drawing unseen costs a little, one not drawing in sight is
 /// broken.
-fn cloakChanged(self: *Window) void {
+fn occlusionChanged(self: *Window) void {
     var why: win32.DWORD = 0;
     const hr = win32.DwmGetWindowAttribute(self.hwnd, win32.DWMWA_CLOAKED, &why, @sizeOf(win32.DWORD));
     const cloaked = hr >= 0 and why != 0;
@@ -2272,7 +2281,7 @@ fn handleMessage(
         },
 
         WM_GHOSTTY_CLOAK => {
-            self.cloakAsked();
+            self.occlusionAsked();
             return 0;
         },
 
@@ -2426,12 +2435,12 @@ fn handleMessage(
         // Activated: read whether the frame is cloaked again. An event is
         // not certain to arrive (`App.watchCloaks`), and a terminal left
         // believing it cannot be seen stays as it last drew. Not read
-        // under a prompt, whose loop can deliver this too (`cloakAsked`).
+        // under a prompt, whose loop can deliver this too (`occlusionAsked`).
         win32.WM_ACTIVATE => if (@as(u16, @truncate(wparam)) == win32.WA_INACTIVE) {
             const to: ?win32.HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
             CommandPalette.deactivated(self, to);
             if (self.quick) self.quickDeactivated(to);
-        } else self.cloakAsked(),
+        } else self.occlusionAsked(),
 
         // The caption stays active while the command palette, a pop-up
         // of the frame's, is activated, as a menu keeps it: the palette
