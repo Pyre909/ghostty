@@ -119,7 +119,8 @@ pub const WM_GHOSTTY_RENDER_LEFT: win32.UINT = win32.WM_APP + 8;
 /// `handoffRequests` records.
 pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
 /// Posted to a frame by the cloak hook (`App.cloakEvent`) when DWM stops
-/// or starts showing it; its handler asks DWM which (`Window.occlusionAsked`).
+/// or starts showing it, and by `App.sessionChanged` when the session is
+/// locked or unlocked; its handler reads both (`Window.occlusionAsked`).
 pub const WM_GHOSTTY_CLOAK: win32.UINT = win32.WM_APP + 10;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
@@ -533,8 +534,7 @@ pub const App = struct {
     /// terminal's renderer state locked. Telling the terminals from here
     /// would take that lock again, on the thread that holds it. So this
     /// only posts, and the frame asks DWM from the message loop
-    /// (`Window.occlusionAsked`). An event that cannot be posted is kept for
-    /// `run` to ask about (`Window.occlusion_pending`).
+    /// (`postOcclusion`).
     fn cloakEvent(
         _: win32.HWINEVENTHOOK,
         _: win32.DWORD,
@@ -548,12 +548,19 @@ pub const App = struct {
         const watch = cloak_watch orelse return;
         for (watch.app.windows.items) |window| {
             if (window.hwnd != hwnd) continue;
-            if (!win32.PostMessageW(window.hwnd, WM_GHOSTTY_CLOAK, 0, 0).toBool()) {
-                log.warn("cannot post a cloak change err={}", .{win32.GetLastError()});
-                window.occlusion_pending = true;
-            }
+            postOcclusion(window);
             return;
         }
+    }
+
+    /// Have `window` read its cloak and the session's lock from the
+    /// message loop (`Window.occlusionAsked`), for a change Windows tells
+    /// of where the core may hold a lock. One that cannot be posted is
+    /// kept for `run` to ask about (`Window.occlusion_pending`).
+    fn postOcclusion(window: *Window) void {
+        if (win32.PostMessageW(window.hwnd, WM_GHOSTTY_CLOAK, 0, 0).toBool()) return;
+        log.warn("cannot post a cloak or lock change err={}", .{win32.GetLastError()});
+        window.occlusion_pending = true;
     }
 
     /// Have Windows tell the app when the session is locked and unlocked
@@ -566,15 +573,18 @@ pub const App = struct {
 
     /// WM_WTSSESSION_CHANGE: the session was locked or unlocked, or
     /// something else of it changed, which is nothing to a terminal.
-    /// Every frame works out again whether its terminals can be seen
-    /// (`Window.occlusionAsked`), now or once the core may be told.
+    /// Windows sends this, it does not post it, so it also comes where
+    /// the thread waits for a message it sent, as a cloak event does
+    /// (`cloakEvent`): the lock is only recorded here, and every frame
+    /// works out from the message loop whether its terminals can be seen
+    /// (`postOcclusion`).
     pub fn sessionChanged(self: *App, what: win32.WPARAM) void {
         self.session_locked = switch (what) {
             win32.WTS_SESSION_LOCK => true,
             win32.WTS_SESSION_UNLOCK => false,
             else => return,
         };
-        for (self.windows.items) |window| window.occlusionAsked();
+        for (self.windows.items) |window| postOcclusion(window);
     }
 
     /// Have every frame whose cloak or lock could not be read where it
@@ -10834,38 +10844,74 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     window.selectTab(0);
     try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
 
+    // As Windows sends it: to the app's own window, with the session's
+    // id, which is no part of the answer. The lock is recorded there and
+    // nothing told, for it comes also where the core waits with a
+    // terminal locked; the message loop tells.
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    const Told = struct {
+        fn sent(to: *const App, what: win32.WPARAM) void {
+            _ = App.wndProc(to.msg_hwnd, win32.WM_WTSSESSION_CHANGE, what, 3);
+        }
+    };
+
     // A console connecting (WTS_CONSOLE_CONNECT) is no lock.
-    app.sessionChanged(1);
+    Told.sent(&app, 1);
+    testPump();
+    try std.testing.expect(!app.session_locked);
     try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
 
     // Locked, and laid out while locked: unseen.
-    app.sessionChanged(win32.WTS_SESSION_LOCK);
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    try std.testing.expect(app.session_locked);
+    try std.testing.expect(!window.locked);
+    try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     window.selectTab(1);
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
-    app.sessionChanged(1);
+    Told.sent(&app, 1);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
 
-    // Unlocked under a prompt, as when one was left open: told once
+    // Unlocked under a prompt, as when one was left open, whose loop
+    // dispatches the message with a core frame beneath it: told once
     // `run` may tell the core. The tab that shows now is seen.
     app.prompt_depth = 1;
-    app.sessionChanged(win32.WTS_SESSION_UNLOCK);
+    Told.sent(&app, win32.WTS_SESSION_UNLOCK);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     app.prompt_depth = 0;
     app.syncDeferredOcclusion();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
+    // Under a prompt with no core frame beneath it, output goes on: the
+    // lock and the unlock are told from its loop.
+    app.prompt_depth = 1;
+    app.unframed_prompt = true;
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    Told.sent(&app, win32.WTS_SESSION_UNLOCK);
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    app.prompt_depth = 0;
+    app.unframed_prompt = false;
+
     // Cloaked while locked: the unlock alone shows nothing.
-    app.sessionChanged(win32.WTS_SESSION_LOCK);
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     for ([_]win32.DWORD{ 1, 0 }) |value| {
         const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
         try std.testing.expect(hr >= 0);
-        app.sessionChanged(if (value == 1) win32.WTS_SESSION_UNLOCK else win32.WTS_SESSION_LOCK);
+        Told.sent(&app, if (value == 1) win32.WTS_SESSION_UNLOCK else win32.WTS_SESSION_LOCK);
+        testPump();
         try std.testing.expectEqual(value == 1, window.cloaked);
         try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     }
-    app.sessionChanged(win32.WTS_SESSION_UNLOCK);
+    Told.sent(&app, win32.WTS_SESSION_UNLOCK);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 }
 
