@@ -587,8 +587,6 @@ pub const SetEnvironmentVariableW = internal_os.windows.exp.kernel32.SetEnvironm
 /// Milliseconds since the system started.
 /// https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64
 pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
-pub extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) DWORD;
-pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) DWORD;
 /// "On systems that run Windows XP or later, the function will always
 /// succeed and will thus never return zero."
 /// https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter

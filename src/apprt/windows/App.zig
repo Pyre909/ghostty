@@ -500,8 +500,8 @@ pub const App = struct {
             win32.EVENT_OBJECT_UNCLOAKED,
             null,
             &cloakEvent,
-            win32.GetCurrentProcessId(),
-            win32.GetCurrentThreadId(),
+            std.os.windows.GetCurrentProcessId(),
+            std.os.windows.GetCurrentThreadId(),
             win32.WINEVENT_OUTOFCONTEXT,
         ) orelse {
             log.warn("SetWinEventHook failed: windows on other desktops draw err={}", .{win32.GetLastError()});
