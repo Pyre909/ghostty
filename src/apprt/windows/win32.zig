@@ -999,6 +999,17 @@ pub extern "dwmapi" fn DwmSetWindowAttribute(
 ) callconv(.winapi) HRESULT;
 /// dwmapi.h, from Windows 10 20H1 (build 19041).
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
+/// Have `hwnd` posted WM_WTSSESSION_CHANGE; with NOTIFY_FOR_THIS_SESSION,
+/// for this session's changes alone. Undone before the window is
+/// destroyed.
+/// https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification
+pub extern "wtsapi32" fn WTSRegisterSessionNotification(hwnd: HWND, flags: DWORD) callconv(.winapi) BOOL;
+pub extern "wtsapi32" fn WTSUnRegisterSessionNotification(hwnd: HWND) callconv(.winapi) BOOL;
+pub const NOTIFY_FOR_THIS_SESSION: DWORD = 0;
+/// wParam is what changed (WTS_*), lParam the session's id (winuser.h).
+pub const WM_WTSSESSION_CHANGE: UINT = 0x02B1;
+pub const WTS_SESSION_LOCK: WPARAM = 7;
+pub const WTS_SESSION_UNLOCK: WPARAM = 8;
 /// https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetwindowattribute
 pub extern "dwmapi" fn DwmGetWindowAttribute(
     hwnd: HWND,

@@ -477,6 +477,12 @@ pub const App = struct {
     /// tests this one alone (`handoff.Context`).
     handoff_context: handoff.Context,
 
+    /// The session is locked: nothing of it is on the screen, and no
+    /// terminal can be seen (`sessionChanged`). Unlocked as far as is
+    /// known at the start: an app started in a locked session draws
+    /// until the unlock says so.
+    session_locked: bool,
+
     /// The runtime's window procedures and `dispatch` calls on this
     /// thread's stack. A message another thread or process sends is
     /// handled wherever this thread waits for one it sent, or for a COM
@@ -548,6 +554,27 @@ pub const App = struct {
             }
             return;
         }
+    }
+
+    /// Have Windows tell the app when the session is locked and unlocked
+    /// (WM_WTSSESSION_CHANGE), so that no terminal draws behind the lock
+    /// screen. Without it, logged, they draw as if seen.
+    fn watchSession(self: *App) void {
+        if (win32.WTSRegisterSessionNotification(self.msg_hwnd, win32.NOTIFY_FOR_THIS_SESSION).toBool()) return;
+        log.warn("WTSRegisterSessionNotification failed: a locked session draws err={}", .{win32.GetLastError()});
+    }
+
+    /// WM_WTSSESSION_CHANGE: the session was locked or unlocked, or
+    /// something else of it changed, which is nothing to a terminal.
+    /// Every frame works out again whether its terminals can be seen
+    /// (`Window.cloakAsked`), now or once the core may be told.
+    pub fn sessionChanged(self: *App, what: win32.WPARAM) void {
+        self.session_locked = switch (what) {
+            win32.WTS_SESSION_LOCK => true,
+            win32.WTS_SESSION_UNLOCK => false,
+            else => return,
+        };
+        for (self.windows.items) |window| window.cloakAsked();
     }
 
     /// Have every frame whose cloak could not be read where it changed
@@ -1386,6 +1413,7 @@ pub const App = struct {
             .search_hide = null,
             .quit = false,
             .quit_timer = .off,
+            .session_locked = false,
             .ticking = false,
             .prompt_depth = 0,
             .unframed_prompt = false,
@@ -1432,6 +1460,7 @@ pub const App = struct {
         self.undo.configure(self, &self.config);
         self.updater.configure(self.config.@"auto-update");
         self.watchCloaks();
+        self.watchSession();
     }
 
     pub fn terminate(self: *App) void {
@@ -1477,6 +1506,7 @@ pub const App = struct {
             store.close();
         }
 
+        _ = win32.WTSUnRegisterSessionNotification(self.msg_hwnd);
         _ = win32.DestroyWindow(self.msg_hwnd);
         unregisterClasses(self.hinstance);
         self.config.deinit();
@@ -5620,6 +5650,11 @@ pub const App = struct {
                 return 0;
             },
 
+            win32.WM_WTSSESSION_CHANGE => {
+                self.sessionChanged(wparam);
+                return 0;
+            },
+
             WM_GHOSTTY_HANDOFF => {
                 self.handoffRequests();
                 return 0;
@@ -6570,6 +6605,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.window_theme_override = .config;
     app.modal_loop_depth = 0;
     app.terminating = false;
+    app.session_locked = false;
     app.ticking = false;
     app.prompt_depth = 0;
     app.unframed_prompt = false;
@@ -10741,6 +10777,77 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
         try std.testing.expectEqual(value != 0, window.cloaked);
         try std.testing.expectEqual([2]bool{ false, value == 0 }, Seen.visible);
     }
+}
+
+test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's after the unlock" {
+    // Nothing of a locked session is on the screen. Windows tells of
+    // the lock and the unlock by a message, and of much else about the
+    // session by the same one.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var panes: [2]?*Surface = @splat(null);
+        var visible: [2]bool = @splat(true);
+        fn occlusion(surface: *Surface, v: bool) void {
+            for (&panes, &visible) |pane, *seen| {
+                if (pane == surface) seen.* = v;
+            }
+        }
+    };
+    Surface.test_occlusion = &Seen.occlusion;
+    defer Surface.test_occlusion = null;
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    const b = try testTab(&app, window);
+    Seen.panes = .{ a, b };
+    Seen.visible = @splat(true);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.selectTab(1);
+    window.selectTab(0);
+    try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
+
+    // A console connecting (WTS_CONSOLE_CONNECT) is no lock.
+    app.sessionChanged(1);
+    try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
+
+    // Locked, and laid out while locked: unseen.
+    app.sessionChanged(win32.WTS_SESSION_LOCK);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    window.selectTab(1);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.sessionChanged(1);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+
+    // Unlocked under a prompt, as when one was left open: told once
+    // `run` may tell the core. The tab that shows now is seen.
+    app.prompt_depth = 1;
+    app.sessionChanged(win32.WTS_SESSION_UNLOCK);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.prompt_depth = 0;
+    app.syncDeferredCloaks();
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+
+    // Cloaked while locked: the unlock alone shows nothing.
+    app.sessionChanged(win32.WTS_SESSION_LOCK);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    for ([_]win32.DWORD{ 1, 0 }) |value| {
+        const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
+        try std.testing.expect(hr >= 0);
+        app.sessionChanged(if (value == 1) win32.WTS_SESSION_UNLOCK else win32.WTS_SESSION_LOCK);
+        try std.testing.expectEqual(value == 1, window.cloaked);
+        try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    }
+    app.sessionChanged(win32.WTS_SESSION_UNLOCK);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 }
 
 test "win32: a cloaked frame's event reaches that frame, and not another" {

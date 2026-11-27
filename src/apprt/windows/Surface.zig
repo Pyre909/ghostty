@@ -2444,14 +2444,15 @@ pub const Surface = struct {
     }
 
     /// Tell the core and the progress bar whether this terminal can be
-    /// seen: its window's layout shows it (`shown`) and DWM shows its
-    /// frame (`Window.cloaked`). Worked out from both each time, as GTK
-    /// does from its two (`updateOcclusion`), and never passed on from
+    /// seen: its window's layout shows it (`shown`), DWM shows its
+    /// frame (`Window.cloaked`) and the session is not locked
+    /// (`Window.locked`). Worked out from all each time, as GTK does
+    /// from its two (`updateOcclusion`), and never passed on from
     /// one: a layout of a frame on another virtual desktop would start
     /// its terminals drawing, and the frame's return would start a
     /// hidden tab's.
     pub fn reportOcclusion(self: *Surface) void {
-        const visible = self.shown and !self.window.cloaked;
+        const visible = self.shown and !self.window.cloaked and !self.window.locked;
         if (builtin.is_test) if (test_occlusion) |seen| seen(self, visible);
         ProgressBar.occlusionChanged(self, visible);
         const core_surface = self.liveCore() orelse return;

@@ -234,7 +234,11 @@ hidden: Hidden,
 /// of a window on another Space. Read from DWM each time (`cloakChanged`).
 cloaked: bool = false,
 
-/// DWM's answer may have changed and has not been read: the change came
+/// What the terminals were last told of the session (`App.session_locked`),
+/// as `cloaked` is what they were told of DWM.
+locked: bool = false,
+
+/// DWM's answer or the session's lock may have changed and has not been read: the change came
 /// where the core could not be told (`cloakAsked`), or its message could
 /// not be posted (`App.cloakEvent`). `App.run` asks again.
 cloak_pending: bool = false,
@@ -516,7 +520,8 @@ fn showTab(self: *Window) void {
 }
 
 /// DWM may have started or stopped showing the frame (WM_GHOSTTY_CLOAK,
-/// WM_ACTIVATE): read which (`cloakChanged`), unless the core cannot be
+/// WM_ACTIVATE), or the session been locked or unlocked
+/// (`App.sessionChanged`): read which (`cloakChanged`), unless the core cannot be
 /// entered now (`App.canReenterCore`), as under a prompt, whose loop
 /// dispatches both messages with a core frame beneath it. Then `App.run`
 /// asks again once it can (`cloak_pending`), as it does for the mouse
@@ -527,7 +532,7 @@ pub fn cloakAsked(self: *Window) void {
 }
 
 /// Ask DWM whether it shows the frame, and tell every terminal if that
-/// changed. Called where the core may be told (`cloakAsked`).
+/// or the session's lock changed. Called where the core may be told (`cloakAsked`).
 /// The answer is DWM's now, whatever the event said, so one that comes
 /// late or twice does no harm. A query that fails counts as shown: a
 /// terminal drawing unseen costs a little, one not drawing in sight is
@@ -536,8 +541,10 @@ fn cloakChanged(self: *Window) void {
     var why: win32.DWORD = 0;
     const hr = win32.DwmGetWindowAttribute(self.hwnd, win32.DWMWA_CLOAKED, &why, @sizeOf(win32.DWORD));
     const cloaked = hr >= 0 and why != 0;
-    if (cloaked == self.cloaked) return;
+    const locked = self.app.session_locked;
+    if (cloaked == self.cloaked and locked == self.locked) return;
     self.cloaked = cloaked;
+    self.locked = locked;
     // Every tab's, not the shown one's alone as GTK's (`windowSuspended`):
     // a hidden tab's are told again what they were, which costs nothing
     // (`Surface.occlusionCallback` drops a repeat), and nothing here then
