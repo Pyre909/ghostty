@@ -589,6 +589,11 @@ pub const App = struct {
 
     fn sessionLocked() ?bool {
         if (builtin.is_test) return if (test_session_locked) |answer| answer() else null;
+        return querySessionLocked();
+    }
+
+    /// `sessionLocked`, of Windows itself.
+    fn querySessionLocked() ?bool {
         var buffer: ?*align(8) anyopaque = null;
         var bytes: win32.DWORD = 0;
         if (!win32.WTSQuerySessionInformationW(
@@ -602,8 +607,15 @@ pub const App = struct {
             return null;
         }
         defer win32.WTSFreeMemory(buffer);
+        return sessionFlagsLocked(@ptrCast(buffer), bytes);
+    }
+
+    /// What Windows' answer of `bytes` bytes says of the lock; nothing
+    /// if it is too short to say, or of a level other than the one
+    /// asked for.
+    fn sessionFlagsLocked(answer: ?*const win32.WTSINFOEXW_HEAD, bytes: win32.DWORD) ?bool {
+        const head = answer orelse return null;
         if (bytes < @sizeOf(win32.WTSINFOEXW_HEAD)) return null;
-        const head: *const win32.WTSINFOEXW_HEAD = @ptrCast(buffer orelse return null);
         if (head.Level != 1) return null;
         return switch (head.SessionFlags) {
             win32.WTS_SESSIONSTATE_LOCK => true,
@@ -11023,6 +11035,31 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     Asked.answer = false;
     app.readSession();
     try std.testing.expect(!app.session_locked);
+}
+
+test "win32: a cloaked frame's session answer is read as Windows lays it out" {
+    // The answer decides whether any terminal draws, and no test can
+    // lock the session: each arm by hand, and then Windows' own answer,
+    // of a session the tests run in unlocked or locked but never
+    // without one.
+    const Head = win32.WTSINFOEXW_HEAD;
+    const size: win32.DWORD = @sizeOf(Head);
+    var head: Head = .{ .Level = 1, ._pad = 0, .SessionId = 3, .SessionState = 0, .SessionFlags = win32.WTS_SESSIONSTATE_LOCK };
+    try std.testing.expectEqual(true, App.sessionFlagsLocked(&head, size));
+    // An active session's state is zero too, and is not the lock.
+    head.SessionFlags = win32.WTS_SESSIONSTATE_UNLOCK;
+    try std.testing.expectEqual(false, App.sessionFlagsLocked(&head, size));
+    try std.testing.expectEqual(false, App.sessionFlagsLocked(&head, size + 100));
+    try std.testing.expectEqual(null, App.sessionFlagsLocked(&head, size - 1));
+    try std.testing.expectEqual(null, App.sessionFlagsLocked(null, size));
+    head.Level = 2;
+    try std.testing.expectEqual(null, App.sessionFlagsLocked(&head, size));
+    head.Level = 1;
+    // WTS_SESSIONSTATE_UNKNOWN.
+    head.SessionFlags = -1;
+    try std.testing.expectEqual(null, App.sessionFlagsLocked(&head, size));
+
+    try std.testing.expect(App.querySessionLocked() != null);
 }
 
 test "win32: a cloaked frame's event reaches that frame, and not another" {

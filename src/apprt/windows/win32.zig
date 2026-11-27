@@ -1116,6 +1116,12 @@ pub const WTSINFOEXW_HEAD = extern struct {
     /// WTS_SESSIONSTATE_*.
     SessionFlags: LONG,
 };
+comptime {
+    // SessionState is zero in an active session, as SessionFlags is in
+    // a locked one: a wrong offset would read every session as locked.
+    std.debug.assert(@offsetOf(WTSINFOEXW_HEAD, "SessionId") == 8);
+    std.debug.assert(@offsetOf(WTSINFOEXW_HEAD, "SessionFlags") == 16);
+}
 pub const WTS_SESSIONSTATE_LOCK: LONG = 0;
 pub const WTS_SESSIONSTATE_UNLOCK: LONG = 1;
 pub const WTS_CURRENT_SESSION: DWORD = 0xFFFF_FFFF;
