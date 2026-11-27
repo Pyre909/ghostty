@@ -579,7 +579,7 @@ pub const App = struct {
 
     /// Have every frame whose cloak or lock could not be read where it
     /// changed read both now (`Window.occlusionAsked`). Called by `run`,
-    /// where `canReenterCore` holds. The list cannot change during the loop:
+    /// where `mayTellOcclusion` holds. The list cannot change during the loop:
     /// telling a terminal whether it can be seen opens and closes nothing.
     fn syncDeferredOcclusion(self: *App) void {
         for (self.windows.items) |window| {
@@ -2126,6 +2126,17 @@ pub const App = struct {
     /// teardown's wait for its threads (`waitForThread`).
     fn promptMayTick(self: *const App) bool {
         return self.unframed_prompt and self.prompt_depth == 1 and !self.quit;
+    }
+
+    /// Whether a frame may tell its terminals now that they can or cannot
+    /// be seen (`Window.occlusionAsked`): wherever a tick may run. Not
+    /// with a tick on the stack, nor under a prompt that may have a core
+    /// frame beneath it. Under an unframed one it may, as a tick may
+    /// (`promptMayTick`): output goes on under the Save dialog, and a
+    /// terminal that comes into sight there must draw it. Wider than
+    /// `canReenterCore`, which input and teardown go by under any prompt.
+    pub fn mayTellOcclusion(self: *const App) bool {
+        return !self.ticking and (self.prompt_depth == 0 or self.promptMayTick());
     }
 
     /// The window a prompt with no window of its own belongs to
@@ -10763,8 +10774,15 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     app.syncDeferredOcclusion();
     try std.testing.expect(!window.occlusion_pending);
+
+    // Under a prompt with no core frame beneath it, as the Save dialog:
+    // output goes on under it, so the frame's return is told at once.
+    app.prompt_depth = 1;
+    app.unframed_prompt = true;
     try Seen.cloak(window, false);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    app.prompt_depth = 0;
+    app.unframed_prompt = false;
 
     // With no event, as when one is lost: the frame asks DWM as it is
     // activated, so the terminal a user comes back to draws.

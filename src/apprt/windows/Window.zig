@@ -531,12 +531,12 @@ pub fn unseen(self: *const Window) bool {
 /// DWM may have started or stopped showing the frame (WM_GHOSTTY_CLOAK,
 /// WM_ACTIVATE), or the session been locked or unlocked
 /// (`App.sessionChanged`): read which (`occlusionChanged`), unless the
-/// core cannot be entered now (`App.canReenterCore`), as under a prompt,
-/// whose loop dispatches both messages with a core frame beneath it.
-/// Then `App.run` asks again once it can (`occlusion_pending`), as it
-/// does for the mouse and the IME.
+/// core cannot be told now (`App.mayTellOcclusion`), as inside a tick or
+/// under a prompt whose loop dispatches both messages with a core frame
+/// beneath it. Then `App.run` asks again once it can
+/// (`occlusion_pending`), as it does for the mouse and the IME.
 pub fn occlusionAsked(self: *Window) void {
-    self.occlusion_pending = !self.app.canReenterCore();
+    self.occlusion_pending = !self.app.mayTellOcclusion();
     if (!self.occlusion_pending) self.occlusionChanged();
 }
 
