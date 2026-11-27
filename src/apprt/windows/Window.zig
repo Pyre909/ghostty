@@ -521,6 +521,10 @@ pub fn cloakChanged(self: *Window) void {
     const cloaked = hr >= 0 and why != 0;
     if (cloaked == self.cloaked) return;
     self.cloaked = cloaked;
+    // Every tab's, not the shown one's alone as GTK's (`windowSuspended`):
+    // a hidden tab's are told again what they were, which costs nothing
+    // (`Surface.occlusionCallback` drops a repeat), and nothing here then
+    // rests on each of them having been told as its tab was hidden.
     for (self.tabs.items) |t| {
         var it = t.tree.iterator();
         while (it.next()) |entry| entry.view.reportOcclusion();

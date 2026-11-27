@@ -2459,7 +2459,7 @@ pub const Surface = struct {
             log.warn("occlusion callback failed err={}", .{err});
     }
 
-    /// Told what `occlusionChanged` reports for each terminal, in tests
+    /// Told what `reportOcclusion` reports for each terminal, in tests
     /// only, where a terminal has no core to see it.
     pub var test_occlusion: if (builtin.is_test) ?*const fn (*Surface, bool) void else void =
         if (builtin.is_test) null else {};
