@@ -648,7 +648,9 @@ pub const App = struct {
 
     /// Have every frame whose cloak or lock could not be read where it
     /// changed read both now (`Window.occlusionAsked`). Called by `run`,
-    /// where `mayTellOcclusion` holds. The list cannot change during the loop:
+    /// where `mayTellOcclusion` holds, and by the loop of a prompt that
+    /// ticks (WM_GHOSTTY_WAKEUP), where a frame holds it back again if
+    /// it does not. The list cannot change during the loop:
     /// telling a terminal whether it can be seen opens and closes nothing.
     fn syncDeferredOcclusion(self: *App) void {
         for (self.windows.items) |window| {
@@ -5717,6 +5719,11 @@ pub const App = struct {
                     self.tickFromHandler();
                 } else if (self.promptMayTick()) {
                     self.tick() catch |err| log.warn("core tick failed err={}", .{err});
+                    // As `run` does after its tick: this loop stands in
+                    // for it while the prompt is open. A change that came
+                    // under a prompt the tick raised over this one, and
+                    // was held back there, is told now that it is gone.
+                    self.syncDeferredOcclusion();
                 }
                 return 0;
             },
@@ -10976,6 +10983,30 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     Told.sent(&app, win32.WTS_SESSION_UNLOCK);
     testPump();
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    app.prompt_depth = 0;
+    app.unframed_prompt = false;
+
+    // Unlocked under a prompt raised over that one by a tick of its
+    // loop: held back, and told by that loop once the prompt over it
+    // is gone, not only when the Save dialog closes.
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    const Tick = struct {
+        fn none(_: *App) void {}
+    };
+    App.test_tick = &Tick.none;
+    defer App.test_tick = null;
+    app.prompt_depth = 2;
+    app.unframed_prompt = true;
+    Told.sent(&app, win32.WTS_SESSION_UNLOCK);
+    testPump();
+    try std.testing.expect(window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.prompt_depth = 1;
+    _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_WAKEUP, 0, 0);
+    try std.testing.expect(!window.occlusion_pending);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
     app.prompt_depth = 0;
     app.unframed_prompt = false;
