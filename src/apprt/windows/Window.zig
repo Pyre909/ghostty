@@ -2437,13 +2437,18 @@ fn handleMessage(
         //
         // Activated: read whether the frame is cloaked again. An event is
         // not certain to arrive (`App.watchCloaks`), and a terminal left
-        // believing it cannot be seen stays as it last drew. Not read
+        // believing it cannot be seen stays as it last drew. Nor is an
+        // unlock's message, so Windows is asked of the session too, which
+        // tells no terminal (`App.readSession`). Neither is told of
         // under a prompt, whose loop can deliver this too (`occlusionAsked`).
         win32.WM_ACTIVATE => if (@as(u16, @truncate(wparam)) == win32.WA_INACTIVE) {
             const to: ?win32.HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
             CommandPalette.deactivated(self, to);
             if (self.quick) self.quickDeactivated(to);
-        } else self.occlusionAsked(),
+        } else {
+            self.app.readSession();
+            self.occlusionAsked();
+        },
 
         // The caption stays active while the command palette, a pop-up
         // of the frame's, is activated, as a menu keeps it: the palette

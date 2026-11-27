@@ -1104,6 +1104,33 @@ pub const NOTIFY_FOR_THIS_SESSION: DWORD = 0;
 pub const WM_WTSSESSION_CHANGE: UINT = 0x02B1;
 pub const WTS_SESSION_LOCK: WPARAM = 7;
 pub const WTS_SESSION_UNLOCK: WPARAM = 8;
+/// The start of what WTSQuerySessionInformationW gives for
+/// WTSSessionInfoEx (WTSINFOEXW with WTSINFOEX_LEVEL1_W, wtsapi32.h):
+/// the level's union is aligned to the times that follow these, so
+/// four bytes of padding come before it.
+pub const WTSINFOEXW_HEAD = extern struct {
+    Level: DWORD,
+    _pad: DWORD,
+    SessionId: DWORD,
+    SessionState: c_int,
+    /// WTS_SESSIONSTATE_*.
+    SessionFlags: LONG,
+};
+pub const WTS_SESSIONSTATE_LOCK: LONG = 0;
+pub const WTS_SESSIONSTATE_UNLOCK: LONG = 1;
+pub const WTS_CURRENT_SESSION: DWORD = 0xFFFF_FFFF;
+/// WTS_INFO_CLASS.
+pub const WTSSessionInfoEx: c_int = 25;
+/// A null `server` is this computer. `buffer` is freed with WTSFreeMemory.
+/// https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw
+pub extern "wtsapi32" fn WTSQuerySessionInformationW(
+    server: ?HANDLE,
+    session: DWORD,
+    class: c_int,
+    buffer: *?*align(8) anyopaque,
+    bytes: *DWORD,
+) callconv(.winapi) BOOL;
+pub extern "wtsapi32" fn WTSFreeMemory(memory: ?*anyopaque) callconv(.winapi) void;
 
 // Registry
 pub const HKEY = w.HKEY;

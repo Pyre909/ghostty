@@ -567,9 +567,54 @@ pub const App = struct {
     /// (WM_WTSSESSION_CHANGE), so that no terminal draws behind the lock
     /// screen. Without it, logged, they draw as if seen.
     fn watchSession(self: *App) void {
-        if (win32.WTSRegisterSessionNotification(self.msg_hwnd, win32.NOTIFY_FOR_THIS_SESSION).toBool()) return;
-        log.warn("WTSRegisterSessionNotification failed: a locked session draws err={}", .{win32.GetLastError()});
+        if (!win32.WTSRegisterSessionNotification(self.msg_hwnd, win32.NOTIFY_FOR_THIS_SESSION).toBool())
+            log.warn("WTSRegisterSessionNotification failed: a locked session draws err={}", .{win32.GetLastError()});
+        // After, so that no change falls between the two. The app may
+        // be started behind the lock screen: at sign-in, by a task.
+        self.readSession();
     }
+
+    /// Ask Windows whether the session is locked, where no message
+    /// tells: at the start, and as a frame is activated, in case an
+    /// unlock's message was lost, which would leave every terminal as it
+    /// last drew. No answer leaves what was last heard. A change is one
+    /// for every frame, as a message's is (`sessionChanged`).
+    pub fn readSession(self: *App) void {
+        const locked = sessionLocked() orelse return;
+        if (locked == self.session_locked) return;
+        self.session_locked = locked;
+        for (self.windows.items) |window| postOcclusion(window);
+    }
+
+    fn sessionLocked() ?bool {
+        if (builtin.is_test) return if (test_session_locked) |answer| answer() else null;
+        var buffer: ?*align(8) anyopaque = null;
+        var bytes: win32.DWORD = 0;
+        if (!win32.WTSQuerySessionInformationW(
+            null,
+            win32.WTS_CURRENT_SESSION,
+            win32.WTSSessionInfoEx,
+            &buffer,
+            &bytes,
+        ).toBool()) {
+            log.warn("cannot ask whether the session is locked err={}", .{win32.GetLastError()});
+            return null;
+        }
+        defer win32.WTSFreeMemory(buffer);
+        if (bytes < @sizeOf(win32.WTSINFOEXW_HEAD)) return null;
+        const head: *const win32.WTSINFOEXW_HEAD = @ptrCast(buffer orelse return null);
+        if (head.Level != 1) return null;
+        return switch (head.SessionFlags) {
+            win32.WTS_SESSIONSTATE_LOCK => true,
+            win32.WTS_SESSIONSTATE_UNLOCK => false,
+            // WTS_SESSIONSTATE_UNKNOWN.
+            else => null,
+        };
+    }
+
+    /// In tests, the session's answer to `sessionLocked`, which is none
+    /// without it: no test can lock the session.
+    pub var test_session_locked: ?*const fn () ?bool = null;
 
     /// WM_WTSSESSION_CHANGE: the session was locked or unlocked, or
     /// something else of it changed, which is nothing to a terminal.
@@ -10941,6 +10986,42 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
         defer made.discard();
         try std.testing.expect(!made.unseen());
     }
+
+    // An unlock whose message never came: the frame asks Windows as it
+    // is activated, so the terminal a user comes back to draws. No
+    // answer leaves what was last heard.
+    const Asked = struct {
+        var answer: ?bool = null;
+        fn locked() ?bool {
+            return answer;
+        }
+    };
+    App.test_session_locked = &Asked.locked;
+    defer App.test_session_locked = null;
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    Asked.answer = null;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    Asked.answer = false;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    // Every other frame hears of it from the message loop.
+    var msg: win32.MSG = undefined;
+    try std.testing.expect(win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool());
+    testPump();
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+
+    // Started behind the lock screen, where no message tells of a lock
+    // that came first: asked as the app starts to listen.
+    Asked.answer = true;
+    app.watchSession();
+    defer _ = win32.WTSUnRegisterSessionNotification(app.msg_hwnd);
+    try std.testing.expect(app.session_locked);
+    Asked.answer = false;
+    app.readSession();
+    try std.testing.expect(!app.session_locked);
 }
 
 test "win32: a cloaked frame's event reaches that frame, and not another" {
