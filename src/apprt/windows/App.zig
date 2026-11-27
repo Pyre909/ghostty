@@ -121,7 +121,7 @@ pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
 /// Posted to a frame by the cloak hook (`App.cloakEvent`) when DWM stops
 /// or starts showing it, and by `App.sessionChanged` when the session is
 /// locked or unlocked; its handler reads both (`Window.occlusionAsked`).
-pub const WM_GHOSTTY_CLOAK: win32.UINT = win32.WM_APP + 10;
+pub const WM_GHOSTTY_OCCLUSION: win32.UINT = win32.WM_APP + 10;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
 /// window. Any non-zero value works; it only has to be unique per window.
@@ -558,7 +558,7 @@ pub const App = struct {
     /// of where the core may hold a lock. One that cannot be posted is
     /// kept for `run` to ask about (`Window.occlusion_pending`).
     fn postOcclusion(window: *Window) void {
-        if (win32.PostMessageW(window.hwnd, WM_GHOSTTY_CLOAK, 0, 0).toBool()) return;
+        if (win32.PostMessageW(window.hwnd, WM_GHOSTTY_OCCLUSION, 0, 0).toBool()) return;
         log.warn("cannot post a cloak or lock change err={}", .{win32.GetLastError()});
         window.occlusion_pending = true;
     }
@@ -10773,7 +10773,7 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
             try std.testing.expect(hr >= 0);
             var msg: win32.MSG = undefined;
             for (0..200) |_| {
-                if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool()) break;
+                if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_OCCLUSION, WM_GHOSTTY_OCCLUSION, win32.PM_NOREMOVE).toBool()) break;
                 win32.Sleep(10);
             } else return error.TestUnexpectedResult;
             try std.testing.expectEqual(!on, window.cloaked);
@@ -11009,7 +11009,7 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
     // Every other frame hears of it from the message loop.
     var msg: win32.MSG = undefined;
-    try std.testing.expect(win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool());
+    try std.testing.expect(win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_OCCLUSION, WM_GHOSTTY_OCCLUSION, win32.PM_NOREMOVE).toBool());
     testPump();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
@@ -11074,10 +11074,10 @@ test "win32: a cloaked frame's event reaches that frame, and not another" {
         // with no event (WM_ACTIVATE).
         var msg: win32.MSG = undefined;
         for (0..200) |_| {
-            if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool()) break;
+            if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_OCCLUSION, WM_GHOSTTY_OCCLUSION, win32.PM_NOREMOVE).toBool()) break;
             win32.Sleep(10);
         } else return error.TestUnexpectedResult;
-        try std.testing.expect(!win32.PeekMessageW(&msg, other.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool());
+        try std.testing.expect(!win32.PeekMessageW(&msg, other.hwnd, WM_GHOSTTY_OCCLUSION, WM_GHOSTTY_OCCLUSION, win32.PM_NOREMOVE).toBool());
         testPump();
         try std.testing.expectEqual(on, window.cloaked);
         try std.testing.expect(!other.cloaked);

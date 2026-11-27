@@ -50,7 +50,7 @@ const BellBadge = @import("BellBadge.zig");
 const About = @import("About.zig");
 const SplitTree = @import("../../datastruct/main.zig").SplitTree;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
-const WM_GHOSTTY_CLOAK = @import("App.zig").WM_GHOSTTY_CLOAK;
+const WM_GHOSTTY_OCCLUSION = @import("App.zig").WM_GHOSTTY_OCCLUSION;
 const WM_GHOSTTY_DESTROY = @import("App.zig").WM_GHOSTTY_DESTROY;
 const WM_GHOSTTY_QUICK_HIDE = @import("App.zig").WM_GHOSTTY_QUICK_HIDE;
 const postTeardown = @import("App.zig").postTeardown;
@@ -528,7 +528,7 @@ pub fn unseen(self: *const Window) bool {
     return self.cloaked or self.locked;
 }
 
-/// DWM may have started or stopped showing the frame (WM_GHOSTTY_CLOAK,
+/// DWM may have started or stopped showing the frame (WM_GHOSTTY_OCCLUSION,
 /// WM_ACTIVATE), or the session been locked or unlocked
 /// (`App.sessionChanged`): read which (`occlusionChanged`), unless the
 /// core cannot be told now (`App.mayTellOcclusion`), as inside a tick or
@@ -2283,7 +2283,7 @@ fn handleMessage(
             return 0;
         },
 
-        WM_GHOSTTY_CLOAK => {
+        WM_GHOSTTY_OCCLUSION => {
             self.occlusionAsked();
             return 0;
         },
