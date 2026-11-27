@@ -118,6 +118,9 @@ pub const WM_GHOSTTY_RENDER_LEFT: win32.UINT = win32.WM_APP + 8;
 /// (`handoff`) for each console Windows hands this instance, which
 /// `handoffRequests` records.
 pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
+/// Posted to a frame by the cloak hook (`App.cloakEvent`) when DWM stops
+/// or starts showing it; its handler asks DWM which (`Window.cloakAsked`).
+pub const WM_GHOSTTY_CLOAK: win32.UINT = win32.WM_APP + 10;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
 /// window. Any non-zero value works; it only has to be unique per window.
@@ -517,9 +520,15 @@ pub const App = struct {
         cloak_watch = null;
     }
 
-    /// Called as this thread takes a message, for any of its top-level
-    /// windows: the IME's and the pop-ups too. Only a frame's matters,
-    /// and it reads its own state (`Window.cloakChanged`).
+    /// Called for any of this thread's top-level windows, the IME's and
+    /// the pop-ups too; only a frame's matters. Called wherever the thread
+    /// looks at its queue, and so also where it waits for a message it
+    /// sent: inside EmptyClipboard, which the core calls for a copy with a
+    /// terminal's renderer state locked. Telling the terminals from here
+    /// would take that lock again, on the thread that holds it. So this
+    /// only posts, and the frame asks DWM from the message loop
+    /// (`Window.cloakAsked`). An event that cannot be posted is kept for
+    /// `run` to ask about (`Window.cloak_pending`).
     fn cloakEvent(
         _: win32.HWINEVENTHOOK,
         _: win32.DWORD,
@@ -529,12 +538,25 @@ pub const App = struct {
         _: win32.DWORD,
         _: win32.DWORD,
     ) callconv(.winapi) void {
-        handler_depth += 1;
-        defer handler_depth -= 1;
         if (id_object != win32.OBJID_WINDOW or id_child != win32.CHILDID_SELF) return;
         const watch = cloak_watch orelse return;
         for (watch.app.windows.items) |window| {
-            if (window.hwnd == hwnd) return window.cloakChanged();
+            if (window.hwnd != hwnd) continue;
+            if (!win32.PostMessageW(window.hwnd, WM_GHOSTTY_CLOAK, 0, 0).toBool()) {
+                log.warn("cannot post a cloak change err={}", .{win32.GetLastError()});
+                window.cloak_pending = true;
+            }
+            return;
+        }
+    }
+
+    /// Have every frame whose cloak could not be read where it changed
+    /// ask DWM now (`Window.cloakAsked`). Called by `run`, where
+    /// `canReenterCore` holds. The list cannot change during the loop:
+    /// telling a terminal whether it can be seen opens and closes nothing.
+    fn syncDeferredCloaks(self: *App) void {
+        for (self.windows.items) |window| {
+            if (window.cloak_pending) window.cloakAsked();
         }
     }
 
@@ -1858,6 +1880,9 @@ pub const App = struct {
 
             // And IME work that could not run where it arose (Surface.syncIme).
             self.syncDeferredIme();
+
+            // And a frame's cloak a prompt held back (Window.cloakAsked).
+            self.syncDeferredCloaks();
 
             // And a focus move the core asked for outside a key callback,
             // and the work it asked for from inside its frames
@@ -10634,18 +10659,27 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
                 if (pane == surface) seen.* = v;
             }
         }
-        /// Cloak `window` as an app may its own, and take messages until
-        /// the event has told it, for two seconds at most.
-        fn cloak(window: *const Window, on: bool) !void {
+        /// Cloak `window` as an app may its own, and look at the queue,
+        /// taking nothing from it, until the hook has posted the frame
+        /// its message, for two seconds at most. The hook is called in
+        /// those looks, as it is inside a wait the core makes with a
+        /// terminal locked, and must have told nothing by then.
+        fn post(window: *const Window, on: bool) !void {
             const value: win32.DWORD = @intFromBool(on);
             const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
             try std.testing.expect(hr >= 0);
+            var msg: win32.MSG = undefined;
             for (0..200) |_| {
-                testPump();
-                if (window.cloaked == on) return;
+                if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool()) break;
                 win32.Sleep(10);
-            }
-            return error.TestUnexpectedResult;
+            } else return error.TestUnexpectedResult;
+            try std.testing.expectEqual(!on, window.cloaked);
+        }
+        /// And have the message loop tell it.
+        fn cloak(window: *const Window, on: bool) !void {
+            try post(window, on);
+            testPump();
+            try std.testing.expectEqual(on, window.cloaked);
         }
     };
     Surface.test_occlusion = &Seen.occlusion;
@@ -10675,6 +10709,23 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
 
     // Back: the tab that shows now, and not the one hidden meanwhile.
+    try Seen.cloak(window, false);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+
+    // Under a prompt, whose loop dispatches the message with a core
+    // frame beneath it: nothing is told until `run` asks, with the
+    // prompt gone.
+    app.prompt_depth = 1;
+    try Seen.post(window, true);
+    testPump();
+    try std.testing.expect(!window.cloaked);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    app.prompt_depth = 0;
+    app.syncDeferredCloaks();
+    try std.testing.expect(window.cloaked);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.syncDeferredCloaks();
+    try std.testing.expect(!window.cloak_pending);
     try Seen.cloak(window, false);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
 
