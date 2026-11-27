@@ -118,9 +118,10 @@ pub const WM_GHOSTTY_RENDER_LEFT: win32.UINT = win32.WM_APP + 8;
 /// (`handoff`) for each console Windows hands this instance, which
 /// `handoffRequests` records.
 pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
-/// Posted to a frame by the cloak hook (`App.cloakEvent`) when DWM stops
-/// or starts showing it, and by `App.sessionChanged` when the session is
-/// locked or unlocked; its handler reads both (`Window.occlusionAsked`).
+/// Posted to a frame (`App.postOcclusion`) by the cloak hook
+/// (`App.cloakEvent`) when DWM stops or starts showing it, and when the
+/// session's lock changes (`App.sessionChanged`, `App.readSession`); its
+/// handler reads both (`Window.occlusionAsked`).
 pub const WM_GHOSTTY_OCCLUSION: win32.UINT = win32.WM_APP + 10;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
@@ -479,9 +480,9 @@ pub const App = struct {
     handoff_context: handoff.Context,
 
     /// The session is locked: nothing of it is on the screen, and no
-    /// terminal can be seen (`sessionChanged`). Unlocked as far as is
-    /// known at the start: an app started in a locked session draws
-    /// until the unlock says so.
+    /// terminal can be seen (`sessionChanged`). Read from Windows as
+    /// the app starts to listen (`watchSession`) and as a frame is
+    /// activated (`readSession`); unlocked while Windows gives no answer.
     session_locked: bool,
 
     /// The runtime's window procedures and `dispatch` calls on this

@@ -242,7 +242,7 @@ locked: bool = false,
 /// DWM's answer or the session's lock may have changed and has not been
 /// read: the change came where the core could not be told
 /// (`occlusionAsked`), or its message could not be posted
-/// (`App.cloakEvent`). `App.run` asks again.
+/// (`App.postOcclusion`). `App.run` asks again.
 occlusion_pending: bool = false,
 
 /// This window's share of `App.modal_loop_depth`; see `ModalLoops`.
@@ -528,13 +528,14 @@ pub fn unseen(self: *const Window) bool {
     return self.cloaked or self.locked;
 }
 
-/// DWM may have started or stopped showing the frame (WM_GHOSTTY_OCCLUSION,
-/// WM_ACTIVATE), or the session been locked or unlocked
-/// (`App.sessionChanged`): read which (`occlusionChanged`), unless the
-/// core cannot be told now (`App.mayTellOcclusion`), as inside a tick or
-/// under a prompt whose loop dispatches both messages with a core frame
-/// beneath it. Then `App.run` asks again once it can
-/// (`occlusion_pending`), as it does for the mouse and the IME.
+/// DWM may have started or stopped showing the frame
+/// (WM_GHOSTTY_OCCLUSION, WM_ACTIVATE), or the session been locked or
+/// unlocked (`App.sessionChanged`, `App.readSession`): read which
+/// (`occlusionChanged`), unless the core cannot be told now
+/// (`App.mayTellOcclusion`), as inside a tick or under a prompt whose
+/// loop dispatches both messages with a core frame beneath it. Then
+/// `App.run` asks again once it can (`occlusion_pending`), as it does
+/// for the mouse and the IME.
 pub fn occlusionAsked(self: *Window) void {
     self.occlusion_pending = !self.app.mayTellOcclusion();
     if (!self.occlusion_pending) self.occlusionChanged();
@@ -542,10 +543,10 @@ pub fn occlusionAsked(self: *Window) void {
 
 /// Ask DWM whether it shows the frame, and tell every terminal if that
 /// or the session's lock changed. Called where the core may be told
-/// (`occlusionAsked`). The answer is DWM's now, whatever the event said, so one that comes
-/// late or twice does no harm. A query that fails counts as shown: a
-/// terminal drawing unseen costs a little, one not drawing in sight is
-/// broken.
+/// (`occlusionAsked`). The answer is DWM's now, whatever the event
+/// said, so one that comes late or twice does no harm. A query that
+/// fails counts as shown: a terminal drawing unseen costs a little, one
+/// not drawing in sight is broken.
 fn occlusionChanged(self: *Window) void {
     var why: win32.DWORD = 0;
     const hr = win32.DwmGetWindowAttribute(self.hwnd, win32.DWMWA_CLOAKED, &why, @sizeOf(win32.DWORD));

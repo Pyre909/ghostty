@@ -2447,9 +2447,9 @@ pub const Surface = struct {
     /// seen: its window's layout shows it (`shown`), and the frame
     /// is on the screen (`Window.unseen`). Worked out from both each
     /// time, as GTK does from its two (`updateOcclusion`), and never
-    /// passed on from one: a layout of a frame on another virtual desktop would start
-    /// its terminals drawing, and the frame's return would start a
-    /// hidden tab's.
+    /// passed on from one: a layout of a frame on another virtual
+    /// desktop would start its terminals drawing, and the frame's
+    /// return would start a hidden tab's.
     pub fn reportOcclusion(self: *Surface) void {
         const visible = self.shown and !self.window.unseen();
         if (builtin.is_test) if (test_occlusion) |seen| seen(self, visible);
