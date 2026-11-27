@@ -528,12 +528,11 @@ pub fn unseen(self: *const Window) bool {
     return self.cloaked or self.locked;
 }
 
-/// DWM may have started or stopped showing the frame
-/// (WM_GHOSTTY_OCCLUSION, WM_ACTIVATE), or the session been locked or
-/// unlocked (`App.sessionChanged`, `App.readSession`): read which
+/// DWM may have started or stopped showing the frame, or the session
+/// been locked or unlocked (WM_GHOSTTY_OCCLUSION): read which
 /// (`occlusionChanged`), unless the core cannot be told now
 /// (`App.mayTellOcclusion`), as inside a tick or under a prompt whose
-/// loop dispatches both messages with a core frame beneath it. Then
+/// loop dispatches the message with a core frame beneath it. Then
 /// `App.run` asks again once it can (`occlusion_pending`), as it does
 /// for the mouse and the IME.
 pub fn occlusionAsked(self: *Window) void {
@@ -2439,16 +2438,17 @@ fn handleMessage(
         // Activated: read whether the frame is cloaked again. An event is
         // not certain to arrive (`App.watchCloaks`), and a terminal left
         // believing it cannot be seen stays as it last drew. Nor is an
-        // unlock's message, so Windows is asked of the session too, which
-        // tells no terminal (`App.readSession`). Neither is told of
-        // under a prompt, whose loop can deliver this too (`occlusionAsked`).
+        // unlock's message, so Windows is asked of the session too
+        // (`App.readSession`). No terminal is told from here: Windows
+        // sends this, and the frame reads both from the message loop, as
+        // for an event (`App.postOcclusion`).
         win32.WM_ACTIVATE => if (@as(u16, @truncate(wparam)) == win32.WA_INACTIVE) {
             const to: ?win32.HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
             CommandPalette.deactivated(self, to);
             if (self.quick) self.quickDeactivated(to);
         } else {
             self.app.readSession();
-            self.occlusionAsked();
+            App.postOcclusion(self);
         },
 
         // The caption stays active while the command palette, a pop-up

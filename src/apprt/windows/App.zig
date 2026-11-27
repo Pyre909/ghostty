@@ -120,7 +120,8 @@ pub const WM_GHOSTTY_RENDER_LEFT: win32.UINT = win32.WM_APP + 8;
 pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
 /// Posted to a frame (`App.postOcclusion`) by the cloak hook
 /// (`App.cloakEvent`) when DWM stops or starts showing it, and when the
-/// session's lock changes (`App.sessionChanged`, `App.readSession`); its
+/// session's lock changes (`App.sessionChanged`, `App.readSession`), and
+/// by the frame itself as it is activated, in case either was lost; its
 /// handler reads both (`Window.occlusionAsked`).
 pub const WM_GHOSTTY_OCCLUSION: win32.UINT = win32.WM_APP + 10;
 
@@ -558,7 +559,7 @@ pub const App = struct {
     /// message loop (`Window.occlusionAsked`), for a change Windows tells
     /// of where the core may hold a lock. One that cannot be posted is
     /// kept for `run` to ask about (`Window.occlusion_pending`).
-    fn postOcclusion(window: *Window) void {
+    pub fn postOcclusion(window: *Window) void {
         const fails = if (builtin.is_test) if (test_post_fails) |f| f(window.hwnd) else false else false;
         if (!fails and win32.PostMessageW(window.hwnd, WM_GHOSTTY_OCCLUSION, 0, 0).toBool()) return;
         log.warn("cannot post a cloak or lock change err={}", .{win32.GetLastError()});
@@ -10890,18 +10891,22 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
         try std.testing.expect(hr >= 0);
         testPump();
         try std.testing.expectEqual(value == 0, window.cloaked);
+        // Windows sends the activation: nothing is told where it comes.
         _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+        try std.testing.expectEqual(value == 0, window.cloaked);
+        testPump();
         try std.testing.expectEqual(value != 0, window.cloaked);
         try std.testing.expectEqual([2]bool{ false, value == 0 }, Seen.visible);
     }
 
-    // Activated under a prompt, whose loop delivers that too: DWM is
-    // asked once `run` may tell the core, as for an event.
+    // Activated under a prompt: DWM is asked once `run` may tell the
+    // core, as for an event.
     const cloak: win32.DWORD = 1;
     try std.testing.expect(win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &cloak, @sizeOf(win32.DWORD)) >= 0);
     testPump();
     app.prompt_depth = 1;
     _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+    testPump();
     try std.testing.expect(!window.cloaked);
     try std.testing.expect(window.occlusion_pending);
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
@@ -11089,17 +11094,25 @@ test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's 
     Told.sent(&app, win32.WTS_SESSION_LOCK);
     testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    const other = try testFrame(&app);
+    const other_pane = try testPane(&app, other);
+    other.tab().tree = try .init(alloc, other_pane);
+    other.tab().focused = other_pane;
+    try std.testing.expect(!other.locked);
+    Told.sent(&app, win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expect(other.locked);
     Asked.answer = null;
     _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+    testPump();
     try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     Asked.answer = false;
     _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
-    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
-    // Every other frame hears of it from the message loop.
-    var msg: win32.MSG = undefined;
-    try std.testing.expect(win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_OCCLUSION, WM_GHOSTTY_OCCLUSION, win32.PM_NOREMOVE).toBool());
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
     testPump();
     try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    // The frame that was not activated heard of it too.
+    try std.testing.expect(!other.locked);
 
     // Started behind the lock screen, where no message tells of a lock
     // that came first: asked as the app starts to listen.
