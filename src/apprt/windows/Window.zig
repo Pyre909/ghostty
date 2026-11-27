@@ -227,6 +227,12 @@ quick_animation: ?QuickAnimation,
 /// by the user: one the user then minimizes is the user's to restore.
 hidden: Hidden,
 
+/// DWM does not show the frame (DWMWA_CLOAKED), as it does not show one on
+/// a virtual desktop other than the current one: its terminals are told
+/// they cannot be seen (`Surface.reportOcclusion`), as macOS tells those
+/// of a window on another Space. Read from DWM each time (`cloakChanged`).
+cloaked: bool = false,
+
 /// This window's share of `App.modal_loop_depth`; see `ModalLoops`.
 modal_loops: ModalLoops,
 
@@ -501,6 +507,24 @@ pub fn selectTab(self: *Window, index: usize) void {
 fn showTab(self: *Window) void {
     self.relayout();
     if (self.tab().focused) |surface| self.giveFocus(surface);
+}
+
+/// DWM may have started or stopped showing the frame (`App.watchCloaks`,
+/// WM_ACTIVATE): ask it which, and tell every terminal if that changed.
+/// The answer is DWM's now, whatever the event said, so one that comes
+/// late or twice does no harm. A query that fails counts as shown: a
+/// terminal drawing unseen costs a little, one not drawing in sight is
+/// broken.
+pub fn cloakChanged(self: *Window) void {
+    var why: win32.DWORD = 0;
+    const hr = win32.DwmGetWindowAttribute(self.hwnd, win32.DWMWA_CLOAKED, &why, @sizeOf(win32.DWORD));
+    const cloaked = hr >= 0 and why != 0;
+    if (cloaked == self.cloaked) return;
+    self.cloaked = cloaked;
+    for (self.tabs.items) |t| {
+        var it = t.tree.iterator();
+        while (it.next()) |entry| entry.view.reportOcclusion();
+    }
 }
 
 fn hideTab(t: *Tab) void {
@@ -2365,11 +2389,15 @@ fn handleMessage(
         // unless the palette itself is being activated, and the quick
         // terminal may hide (`quickDeactivated`); lParam is the window
         // being activated. DefWindowProcW below as well.
+        //
+        // Activated: read whether the frame is cloaked again. An event is
+        // not certain to arrive (`App.watchCloaks`), and a terminal left
+        // believing it cannot be seen stays as it last drew.
         win32.WM_ACTIVATE => if (@as(u16, @truncate(wparam)) == win32.WA_INACTIVE) {
             const to: ?win32.HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
             CommandPalette.deactivated(self, to);
             if (self.quick) self.quickDeactivated(to);
-        },
+        } else self.cloakChanged(),
 
         // The caption stays active while the command palette, a pop-up
         // of the frame's, is activated, as a menu keeps it: the palette

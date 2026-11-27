@@ -191,6 +191,12 @@ pub const Surface = struct {
     /// the user has (`Session.snapshot`).
     asking: bool = false,
 
+    /// Whether the window's layout shows this terminal, as it was last
+    /// told (`occlusionChanged`): not in a hidden tab, behind a zoom, in a
+    /// minimized or hidden frame, or parked. One of the two things it
+    /// takes to be seen (`reportOcclusion`).
+    shown: bool = true,
+
     /// Closed, and kept for `undo` to bring back (`Undo`): hidden, in no
     /// tab's tree, its core running. `closing` stays set meanwhile, so
     /// that nothing closes it twice or jumps to it. Cleared when it is
@@ -2433,6 +2439,19 @@ pub const Surface = struct {
     /// at the same size, so it never sees either. The core ignores repeats
     /// (`Surface.occlusionCallback`).
     pub fn occlusionChanged(self: *Surface, visible: bool) void {
+        self.shown = visible;
+        self.reportOcclusion();
+    }
+
+    /// Tell the core and the progress bar whether this terminal can be
+    /// seen: its window's layout shows it (`shown`) and DWM shows its
+    /// frame (`Window.cloaked`). Worked out from both each time, as GTK
+    /// does from its two (`updateOcclusion`), and never passed on from
+    /// one: a layout of a frame on another virtual desktop would start
+    /// its terminals drawing, and the frame's return would start a
+    /// hidden tab's.
+    pub fn reportOcclusion(self: *Surface) void {
+        const visible = self.shown and !self.window.cloaked;
         if (builtin.is_test) if (test_occlusion) |seen| seen(self, visible);
         ProgressBar.occlusionChanged(self, visible);
         const core_surface = self.liveCore() orelse return;

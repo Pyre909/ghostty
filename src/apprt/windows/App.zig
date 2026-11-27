@@ -484,6 +484,60 @@ pub const App = struct {
     /// (`endSession`). Per thread, as a stack is.
     pub threadlocal var handler_depth: u32 = 0;
 
+    /// The hook that tells of this thread's windows being cloaked and
+    /// uncloaked, and the app whose frames it tells (`watchCloaks`). Per
+    /// thread, as the hook is: its callback is given no pointer.
+    threadlocal var cloak_watch: ?struct { app: *App, hook: win32.HWINEVENTHOOK } = null;
+
+    /// Have Windows tell this thread when DWM stops or starts showing one
+    /// of its windows, so that a frame on another virtual desktop stops
+    /// its terminals drawing (`Window.cloakChanged`): there is no window
+    /// message for it. Without the hook, logged, they draw as if seen.
+    pub fn watchCloaks(self: *App) void {
+        std.debug.assert(cloak_watch == null);
+        const hook = win32.SetWinEventHook(
+            win32.EVENT_OBJECT_CLOAKED,
+            win32.EVENT_OBJECT_UNCLOAKED,
+            null,
+            &cloakEvent,
+            win32.GetCurrentProcessId(),
+            win32.GetCurrentThreadId(),
+            win32.WINEVENT_OUTOFCONTEXT,
+        ) orelse {
+            log.warn("SetWinEventHook failed: windows on other desktops draw err={}", .{win32.GetLastError()});
+            return;
+        };
+        cloak_watch = .{ .app = self, .hook = hook };
+    }
+
+    pub fn unwatchCloaks(self: *const App) void {
+        const watch = cloak_watch orelse return;
+        if (watch.app != self) return;
+        _ = win32.UnhookWinEvent(watch.hook);
+        cloak_watch = null;
+    }
+
+    /// Called as this thread takes a message, for any of its top-level
+    /// windows: the IME's and the pop-ups too. Only a frame's matters,
+    /// and it reads its own state (`Window.cloakChanged`).
+    fn cloakEvent(
+        _: win32.HWINEVENTHOOK,
+        _: win32.DWORD,
+        hwnd: ?win32.HWND,
+        id_object: win32.LONG,
+        id_child: win32.LONG,
+        _: win32.DWORD,
+        _: win32.DWORD,
+    ) callconv(.winapi) void {
+        handler_depth += 1;
+        defer handler_depth -= 1;
+        if (id_object != win32.OBJID_WINDOW or id_child != win32.CHILDID_SELF) return;
+        const watch = cloak_watch orelse return;
+        for (watch.app.windows.items) |window| {
+            if (window.hwnd == hwnd) return window.cloakChanged();
+        }
+    }
+
     pub const Error = error{
         Win32ClassRegistrationFailed,
         Win32WindowCreationFailed,
@@ -1355,6 +1409,7 @@ pub const App = struct {
         };
         self.undo.configure(self, &self.config);
         self.updater.configure(self.config.@"auto-update");
+        self.watchCloaks();
     }
 
     pub fn terminate(self: *App) void {
@@ -1381,6 +1436,7 @@ pub const App = struct {
         // `font_grid_set.count() == 0` assert holds. None is left when the
         // session's end took them (`endSession`).
         self.destroyWindows();
+        self.unwatchCloaks();
         self.windows.deinit(self.core_app.alloc);
 
         // Every terminal is a child window of a frame, so none is left,
@@ -10554,6 +10610,86 @@ test "win32: a pane dropped in another window takes that window's DPI, and in a 
     try std.testing.expect(!shown(a.hwnd));
     try std.testing.expectEqual(hidden + 1, Seen.hidden);
     try std.testing.expect(two.tabs.items[0].focused == a);
+}
+
+test "win32: a cloaked frame's terminals cannot be seen, whatever its layout does" {
+    // DWM cloaks a frame on a virtual desktop that does not show, and
+    // tells of it only by an event (`watchCloaks`). The frame is still
+    // laid out there: a split closes, a tab is chosen by a binding. None
+    // of that may start a terminal drawing, and the frame's return starts
+    // only the shown tab's.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var panes: [2]?*Surface = @splat(null);
+        var visible: [2]bool = @splat(true);
+        fn occlusion(surface: *Surface, v: bool) void {
+            for (&panes, &visible) |pane, *seen| {
+                if (pane == surface) seen.* = v;
+            }
+        }
+        /// Cloak `window` as an app may its own, and take messages until
+        /// the event has told it, for two seconds at most.
+        fn cloak(window: *const Window, on: bool) !void {
+            const value: win32.DWORD = @intFromBool(on);
+            const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
+            try std.testing.expect(hr >= 0);
+            for (0..200) |_| {
+                testPump();
+                if (window.cloaked == on) return;
+                win32.Sleep(10);
+            }
+            return error.TestUnexpectedResult;
+        }
+    };
+    Surface.test_occlusion = &Seen.occlusion;
+    defer Surface.test_occlusion = null;
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    const b = try testTab(&app, window);
+    Seen.panes = .{ a, b };
+    Seen.visible = @splat(true);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.selectTab(1);
+    window.selectTab(0);
+    try std.testing.expectEqual([2]bool{ true, false }, Seen.visible);
+
+    app.watchCloaks();
+    defer app.unwatchCloaks();
+    try Seen.cloak(window, true);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+
+    // Laid out while cloaked: still unseen.
+    window.relayout();
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    window.selectTab(1);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+
+    // Back: the tab that shows now, and not the one hidden meanwhile.
+    try Seen.cloak(window, false);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+
+    // With no event, as when one is lost: the frame asks DWM as it is
+    // activated, so the terminal a user comes back to draws.
+    app.unwatchCloaks();
+    for ([_]win32.DWORD{ 1, 0 }) |value| {
+        const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
+        try std.testing.expect(hr >= 0);
+        testPump();
+        try std.testing.expectEqual(value == 0, window.cloaked);
+        _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+        try std.testing.expectEqual(value != 0, window.cloaked);
+        try std.testing.expectEqual([2]bool{ false, value == 0 }, Seen.visible);
+    }
 }
 
 test "win32: a pane alone in its tab, dropped elsewhere, closes its tab, and its window when it was the last" {

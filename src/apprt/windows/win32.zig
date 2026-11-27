@@ -587,6 +587,8 @@ pub const SetEnvironmentVariableW = internal_os.windows.exp.kernel32.SetEnvironm
 /// Milliseconds since the system started.
 /// https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64
 pub extern "kernel32" fn GetTickCount64() callconv(.winapi) u64;
+pub extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) DWORD;
+pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) DWORD;
 /// "On systems that run Windows XP or later, the function will always
 /// succeed and will thus never return zero."
 /// https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter
@@ -1009,6 +1011,44 @@ pub extern "dwmapi" fn DwmGetWindowAttribute(
 /// The frame's visible bounds, a RECT in screen coordinates, without the
 /// invisible resize borders GetWindowRect includes (dwmapi.h).
 pub const DWMWA_EXTENDED_FRAME_BOUNDS: DWORD = 9;
+/// A BOOL to set: DWM stops showing the window, which stays visible to
+/// every other API (dwmapi.h). The app cloaks nothing; tests do.
+pub const DWMWA_CLOAK: DWORD = 13;
+/// A DWORD to get: zero, or why the window is cloaked (DWM_CLOAKED_*):
+/// by its app, by the shell, as it is on a virtual desktop that does not
+/// show, or by its owner's cloak (dwmapi.h).
+pub const DWMWA_CLOAKED: DWORD = 14;
+/// A top-level window was cloaked, or no longer is: hwnd is the window,
+/// idObject OBJID_WINDOW, idChild CHILDID_SELF (winuser.h).
+/// https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants
+pub const EVENT_OBJECT_CLOAKED: DWORD = 0x8017;
+pub const EVENT_OBJECT_UNCLOAKED: DWORD = 0x8018;
+pub const OBJID_WINDOW: LONG = 0;
+pub const CHILDID_SELF: LONG = 0;
+/// The callback runs on the thread that set the hook, as it takes
+/// messages from its queue, and no DLL is loaded into other processes.
+pub const WINEVENT_OUTOFCONTEXT: DWORD = 0;
+pub const HWINEVENTHOOK = *opaque {};
+pub const WINEVENTPROC = *const fn (
+    hook: HWINEVENTHOOK,
+    event: DWORD,
+    hwnd: ?HWND,
+    id_object: LONG,
+    id_child: LONG,
+    thread: DWORD,
+    time: DWORD,
+) callconv(.winapi) void;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwineventhook
+pub extern "user32" fn SetWinEventHook(
+    event_min: DWORD,
+    event_max: DWORD,
+    module: ?HMODULE,
+    proc: WINEVENTPROC,
+    process: DWORD,
+    thread: DWORD,
+    flags: DWORD,
+) callconv(.winapi) ?HWINEVENTHOOK;
+pub extern "user32" fn UnhookWinEvent(hook: HWINEVENTHOOK) callconv(.winapi) BOOL;
 /// dwmapi.h, from Windows 11 22H2 (build 22621): a DWORD, one of
 /// DWM_SYSTEMBACKDROP_TYPE's.
 pub const DWMWA_SYSTEMBACKDROP_TYPE: DWORD = 38;
@@ -1834,6 +1874,9 @@ pub const WM_MEASUREITEM: UINT = 0x002C;
 pub const WM_CTLCOLORLISTBOX: UINT = 0x0134;
 /// WM_ACTIVATE's low word of wParam when the window is deactivated.
 pub const WA_INACTIVE: u16 = 0;
+/// WM_ACTIVATE's wParam when the window is activated other than by a
+/// click.
+pub const WA_ACTIVE: u16 = 1;
 pub const VK_PRIOR: WPARAM = 0x21;
 pub const VK_NEXT: WPARAM = 0x22;
 pub const VK_HOME: WPARAM = 0x24;
