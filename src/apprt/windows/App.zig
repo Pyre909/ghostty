@@ -10806,6 +10806,22 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
         try std.testing.expectEqual(value != 0, window.cloaked);
         try std.testing.expectEqual([2]bool{ false, value == 0 }, Seen.visible);
     }
+
+    // Activated under a prompt, whose loop delivers that too: DWM is
+    // asked once `run` may tell the core, as for an event.
+    const cloak: win32.DWORD = 1;
+    try std.testing.expect(win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &cloak, @sizeOf(win32.DWORD)) >= 0);
+    testPump();
+    app.prompt_depth = 1;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_ACTIVATE, win32.WA_ACTIVE, 0);
+    try std.testing.expect(!window.cloaked);
+    try std.testing.expect(window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    app.prompt_depth = 0;
+    app.syncDeferredOcclusion();
+    try std.testing.expect(window.cloaked);
+    try std.testing.expect(!window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
 }
 
 test "win32: a locked session's terminals cannot be seen, nor a cloaked frame's after the unlock" {
