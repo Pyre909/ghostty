@@ -10851,6 +10851,28 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
     app.syncDeferredOcclusion();
     try std.testing.expect(!window.occlusion_pending);
 
+    // Inside a tick, whose waits dispatch the message (`waitForThread`):
+    // told once the tick is over.
+    const Sleeper = struct {
+        fn run() void {
+            win32.Sleep(100);
+        }
+    };
+    try Seen.post(window, false);
+    const thread = try std.Thread.spawn(.{}, Sleeper.run, .{});
+    app.ticking = true;
+    app.waitForThread(thread.getHandle());
+    app.ticking = false;
+    thread.join();
+    try std.testing.expect(window.cloaked);
+    try std.testing.expect(window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, false }, Seen.visible);
+    app.syncDeferredOcclusion();
+    try std.testing.expect(!window.cloaked);
+    try std.testing.expect(!window.occlusion_pending);
+    try std.testing.expectEqual([2]bool{ false, true }, Seen.visible);
+    try Seen.cloak(window, true);
+
     // Under a prompt with no core frame beneath it, as the Save dialog:
     // output goes on under it, so the frame's return is told at once.
     app.prompt_depth = 1;
