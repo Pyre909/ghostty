@@ -10743,6 +10743,67 @@ test "win32: a cloaked frame's terminals cannot be seen, whatever its layout doe
     }
 }
 
+test "win32: a cloaked frame's event reaches that frame, and not another" {
+    // Two windows on two virtual desktops: the one left behind stops
+    // drawing, the other goes on. The event names the window, and is
+    // also raised for windows that are no frame (the IME's), so the
+    // frame it is for is not the first one found.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var panes: [2]?*Surface = @splat(null);
+        var visible: [2]bool = @splat(true);
+        fn occlusion(surface: *Surface, v: bool) void {
+            for (&panes, &visible) |pane, *seen| {
+                if (pane == surface) seen.* = v;
+            }
+        }
+    };
+    Surface.test_occlusion = &Seen.occlusion;
+    defer Surface.test_occlusion = null;
+
+    // The other frame first, so that it comes first in the app's list.
+    var frames: [2]*Window = undefined;
+    for (&frames, &Seen.panes) |*frame, *pane| {
+        frame.* = try testFrame(&app);
+        const view = try testPane(&app, frame.*);
+        frame.*.tab().tree = try .init(alloc, view);
+        frame.*.tab().focused = view;
+        pane.* = view;
+        _ = win32.ShowWindow(frame.*.hwnd, win32.SW_SHOWNOACTIVATE);
+        frame.*.relayout();
+    }
+    const other, const window = frames;
+    try std.testing.expect(app.windows.items[0] == other);
+    Seen.visible = @splat(true);
+
+    app.watchCloaks();
+    defer app.unwatchCloaks();
+    for ([_]bool{ true, false }) |on| {
+        const value: win32.DWORD = @intFromBool(on);
+        const hr = win32.DwmSetWindowAttribute(window.hwnd, win32.DWMWA_CLOAK, &value, @sizeOf(win32.DWORD));
+        try std.testing.expect(hr >= 0);
+        // Neither frame is activated meanwhile: one that is asks DWM
+        // with no event (WM_ACTIVATE).
+        var msg: win32.MSG = undefined;
+        for (0..200) |_| {
+            if (win32.PeekMessageW(&msg, window.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool()) break;
+            win32.Sleep(10);
+        } else return error.TestUnexpectedResult;
+        try std.testing.expect(!win32.PeekMessageW(&msg, other.hwnd, WM_GHOSTTY_CLOAK, WM_GHOSTTY_CLOAK, win32.PM_NOREMOVE).toBool());
+        testPump();
+        try std.testing.expectEqual(on, window.cloaked);
+        try std.testing.expect(!other.cloaked);
+        try std.testing.expectEqual([2]bool{ true, !on }, Seen.visible);
+    }
+}
+
 test "win32: a pane alone in its tab, dropped elsewhere, closes its tab, and its window when it was the last" {
     // Which only `drag-handle = always` lets be dragged; macOS closes them
     // so. Its window's other tab shows; with none, the window is hidden
