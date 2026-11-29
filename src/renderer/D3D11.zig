@@ -595,7 +595,7 @@ const FrameSignal = struct {
 /// vsync = false`), or none, has nothing to wait for; nor has a lost
 /// device, whose chain takes no frames and gives no signal.
 pub fn paceFrame(self: *D3D11) bool {
-    return self.paceFrameAt(AwakeClock.now(.{}));
+    return self.paceFrameAt(awakeNow());
 }
 
 fn paceFrameAt(self: *D3D11, now: std.Io.Timestamp) bool {
@@ -614,13 +614,11 @@ pub fn waitForDisplay(self: *D3D11) void {
     self.display_wait.wait(FrameSignal{ .handle = handle });
 }
 
-/// The clock the renderer paces its frames by: time awake, which never
-/// steps back.
-const AwakeClock = struct {
-    pub fn now(_: AwakeClock) std.Io.Timestamp {
-        return .now(global.io(), .awake);
-    }
-};
+/// The time on the clock the renderer paces its frames by: time awake,
+/// which never steps back.
+fn awakeNow() std.Io.Timestamp {
+    return .now(global.io(), .awake);
+}
 
 /// Whether an adapter is the Microsoft Basic Render Driver, the software
 /// rasterizer behind both the WARP driver type and a hardware request
@@ -1688,7 +1686,7 @@ pub fn present(self: *D3D11, target: Target, background: [3]u8, sync: bool) Pres
     if (self.sync_interval != 0) {
         // A Present that failed queued no frame, so no signal follows.
         if (api.succeeded(hr)) self.display_wait.presented(interval);
-        self.pacing.presented(AwakeClock.now(.{}), chosen);
+        self.pacing.presented(awakeNow(), chosen);
     }
     self.drainDebugMessages();
     self.present_count += 1;
