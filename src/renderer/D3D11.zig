@@ -556,21 +556,26 @@ pub const DisplayWait = struct {
 
     /// Wait until the display has taken every frame owed a signal.
     /// `signal.take(ms)` waits up to `ms` for a signal and takes it,
-    /// and says whether there was one.
-    pub fn wait(self: *DisplayWait, signal: anytype) void {
-        while (self.owed.load(.monotonic) > 0) {
-            if (!signal.take(cap_ms)) {
-                // Given up on. A Present on another thread between the
-                // load and here is forgotten with the rest, which costs
-                // one frame its wait.
-                self.owed.store(0, .monotonic);
-                break;
+    /// and says whether there was one. Returns whether it did take
+    /// them all, and false if it gave up on one at `cap_ms`.
+    pub fn wait(self: *DisplayWait, signal: anytype) bool {
+        const taken = taken: {
+            while (self.owed.load(.monotonic) > 0) {
+                if (!signal.take(cap_ms)) {
+                    // Given up on. A Present on another thread between
+                    // the load and here is forgotten with the rest,
+                    // which costs one frame its wait.
+                    self.owed.store(0, .monotonic);
+                    break :taken false;
+                }
+                _ = self.owed.fetchSub(1, .monotonic);
             }
-            _ = self.owed.fetchSub(1, .monotonic);
-        }
+            break :taken true;
+        };
         for (0..leftover_max) |_| {
             if (!signal.take(0)) break;
         }
+        return taken;
     }
 };
 
@@ -604,10 +609,16 @@ fn paceFrameAt(self: *D3D11, now: std.Io.Timestamp) bool {
 /// Wait for the display to take the frames it was given (see
 /// `DisplayWait`). On the render thread, without the draw mutex.
 pub fn waitForDisplay(self: *D3D11) void {
+    _ = self.waitForSignals();
+}
+
+/// `waitForDisplay`, saying whether every frame owed a signal got one
+/// (see `DisplayWait.wait`).
+fn waitForSignals(self: *D3D11) bool {
     self.signal_lock.lockUncancelable(global.io());
     defer self.signal_lock.unlock(global.io());
-    const handle = self.frame_signal orelse return;
-    self.display_wait.wait(FrameSignal{ .handle = handle });
+    const handle = self.frame_signal orelse return true;
+    return self.display_wait.wait(FrameSignal{ .handle = handle });
 }
 
 /// The time on the clock the renderer paces its frames by: time awake,
@@ -2552,7 +2563,7 @@ test "d3d11: frames that wait for the display queue one deep, one a refresh" {
 
     // The signal the handle starts with is not the first frame's.
     for (0..1000) |_| {
-        wait.wait(&signal);
+        try testing.expect(wait.wait(&signal));
         signal.present(&wait, 1);
     }
     try testing.expectEqual(1, signal.deepest);
@@ -2574,7 +2585,7 @@ test "d3d11: frames that did not wait are owed no signal, and theirs are not kep
             signal.present(&wait, 0);
             const before = signal.refreshes;
             for (0..10) |_| {
-                wait.wait(&signal);
+                try testing.expect(wait.wait(&signal));
                 signal.present(&wait, 1);
             }
             try testing.expectEqual(9, signal.refreshes - before);
@@ -2595,7 +2606,7 @@ test "d3d11: frames presented without a wait between them are all waited for" {
     // another thread to do that): the next wait lasts until the display
     // has taken all three.
     for (0..3) |_| signal.present(&wait, 1);
-    wait.wait(&signal);
+    try testing.expect(wait.wait(&signal));
     try testing.expectEqual(0, signal.queued);
     try testing.expectEqual(3, signal.refreshes);
     try testing.expectEqual(0, signal.gave_up);
@@ -2608,8 +2619,8 @@ test "d3d11: a display that takes no frames holds each wait to the cap" {
 
     // The first frame has nothing to wait for; each one after gives up
     // once, and is not waited for again by the next.
-    for (0..5) |_| {
-        wait.wait(&signal);
+    for (0..5) |i| {
+        try testing.expectEqual(i == 0, wait.wait(&signal));
         signal.present(&wait, 1);
     }
     try testing.expectEqual(4, signal.gave_up);
@@ -2624,7 +2635,7 @@ test "d3d11: a display that takes no frames holds each wait to the cap" {
         }
     };
     var stuck: Stuck = .{};
-    wait.wait(&stuck);
+    try testing.expect(wait.wait(&stuck));
     try testing.expectEqual(1 + DisplayWait.leftover_max, stuck.taken);
 }
 
@@ -2699,10 +2710,11 @@ test "d3d11: present paces a chain that waits for the display, and no other" {
             try r.present(target, .{ 0, 0, 0 }, false);
             try testing.expectEqual(PresentPacing.burst - 1, r.pacing.ready);
 
-            // The wait for that frame ends, by its signal or at the
-            // cap, with nothing owed; and the handle goes with the
-            // chain.
-            r.waitForDisplay();
+            // The wait for that frame ends by its signal, not at the
+            // cap, though the window is hidden (in a Windows 11 guest
+            // 12 of 12 such frames were signalled, within 35 ms), with
+            // nothing owed; and the handle goes with the chain.
+            try testing.expect(r.waitForSignals());
             try testing.expectEqual(0, r.display_wait.owed.load(.monotonic));
             r.releaseGpu();
             try testing.expect(r.frame_signal == null);
