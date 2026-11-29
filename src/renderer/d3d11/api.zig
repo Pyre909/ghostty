@@ -827,7 +827,9 @@ pub const IDXGISwapChain2 = extern struct {
         GetSourceSize: Slot,
         SetMaximumFrameLatency: *const fn (*IDXGISwapChain2, UINT) callconv(cc) HRESULT,
         GetMaximumFrameLatency: Slot,
-        GetFrameLatencyWaitableObject: *const fn (*IDXGISwapChain2) callconv(cc) HANDLE,
+        /// Null when the chain was not made with
+        /// DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.
+        GetFrameLatencyWaitableObject: *const fn (*IDXGISwapChain2) callconv(cc) ?HANDLE,
         SetMatrixTransform: Slot,
         GetMatrixTransform: Slot,
     };

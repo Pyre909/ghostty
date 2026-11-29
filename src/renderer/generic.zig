@@ -1295,6 +1295,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             return self.presentation_health.load(.seq_cst);
         }
 
+        /// Wait until the display can take another frame, where the
+        /// graphics API paces frames that way (`paceFrame`), and not at
+        /// all where it does not. Called by the render thread before it
+        /// reads the terminal for a frame. The API decides under the
+        /// draw mutex whether this frame waits; the wait itself is
+        /// outside it, so a frame drawn on another thread meanwhile is
+        /// not held up.
+        pub fn waitForDisplay(self: *Self) void {
+            if (comptime !@hasDecl(GraphicsAPI, "paceFrame")) return;
+            const wait = wait: {
+                self.draw_mutex.lockUncancelable(global.io());
+                defer self.draw_mutex.unlock(global.io());
+                break :wait self.api.paceFrame();
+            };
+            if (wait) self.api.waitForDisplay();
+        }
+
         /// Callback when the window is visible or occluded.
         ///
         /// Must be called on the render thread.

@@ -569,6 +569,11 @@ fn renderCallback(
     // Kitty graphics animations pause with us and resume on visibility.
     if (!t.flags.visible) return .disarm;
 
+    // Where the renderer paces its frames by the display, wait for it
+    // before the terminal is read, so the frame shows what the terminal
+    // holds when the display is ready for it.
+    t.renderer.waitForDisplay();
+
     // Update our frame data
     t.renderer.updateFrame(
         t.state,

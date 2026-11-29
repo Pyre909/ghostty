@@ -321,6 +321,27 @@ stale: StaleFrames = .{},
 /// (see `PresentPacing`). Guarded by the draw mutex.
 pacing: PresentPacing = .{},
 
+/// The sync interval `paceFrame` chose for the frame the render thread
+/// is about to draw; null for a frame nothing chose one for. Guarded by
+/// the draw mutex.
+paced: ?api.UINT = null,
+
+/// The swap chain's frame-latency handle, which `waitForDisplay` waits
+/// on: set while there is a chain made with `sync_interval` 1, null
+/// otherwise. Ours to close. Written under both the draw mutex and
+/// `signal_lock`, so either is enough to read it.
+frame_signal: ?api.HANDLE = null,
+
+/// Held across the wait on `frame_signal`, and by `releaseGpu` while it
+/// closes the handle, so that the handle is never closed under a wait.
+/// Taken after the draw mutex where both are held; `waitForDisplay`
+/// holds it alone.
+signal_lock: std.Io.Mutex = .init,
+
+/// The frames that are owed a signal on `frame_signal` (see
+/// `DisplayWait`).
+display_wait: DisplayWait = .{},
+
 /// Counts stale frames dropped in a row so that `present` can warn, once,
 /// about a window whose size is not being reported.
 const StaleFrames = struct {
@@ -451,26 +472,12 @@ pub const PresentPacing = struct {
     /// next. A third frame waits, and the next repeat's frames wait too
     /// unless that wait ended this pause before them.
     ///
-    /// The pause is counted from when Present returned, not from when it
-    /// was called. A Present that waits takes most of a refresh (a
-    /// median of 14 ms in a Windows 11 guest at 60 Hz), so from one call
-    /// to the next is about a refresh even when frames follow each
-    /// other at once, and a busy terminal would look paused.
+    /// The pause runs from when a Present returned to when the next
+    /// frame's interval is chosen, and that is before the frame waits
+    /// for the display (`paceFrame`, then `waitForDisplay`). The wait
+    /// takes most of a refresh, so counted across it a busy terminal,
+    /// whose frames follow each other at once, would look paused.
     pub const pause_ns = std.time.ns_per_s / 60;
-
-    /// Presents a frame through `chain`, waiting for the display or not,
-    /// and notes when that returned. `clock` is read before the Present
-    /// and again after it: see `pause_ns` for why the order matters.
-    pub fn present(
-        self: *PresentPacing,
-        chain: anytype,
-        flags: api.UINT,
-        clock: anytype,
-    ) api.HRESULT {
-        const hr = chain.present(self.interval(clock.now()), flags);
-        self.presented(clock.now());
-        return hr;
-    }
 
     /// The sync interval for a frame presented at `now`.
     fn interval(self: *PresentPacing, now: std.Io.Timestamp) api.UINT {
@@ -490,6 +497,118 @@ pub const PresentPacing = struct {
         self.presented_at = now;
     }
 };
+
+/// What waits for the display, for the frames `PresentPacing` gives
+/// interval 1, and how long.
+///
+/// A swap chain made with the frame-latency flag has a handle that is
+/// signalled when the display takes a frame, and its Present returns at
+/// once whatever the interval (IDXGISwapChain2::
+/// GetFrameLatencyWaitableObject). The frame is the terminal as it was
+/// read before the draw, so the wait belongs before the read: a Present
+/// that waited showed a terminal a refresh older. Measured in a Windows
+/// 11 guest at 60 Hz with output pouring in, a frame was on screen a
+/// median of 49 ms after its Present when Present did the waiting, and
+/// 32 ms with the wait moved before the read, the same as Windows
+/// Terminal, which waits the same way.
+///
+/// The handle counts, and not one signal for every Present, which is
+/// what the rules below come from. Each was measured the wrong way
+/// round first, in the same guest:
+///
+///   - A frame presented at interval 1 is signalled once, when it is
+///     taken. Waiting for that before the next read keeps one frame
+///     queued and no more.
+///   - A frame presented at interval 0 mostly is not signalled (73 of
+///     256 were), so it is owed nothing. Counted as owed one, a wait ran
+///     to `cap_ms` for about one key in a hundred.
+///   - The signals that do come for such frames, and the one the handle
+///     starts with, stay on it until taken. Left there, later frames
+///     took them in place of their own, did not wait, and queued up:
+///     frames were shown 680 ms after their Present. So every wait ends
+///     by taking what is left.
+pub const DisplayWait = struct {
+    /// Frames presented at interval 1 whose signal has not been taken.
+    /// A Present on any thread adds to it, under the draw mutex; only
+    /// `wait` takes from it, one thread at a time.
+    owed: std.atomic.Value(u32) = .init(0),
+
+    /// The longest one wait lasts. A signal that does not come within
+    /// it is not coming (nothing takes frames while the display is off
+    /// or the session is locked), and the frames that go on being drawn
+    /// then are this far apart. It is not what paces a frame in the
+    /// ordinary case, where the signal comes within a refresh.
+    pub const cap_ms = 100;
+
+    /// The most left-over signals one wait takes. The handle holds few;
+    /// this only keeps a handle that stayed signalled from holding the
+    /// thread.
+    const leftover_max = 64;
+
+    /// A frame was presented at `interval`.
+    pub fn presented(self: *DisplayWait, interval: api.UINT) void {
+        if (interval != 0) _ = self.owed.fetchAdd(1, .monotonic);
+    }
+
+    /// A new chain: nothing is owed on its handle.
+    pub fn reset(self: *DisplayWait) void {
+        self.owed.store(0, .monotonic);
+    }
+
+    /// Wait until the display has taken every frame owed a signal.
+    /// `signal.take(ms)` waits up to `ms` for a signal and takes it,
+    /// and says whether there was one.
+    pub fn wait(self: *DisplayWait, signal: anytype) void {
+        while (self.owed.load(.monotonic) > 0) {
+            if (!signal.take(cap_ms)) {
+                // Given up on. A Present on another thread between the
+                // load and here is forgotten with the rest, which costs
+                // one frame its wait.
+                self.owed.store(0, .monotonic);
+                break;
+            }
+            _ = self.owed.fetchSub(1, .monotonic);
+        }
+        for (0..leftover_max) |_| {
+            if (!signal.take(0)) break;
+        }
+    }
+};
+
+/// `frame_signal` as `DisplayWait.wait` takes it.
+const FrameSignal = struct {
+    handle: api.HANDLE,
+
+    pub fn take(self: FrameSignal, ms: u32) bool {
+        const kernel32 = internal_os.windows.exp.kernel32;
+        return kernel32.WaitForSingleObject(self.handle, ms) == internal_os.windows.WAIT_OBJECT_0;
+    }
+};
+
+/// Choose whether the frame the render thread is about to draw waits
+/// for the display, and say so. Under the draw mutex, before the
+/// terminal is read; `waitForDisplay` follows, outside it, if this
+/// returns true. A chain that does not wait for the display (`window-
+/// vsync = false`), or none, has nothing to wait for.
+pub fn paceFrame(self: *D3D11) bool {
+    return self.paceFrameAt(AwakeClock.now(.{}));
+}
+
+fn paceFrameAt(self: *D3D11, now: std.Io.Timestamp) bool {
+    if (self.frame_signal == null) return false;
+    const interval = self.pacing.interval(now);
+    self.paced = interval;
+    return interval != 0;
+}
+
+/// Wait for the display to take the frames it was given (see
+/// `DisplayWait`). On the render thread, without the draw mutex.
+pub fn waitForDisplay(self: *D3D11) void {
+    self.signal_lock.lockUncancelable(global.io());
+    defer self.signal_lock.unlock(global.io());
+    const handle = self.frame_signal orelse return;
+    self.display_wait.wait(FrameSignal{ .handle = handle });
+}
 
 /// The clock the renderer paces its frames by: time awake, which never
 /// steps back.
@@ -606,6 +725,7 @@ const Gpu = struct {
     info_queue: ?*api.ID3D11InfoQueue,
     software_factory: ?*api.IDXGIFactory2,
     composition: ?Composition,
+    frame_signal: ?api.HANDLE,
 };
 
 fn adopt(self: *D3D11, gpu: Gpu) void {
@@ -619,6 +739,14 @@ fn adopt(self: *D3D11, gpu: Gpu) void {
     self.info_queue = gpu.info_queue;
     self.software_factory = gpu.software_factory;
     self.composition = gpu.composition;
+    {
+        self.signal_lock.lockUncancelable(global.io());
+        defer self.signal_lock.unlock(global.io());
+        assert(self.frame_signal == null);
+        self.frame_signal = gpu.frame_signal;
+    }
+    self.display_wait.reset();
+    self.paced = null;
     self.released = false;
     self.chain_hwnd = self.hwnd;
 }
@@ -807,6 +935,9 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
     const sync_interval: api.UINT = if (vsync) 1 else 0;
     var swap_chain_flags: api.UINT = 0;
     var present_flags: api.UINT = 0;
+    // A chain that waits for the display tells when through a handle,
+    // and its Present does not wait (see `DisplayWait`).
+    if (vsync) swap_chain_flags |= api.DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (!vsync and chain == .hwnd) tearing: {
         const factory5 = api.queryInterface(factory, api.IDXGIFactory5) catch break :tearing;
         defer api.release(factory5);
@@ -902,6 +1033,32 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
     }
     const swap_chain = swap_chain_ptr orelse return error.D3D11SwapChainFailed;
 
+    // The handle `waitForDisplay` waits on, and one frame queued at
+    // most, which for a chain made with this flag is the chain's to
+    // say and not the device's. Without the handle nothing would pace
+    // the chain, so it is not kept; it was made a moment ago and can
+    // still be released here. IDXGISwapChain2 is there on every Windows
+    // from 8.1.
+    const frame_signal: ?api.HANDLE = if (vsync) signal: {
+        errdefer api.release(swap_chain);
+        const chain2 = api.queryInterface(swap_chain, api.IDXGISwapChain2) catch {
+            log.warn("swap chain has no IDXGISwapChain2 interface", .{});
+            return error.D3D11SwapChainFailed;
+        };
+        defer api.release(chain2);
+        hr = chain2.vtable.SetMaximumFrameLatency(chain2, 1);
+        if (api.failed(hr)) {
+            log.warn("IDXGISwapChain2 SetMaximumFrameLatency failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
+        }
+        break :signal chain2.vtable.GetFrameLatencyWaitableObject(chain2) orelse {
+            log.warn("swap chain has no frame latency handle", .{});
+            return error.D3D11SwapChainFailed;
+        };
+    } else null;
+    errdefer if (frame_signal) |h| {
+        _ = internal_os.windows.exp.kernel32.CloseHandle(h);
+    };
+
     // A composition chain is shown by binding it to the window. It has no
     // window of its own, so DXGI never takes it full-screen, and it can
     // still be released here if the binding fails.
@@ -948,6 +1105,7 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
         .info_queue = info_queue,
         .software_factory = software_factory,
         .composition = composition,
+        .frame_signal = frame_signal,
     };
 }
 
@@ -1104,6 +1262,14 @@ fn releaseGpu(self: *D3D11) void {
     self.context.vtable.ClearState(self.context);
     self.context.vtable.Flush(self.context);
     self.default_sampler.deinit();
+    {
+        // The handle is the chain's signal and goes with it; a wait on
+        // it ends first (`signal_lock`), within `DisplayWait.cap_ms`.
+        self.signal_lock.lockUncancelable(global.io());
+        defer self.signal_lock.unlock(global.io());
+        if (self.frame_signal) |h| _ = internal_os.windows.exp.kernel32.CloseHandle(h);
+        self.frame_signal = null;
+    }
     if (self.composition) |c| c.release();
     self.composition = null;
     if (isFullscreen(self.swap_chain)) {
@@ -1497,12 +1663,20 @@ pub fn present(self: *D3D11, target: Target, background: [3]u8) PresentError!voi
     // on the target changes nothing about the bytes.
     self.context.vtable.CopyResource(self.context, back.resource(), target.texture.resource());
 
-    // With vsync on, a short burst of frames still goes out without
-    // waiting; with it off none waits.
-    const hr = if (self.sync_interval == 0)
-        self.swap_chain.present(0, self.present_flags)
-    else
-        self.pacing.present(self.swap_chain, self.present_flags, AwakeClock{});
+    // With vsync on, the frame goes out at the interval `paceFrame`
+    // chose for it, having waited for the display already if that is 1:
+    // Present itself returns at once on such a chain. A frame nothing
+    // chose an interval for (one drawn on another thread, or by the
+    // render thread without reading the terminal) has not waited, so it
+    // takes the place of a queued frame rather than queue behind it.
+    // With vsync off none waits.
+    const interval: api.UINT = if (self.sync_interval == 0) 0 else self.paced orelse 0;
+    self.paced = null;
+    const hr = self.swap_chain.present(interval, self.present_flags);
+    if (self.sync_interval != 0) {
+        self.display_wait.presented(interval);
+        self.pacing.presented(AwakeClock.now(.{}));
+    }
     self.drainDebugMessages();
     self.present_count += 1;
     if (self.present_count == 1) {
@@ -1851,8 +2025,23 @@ test "d3d11: an opaque window presents through an HWND chain, again after a lost
     try testing.expect(r.composition == null);
     try expectPresents(&r, .IGNORE);
 
+    // A frame the display still owes a signal for and an interval
+    // chosen for a frame not yet drawn, when the device is lost: both
+    // were the old chain's, and the new one has a handle of its own.
+    const soon = r.pacing.presented_at.?.addDuration(.fromNanoseconds(std.time.ns_per_ms));
+    for (0..3) |_| {
+        _ = r.paceFrameAt(soon);
+        try expectPresents(&r, .IGNORE);
+    }
+    try testing.expect(r.paceFrameAt(soon));
+    try testing.expectEqual(1, r.display_wait.owed.load(.monotonic));
+    try testing.expectEqual(@as(?api.UINT, 1), r.paced);
+
     r.lost = true;
     try r.recoverDevice();
+    try testing.expect(r.frame_signal != null);
+    try testing.expectEqual(0, r.display_wait.owed.load(.monotonic));
+    try testing.expect(r.paced == null);
     try testing.expect(!r.presentsAlpha());
     try testing.expect(r.composition == null);
     try expectPresents(&r, .IGNORE);
@@ -2245,44 +2434,35 @@ test "d3d11: a busy terminal's frames wait for the display after the burst" {
     const testing = std.testing;
     const ms = std.time.ns_per_ms;
 
-    // A display to present to, and the clock that goes with it: a
-    // Present that waits returns at the next refresh, one that does not
-    // returns at once.
+    // A display and the clock that goes with it. A frame that waits is
+    // presented at the next refresh, as `waitForDisplay` has it; one
+    // that does not is presented at once.
     const Display = struct {
-        refresh: i96,
-        t: i96 = 5_000 * ms,
-        unpaced: usize = 0,
-
-        pub fn present(self: *@This(), sync_interval: api.UINT, _: api.UINT) api.HRESULT {
-            if (sync_interval == 0) {
-                self.unpaced += 1;
-            } else {
-                self.t = (@divFloor(self.t, self.refresh) + 1) * self.refresh;
-            }
-            return api.S_OK;
-        }
-
-        pub fn now(self: *const @This()) std.Io.Timestamp {
-            return .fromNanoseconds(self.t);
-        }
-
         /// How many of a thousand frames did not wait, each ready
         /// `draw` after the last was presented.
         fn run(hz: i96, draw: i96) usize {
-            var display: @This() = .{ .refresh = @divFloor(std.time.ns_per_s, hz) };
+            const refresh = @divFloor(std.time.ns_per_s, hz);
+            var t: i96 = 5_000 * ms;
+            var unpaced: usize = 0;
             var pacing: PresentPacing = .{};
             for (0..1000) |_| {
-                _ = pacing.present(&display, 0, &display);
-                display.t += draw;
+                // The interval is chosen before the wait.
+                if (pacing.interval(.fromNanoseconds(t)) == 0) {
+                    unpaced += 1;
+                } else {
+                    t = (@divFloor(t, refresh) + 1) * refresh;
+                }
+                pacing.presented(.fromNanoseconds(t));
+                t += draw;
             }
-            return display.unpaced;
+            return unpaced;
         }
     };
 
     // Frames that follow each other in less than a refresh at 60 Hz:
     // after the first burst every one waits. The slower the display,
-    // the longer a Present waits and the further apart the calls are,
-    // which must not count as a pause.
+    // the longer the wait and the further apart the Presents are, which
+    // must not count as a pause.
     for ([_]i96{ 30, 50, 60, 144 }) |hz| {
         for ([_]i96{ ms / 4, 3 * ms, 10 * ms, 16 * ms }) |draw| {
             try testing.expectEqual(PresentPacing.burst, Display.run(hz, draw));
@@ -2300,6 +2480,141 @@ test "d3d11: a busy terminal's frames wait for the display after the burst" {
     try testing.expectEqual(1000, Display.run(30, 20 * ms));
 }
 
+/// A swap chain's frame-latency handle and the display behind it, as
+/// measured (see `DisplayWait`): the display takes one queued frame a
+/// refresh and signals for it; a frame at interval 0 is signalled or
+/// not, as the test says.
+const TestSignal = struct {
+    /// Frames presented at interval 1 that the display has not taken.
+    queued: u32 = 0,
+    /// Signals on the handle. It starts with one.
+    signals: u32 = 1,
+    /// Whether the display takes frames at all.
+    on: bool = true,
+    /// Whether a frame at interval 0 leaves a signal.
+    unpaced_signals: bool = false,
+
+    refreshes: usize = 0,
+    deepest: u32 = 0,
+    gave_up: usize = 0,
+
+    const refresh_ms = 16;
+
+    fn refresh(self: *TestSignal) void {
+        self.refreshes += 1;
+        if (self.on and self.queued > 0) {
+            self.queued -= 1;
+            self.signals += 1;
+        }
+    }
+
+    pub fn take(self: *TestSignal, wait_ms: u32) bool {
+        var waited: u32 = 0;
+        while (self.signals == 0) : (waited += refresh_ms) {
+            if (waited >= wait_ms) {
+                if (wait_ms > 0) self.gave_up += 1;
+                return false;
+            }
+            self.refresh();
+        }
+        self.signals -= 1;
+        return true;
+    }
+
+    fn present(self: *TestSignal, wait: *DisplayWait, interval: api.UINT) void {
+        if (interval == 0) {
+            if (self.unpaced_signals) self.signals += 1;
+        } else {
+            self.queued += 1;
+            self.deepest = @max(self.deepest, self.queued);
+        }
+        wait.presented(interval);
+    }
+};
+
+test "d3d11: frames that wait for the display queue one deep, one a refresh" {
+    const testing = std.testing;
+    var signal: TestSignal = .{};
+    var wait: DisplayWait = .{};
+
+    // The signal the handle starts with is not the first frame's.
+    for (0..1000) |_| {
+        wait.wait(&signal);
+        signal.present(&wait, 1);
+    }
+    try testing.expectEqual(1, signal.deepest);
+    try testing.expectEqual(999, signal.refreshes);
+    try testing.expectEqual(0, signal.gave_up);
+}
+
+test "d3d11: frames that did not wait are owed no signal, and theirs are not kept" {
+    const testing = std.testing;
+
+    // A key and its echo at interval 0, then output: whether or not the
+    // two leave signals, no wait runs out and no frame queues behind
+    // another.
+    for ([_]bool{ false, true }) |unpaced_signals| {
+        var signal: TestSignal = .{ .unpaced_signals = unpaced_signals };
+        var wait: DisplayWait = .{};
+        for (0..50) |_| {
+            signal.present(&wait, 0);
+            signal.present(&wait, 0);
+            const before = signal.refreshes;
+            for (0..10) |_| {
+                wait.wait(&signal);
+                signal.present(&wait, 1);
+            }
+            try testing.expectEqual(9, signal.refreshes - before);
+            // The display catches up while nothing is typed.
+            signal.refresh();
+        }
+        try testing.expectEqual(1, signal.deepest);
+        try testing.expectEqual(0, signal.gave_up);
+    }
+}
+
+test "d3d11: frames presented without a wait between them are all waited for" {
+    const testing = std.testing;
+    var signal: TestSignal = .{ .signals = 0 };
+    var wait: DisplayWait = .{};
+
+    // Three frames at interval 1 with no wait between them (it takes
+    // another thread to do that): the next wait lasts until the display
+    // has taken all three.
+    for (0..3) |_| signal.present(&wait, 1);
+    wait.wait(&signal);
+    try testing.expectEqual(0, signal.queued);
+    try testing.expectEqual(3, signal.refreshes);
+    try testing.expectEqual(0, signal.gave_up);
+}
+
+test "d3d11: a display that takes no frames holds each wait to the cap" {
+    const testing = std.testing;
+    var signal: TestSignal = .{ .on = false };
+    var wait: DisplayWait = .{};
+
+    // The first frame has nothing to wait for; each one after gives up
+    // once, and is not waited for again by the next.
+    for (0..5) |_| {
+        wait.wait(&signal);
+        signal.present(&wait, 1);
+    }
+    try testing.expectEqual(4, signal.gave_up);
+    try testing.expectEqual(1, wait.owed.load(.monotonic));
+
+    // A handle that stays signalled does not hold the thread either.
+    const Stuck = struct {
+        taken: usize = 0,
+        pub fn take(self: *@This(), _: u32) bool {
+            self.taken += 1;
+            return true;
+        }
+    };
+    var stuck: Stuck = .{};
+    wait.wait(&stuck);
+    try testing.expectEqual(1 + DisplayWait.leftover_max, stuck.taken);
+}
+
 test "d3d11: present paces a chain that waits for the display, and no other" {
     const testing = std.testing;
 
@@ -2312,17 +2627,53 @@ test "d3d11: present paces a chain that waits for the display, and no other" {
             try testing.expectEqual(chain, r.chain);
             try expectPresents(&r, if (chain == .composition) .PREMULTIPLIED else .IGNORE);
 
-            if (vsync) {
-                // The frame took one of the burst, and the time Present
-                // returned is what the next pause is counted from.
-                try testing.expectEqual(PresentPacing.burst - 1, r.pacing.ready);
-                try testing.expect(r.pacing.presented_at != null);
-            } else {
+            // Only a chain that waits for the display is made to signal
+            // when a frame is taken.
+            var desc: api.DXGI_SWAP_CHAIN_DESC1 = undefined;
+            try testing.expect(api.succeeded(r.swap_chain.getDesc1(&desc)));
+            try testing.expectEqual(vsync, desc.Flags & api.DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT != 0);
+
+            if (!vsync) {
                 // `window-vsync = false`: no frame waits, so there is
-                // nothing to pace.
+                // nothing to pace and no handle to wait on.
+                try testing.expect(r.frame_signal == null);
+                try testing.expect(!r.paceFrame());
+                try testing.expect(r.paced == null);
                 try testing.expectEqual(PresentPacing.burst, r.pacing.ready);
                 try testing.expect(r.pacing.presented_at == null);
+                continue;
             }
+
+            // That frame had no interval chosen for it: it did not wait
+            // and is owed nothing, but the next pause is counted from
+            // it all the same.
+            try testing.expect(r.frame_signal != null);
+            try testing.expectEqual(0, r.display_wait.owed.load(.monotonic));
+            try testing.expectEqual(PresentPacing.burst, r.pacing.ready);
+            const first = r.pacing.presented_at.?;
+
+            // Frames that follow at once: two go without waiting, the
+            // third waits, and is owed a signal once presented.
+            const soon = first.addDuration(.fromNanoseconds(std.time.ns_per_ms));
+            var target = try r.initTarget(64, 48);
+            defer target.deinit();
+            for ([_]bool{ false, false, true }) |waits| {
+                try testing.expectEqual(waits, r.paceFrameAt(soon));
+                try testing.expectEqual(@as(?api.UINT, @intFromBool(waits)), r.paced);
+                if (waits) r.waitForDisplay();
+                try r.present(target, .{ 0, 0, 0 });
+                try testing.expect(r.paced == null);
+                try testing.expectEqual(@as(u32, @intFromBool(waits)), r.display_wait.owed.load(.monotonic));
+            }
+
+            // The wait for that frame ends, by its signal or at the
+            // cap, with nothing owed; and the handle goes with the
+            // chain.
+            r.waitForDisplay();
+            try testing.expectEqual(0, r.display_wait.owed.load(.monotonic));
+            r.releaseGpu();
+            try testing.expect(r.frame_signal == null);
+            try testing.expect(!r.paceFrame());
         }
     }
 }
