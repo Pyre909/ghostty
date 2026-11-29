@@ -1053,7 +1053,7 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
         defer api.release(chain2);
         hr = chain2.vtable.SetMaximumFrameLatency(chain2, 1);
         if (api.failed(hr)) {
-            log.warn("IDXGISwapChain2 SetMaximumFrameLatency failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
+            log.warn("IDXGISwapChain2::SetMaximumFrameLatency failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
         }
         break :signal chain2.vtable.GetFrameLatencyWaitableObject(chain2) orelse {
             log.warn("swap chain has no frame latency handle", .{});
