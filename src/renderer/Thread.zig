@@ -649,6 +649,10 @@ fn animationTimerCallback(
         // Draw calls don't update from the terminal state so they
         // are much cheaper than a frame update.
         .draw => {
+            // These frames follow each other on a timer and nothing
+            // else holds them to the display's rate where the
+            // renderer paces its frames itself.
+            t.renderer.waitForDisplay();
             t.drawFrame(false);
             t.armAnimationTimer();
             return .disarm;
