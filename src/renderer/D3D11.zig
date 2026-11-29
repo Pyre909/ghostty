@@ -322,8 +322,9 @@ stale: StaleFrames = .{},
 pacing: PresentPacing = .{},
 
 /// The sync interval `paceFrame` chose for the frame the render thread
-/// is about to draw; null for a frame nothing chose one for. Guarded by
-/// the draw mutex.
+/// is about to draw; null once that frame is over (`present`,
+/// `drawFrameUnlocked`). The render thread's alone: a frame drawn on
+/// another thread neither reads nor writes it.
 paced: ?api.UINT = null,
 
 /// The swap chain's frame-latency handle, which `waitForDisplay` waits
@@ -479,21 +480,23 @@ pub const PresentPacing = struct {
     /// whose frames follow each other at once, would look paused.
     pub const pause_ns = std.time.ns_per_s / 60;
 
-    /// The sync interval for a frame presented at `now`.
+    /// The sync interval for a frame about to be drawn at `now`. The
+    /// frame takes one of the burst only once it is presented
+    /// (`presented`): a frame may turn out to have nothing to draw.
     fn interval(self: *PresentPacing, now: std.Io.Timestamp) api.UINT {
         const paused = if (self.presented_at) |at|
             at.durationTo(now).nanoseconds >= pause_ns
         else
             true;
         if (paused) self.ready = burst;
-
-        if (self.ready == 0) return 1;
-        self.ready -= 1;
-        return 0;
+        return if (self.ready == 0) 1 else 0;
     }
 
-    /// Present returned at `now`.
-    fn presented(self: *PresentPacing, now: std.Io.Timestamp) void {
+    /// Present returned at `now`, for a frame `chosen` was the interval
+    /// chosen for; null for a frame none was chosen for, which takes
+    /// none of the burst.
+    fn presented(self: *PresentPacing, now: std.Io.Timestamp, chosen: ?api.UINT) void {
+        if (chosen == 0) self.ready -|= 1;
         self.presented_at = now;
     }
 };
@@ -1315,6 +1318,9 @@ fn isFullscreen(swap_chain: *api.IDXGISwapChain1) bool {
 /// drew, once the draw mutex is released, and by `deinit`. A chain that
 /// cannot leave full-screen is kept, and recovery waits for it.
 pub fn drawFrameUnlocked(self: *D3D11) void {
+    // An interval chosen for a frame that was not presented (nothing to
+    // redraw, a stale size) is not the next frame's.
+    self.paced = null;
     const swap_chain = self.fullscreen_chain orelse return;
     const hr = swap_chain.setFullscreenState(0);
     if (api.failed(hr) or isFullscreen(swap_chain)) {
@@ -1609,7 +1615,10 @@ pub const PresentError = error{
 /// `background` is the terminal's background colour, red, green and blue,
 /// which an HWND chain is given to fill the window with wherever its
 /// buffers do not reach (`matchBackground`).
-pub fn present(self: *D3D11, target: Target, background: [3]u8) PresentError!void {
+///
+/// `sync` is true for a frame drawn outside the render thread's loop,
+/// which no interval was chosen for (`paceFrame`).
+pub fn present(self: *D3D11, target: Target, background: [3]u8, sync: bool) PresentError!void {
     if (self.lost) return error.DeviceLost;
 
     // Targets are at most max_texture_dimension on a side. A client area
@@ -1663,19 +1672,23 @@ pub fn present(self: *D3D11, target: Target, background: [3]u8) PresentError!voi
     // on the target changes nothing about the bytes.
     self.context.vtable.CopyResource(self.context, back.resource(), target.texture.resource());
 
-    // With vsync on, the frame goes out at the interval `paceFrame`
-    // chose for it, having waited for the display already if that is 1:
-    // Present itself returns at once on such a chain. A frame nothing
-    // chose an interval for (one drawn on another thread, or by the
-    // render thread without reading the terminal) has not waited, so it
-    // takes the place of a queued frame rather than queue behind it.
-    // With vsync off none waits.
-    const interval: api.UINT = if (self.sync_interval == 0) 0 else self.paced orelse 0;
-    self.paced = null;
+    // With vsync on, the render thread's frame goes out at the interval
+    // `paceFrame` chose for it, having waited for the display already
+    // if that is 1: Present itself returns at once on such a chain. A
+    // frame nothing chose an interval for (a sync one, which may be on
+    // another thread while the render thread waits with its own choice
+    // made) has not waited, so it takes the place of a queued frame
+    // rather than queue behind it. With vsync off none waits.
+    const chosen: ?api.UINT = chosen: {
+        if (sync) break :chosen null;
+        defer self.paced = null;
+        break :chosen self.paced;
+    };
+    const interval: api.UINT = if (self.sync_interval == 0) 0 else chosen orelse 0;
     const hr = self.swap_chain.present(interval, self.present_flags);
     if (self.sync_interval != 0) {
         self.display_wait.presented(interval);
-        self.pacing.presented(AwakeClock.now(.{}));
+        self.pacing.presented(AwakeClock.now(.{}), chosen);
     }
     self.drainDebugMessages();
     self.present_count += 1;
@@ -1912,7 +1925,7 @@ fn expectPresents(r: *D3D11, alpha: api.DXGI_ALPHA_MODE) !void {
     try testing.expectEqual(@as(api.UINT, 48), desc.Height);
     var target = try r.initTarget(64, 48);
     defer target.deinit();
-    try r.present(target, .{ 0, 0, 0 });
+    try r.present(target, .{ 0, 0, 0 }, false);
 }
 
 test "d3d11: a transparent window presents through a composition chain, again after a lost device" {
@@ -1989,10 +2002,10 @@ test "d3d11: an HWND chain takes each frame's background colour, a composition c
         const green: [3]u8 = .{ 0x20, 0xc0, 0x40 };
         const white: [3]u8 = .{ 0xff, 0xff, 0xff };
         try testing.expect(!std.mem.eql(u8, &green, &(r.chainBackground() orelse return error.NoChainBackground)));
-        try r.present(target, green);
+        try r.present(target, green, false);
         try testing.expectEqual(@as(?[3]u8, green), r.chainBackground());
         // A colour a program or a new configuration set later.
-        try r.present(target, white);
+        try r.present(target, white, false);
         try testing.expectEqual(@as(?[3]u8, white), r.chainBackground());
 
         // The chain made for a new device starts without it.
@@ -2001,7 +2014,7 @@ test "d3d11: an HWND chain takes each frame's background colour, a composition c
         try testing.expect(!std.mem.eql(u8, &white, &(r.chainBackground() orelse return error.NoChainBackground)));
         var again = try r.initTarget(64, 48);
         defer again.deinit();
-        try r.present(again, white);
+        try r.present(again, white, false);
         try testing.expectEqual(@as(?[3]u8, white), r.chainBackground());
     }
 
@@ -2010,7 +2023,7 @@ test "d3d11: an HWND chain takes each frame's background colour, a composition c
     var target = try r.initTarget(64, 48);
     defer target.deinit();
     const before = r.chainBackground();
-    try r.present(target, .{ 0x20, 0xc0, 0x40 });
+    try r.present(target, .{ 0x20, 0xc0, 0x40 }, false);
     try testing.expectEqual(before, r.chainBackground());
 }
 
@@ -2402,11 +2415,11 @@ test "d3d11: a key and its echo are presented without waiting" {
     // frame in the same refresh waits, and returns at the next one.
     var pacing: PresentPacing = .{};
     try testing.expectEqual(0, pacing.interval(at(1_000 * ms)));
-    pacing.presented(at(1_000 * ms + 50_000));
+    pacing.presented(at(1_000 * ms + 50_000), 0);
     try testing.expectEqual(0, pacing.interval(at(1_000 * ms + 150_000)));
-    pacing.presented(at(1_000 * ms + 200_000));
+    pacing.presented(at(1_000 * ms + 200_000), 0);
     try testing.expectEqual(1, pacing.interval(at(1_000 * ms + 300_000)));
-    pacing.presented(at(1_017 * ms));
+    pacing.presented(at(1_017 * ms), 1);
 
     // The frame that waited may still be queued for a refresh after
     // that: a key 33 ms after the first finds no burst ready, where one
@@ -2415,7 +2428,7 @@ test "d3d11: a key and its echo are presented without waiting" {
     try testing.expectEqual(1, early.interval(at(1_033 * ms)));
     var late = pacing;
     try testing.expectEqual(0, late.interval(at(1_034 * ms)));
-    late.presented(at(1_034 * ms + 50_000));
+    late.presented(at(1_034 * ms + 50_000), 0);
     try testing.expectEqual(0, late.interval(at(1_034 * ms + 150_000)));
 
     // A held key repeats every 33 ms at the fastest. While each repeat
@@ -2424,9 +2437,9 @@ test "d3d11: a key and its echo are presented without waiting" {
     for (0..50) |i| {
         const t: i96 = (2_000 + 33 * @as(i96, @intCast(i))) * ms;
         try testing.expectEqual(0, pacing.interval(at(t)));
-        pacing.presented(at(t + 50_000));
+        pacing.presented(at(t + 50_000), 0);
         try testing.expectEqual(0, pacing.interval(at(t + 150_000)));
-        pacing.presented(at(t + 200_000));
+        pacing.presented(at(t + 200_000), 0);
     }
 }
 
@@ -2447,12 +2460,13 @@ test "d3d11: a busy terminal's frames wait for the display after the burst" {
             var pacing: PresentPacing = .{};
             for (0..1000) |_| {
                 // The interval is chosen before the wait.
-                if (pacing.interval(.fromNanoseconds(t)) == 0) {
+                const interval = pacing.interval(.fromNanoseconds(t));
+                if (interval == 0) {
                     unpaced += 1;
                 } else {
                     t = (@divFloor(t, refresh) + 1) * refresh;
                 }
-                pacing.presented(.fromNanoseconds(t));
+                pacing.presented(.fromNanoseconds(t), interval);
                 t += draw;
             }
             return unpaced;
@@ -2661,10 +2675,30 @@ test "d3d11: present paces a chain that waits for the display, and no other" {
                 try testing.expectEqual(waits, r.paceFrameAt(soon));
                 try testing.expectEqual(@as(?api.UINT, @intFromBool(waits)), r.paced);
                 if (waits) r.waitForDisplay();
-                try r.present(target, .{ 0, 0, 0 });
+                try r.present(target, .{ 0, 0, 0 }, false);
                 try testing.expect(r.paced == null);
                 try testing.expectEqual(@as(u32, @intFromBool(waits)), r.display_wait.owed.load(.monotonic));
             }
+
+            // A frame drawn on another thread while the render thread
+            // has an interval chosen leaves that choice alone, does not
+            // wait, and takes none of the burst.
+            const later = r.pacing.presented_at.?.addDuration(.fromNanoseconds(PresentPacing.pause_ns));
+            try testing.expect(!r.paceFrameAt(later));
+            try r.present(target, .{ 0, 0, 0 }, true);
+            try testing.expectEqual(@as(?api.UINT, 0), r.paced);
+            try testing.expectEqual(PresentPacing.burst, r.pacing.ready);
+            try testing.expectEqual(1, r.display_wait.owed.load(.monotonic));
+
+            // A frame that had an interval chosen and then had nothing
+            // to present gives the choice up, and its place in the
+            // burst is still there for the next.
+            r.drawFrameUnlocked();
+            try testing.expect(r.paced == null);
+            try testing.expectEqual(PresentPacing.burst, r.pacing.ready);
+            try testing.expect(!r.paceFrameAt(later));
+            try r.present(target, .{ 0, 0, 0 }, false);
+            try testing.expectEqual(PresentPacing.burst - 1, r.pacing.ready);
 
             // The wait for that frame ends, by its signal or at the
             // cap, with nothing owed; and the handle goes with the
