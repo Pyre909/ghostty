@@ -459,7 +459,7 @@ pub const PresentPacing = struct {
     /// refresh at 60 Hz.
     ///
     /// That assumes the frame the last Present queued is no longer
-    /// waiting by then. The device is asked to queue one frame at most
+    /// waiting by then. The chain is asked to queue one frame at most
     /// (see `createGpu`), and the compositor is expected to take it at
     /// the next refresh; nothing in DXGI promises when. Where it does not
     /// hold (a refresh missed, a display slower than 60 Hz) a frame
@@ -507,28 +507,24 @@ pub const PresentPacing = struct {
 /// A swap chain made with the frame-latency flag has a handle that is
 /// signalled when the display takes a frame, and its Present returns at
 /// once whatever the interval (IDXGISwapChain2::
-/// GetFrameLatencyWaitableObject). The frame is the terminal as it was
-/// read before the draw, so the wait belongs before the read: a Present
-/// that waited showed a terminal a refresh older. Measured in a Windows
-/// 11 guest at 60 Hz with output pouring in, a frame was on screen a
-/// median of 49 ms after its Present when Present did the waiting, and
-/// 32 ms with the wait moved before the read, the same as Windows
-/// Terminal, which waits the same way.
+/// GetFrameLatencyWaitableObject). The frame shows the terminal as it
+/// was read before the draw, so the wait comes before the read; a
+/// Present that waits shows a terminal a refresh older (Windows
+/// Terminal waits the same way).
 ///
-/// The handle counts, and not one signal for every Present, which is
-/// what the rules below come from. Each was measured the wrong way
-/// round first, in the same guest:
+/// The handle counts signals rather than giving one for every Present,
+/// so (numbers from a Windows 11 guest at 60 Hz):
 ///
 ///   - A frame presented at interval 1 is signalled once, when it is
 ///     taken. Waiting for that before the next read keeps one frame
 ///     queued and no more.
 ///   - A frame presented at interval 0 mostly is not signalled (73 of
-///     256 were), so it is owed nothing. Counted as owed one, a wait ran
-///     to `cap_ms` for about one key in a hundred.
+///     256 were), so it is owed nothing. Counted as owed one, a wait
+///     runs to `cap_ms` for about one key in a hundred.
 ///   - The signals that do come for such frames, and the one the handle
 ///     starts with, stay on it until taken. Left there, later frames
-///     took them in place of their own, did not wait, and queued up:
-///     frames were shown 680 ms after their Present. So every wait ends
+///     take them in place of their own, do not wait, and queue up:
+///     frames are shown 680 ms after their Present. So every wait ends
 ///     by taking what is left.
 pub const DisplayWait = struct {
     /// Frames presented at interval 1 whose signal has not been taken.
@@ -877,11 +873,13 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
     };
     defer api.release(dxgi_device);
 
-    // DXGI lets a device queue up to three frames by default, so under
-    // continuous output a vsync'd Present blocks only once three are
-    // queued and each one shown is a snapshot up to three vblanks old.
-    // A latency of one keeps a single frame ahead of the display. The
-    // limit belongs to the device, so a recreated device sets it again.
+    // DXGI lets a device queue up to three frames by default, so a
+    // chain that does not wait for the display blocks in Present only
+    // once three are queued, and each one shown is a snapshot up to
+    // three vblanks old. A latency of one keeps a single frame ahead of
+    // the display. The limit belongs to the device, so a recreated
+    // device sets it again. A chain that waits for the display sets its
+    // own limit (IDXGISwapChain2::SetMaximumFrameLatency, below).
     if (api.queryInterface(dxgi_device, api.IDXGIDevice1)) |dxgi_device1| {
         defer api.release(dxgi_device1);
         hr = dxgi_device1.vtable.SetMaximumFrameLatency(dxgi_device1, 1);
@@ -1250,9 +1248,10 @@ pub fn deinit(self: *D3D11) void {
     self.drawFrameUnlocked();
 }
 
-/// Release the device and everything created with it. The composition
-/// objects go first (the visual holds the chain), then the swap chain,
-/// then the context and device; nothing else references the back buffer
+/// Release the device and everything created with it. The handle a
+/// frame waits on is closed first, under `signal_lock`, so a wait on it
+/// ends before the chain goes. Then the composition objects (the visual
+/// holds the chain), then the swap chain, then the context and device; nothing else references the back buffer
 /// at this point. A chain in full-screen is kept instead, see
 /// `fullscreen_chain`. Nothing to do when a failed recovery already
 /// released them.
