@@ -1036,15 +1036,16 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
         },
     }
     const swap_chain = swap_chain_ptr orelse return error.D3D11SwapChainFailed;
+    // The chain was made a moment ago and can still be released here,
+    // until DXGI is told of the window below.
+    errdefer api.release(swap_chain);
 
     // The handle `waitForDisplay` waits on, and one frame queued at
     // most, which for a chain made with this flag is the chain's to
     // say and not the device's. Without the handle nothing would pace
-    // the chain, so it is not kept; it was made a moment ago and can
-    // still be released here. IDXGISwapChain2 is there on every Windows
-    // from 8.1.
+    // the chain, so it is not kept. IDXGISwapChain2 is there on every
+    // Windows from 8.1.
     const frame_signal: ?api.HANDLE = if (vsync) signal: {
-        errdefer api.release(swap_chain);
         const chain2 = api.queryInterface(swap_chain, api.IDXGISwapChain2) catch {
             log.warn("swap chain has no IDXGISwapChain2 interface", .{});
             return error.D3D11SwapChainFailed;
@@ -1064,17 +1065,14 @@ fn createGpu(hwnd: api.HWND, vsync: bool, chain: Chain) !Gpu {
     };
 
     // A composition chain is shown by binding it to the window. It has no
-    // window of its own, so DXGI never takes it full-screen, and it can
-    // still be released here if the binding fails.
+    // window of its own, so DXGI never takes it full-screen.
     const composition: ?Composition = switch (chain) {
         .hwnd => null,
-        .composition => Composition.bind(dxgi_device, hwnd, swap_chain) catch |err| {
-            api.release(swap_chain);
-            return err;
-        },
+        .composition => try Composition.bind(dxgi_device, hwnd, swap_chain),
     };
     // Nothing after this may fail: DXGI may already have taken an HWND
     // chain full-screen, and only `releaseGpu` releases one safely.
+    errdefer comptime unreachable;
 
     // DXGI would otherwise watch the window for Alt+Enter and window
     // changes on the app's behalf; the apprt or the host handles those.
