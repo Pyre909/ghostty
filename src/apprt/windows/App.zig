@@ -6275,8 +6275,9 @@ fn untrustedLinkAllowed(url: []const u8) bool {
 }
 
 test "win32: waiting for a thread drains a full mailbox without input" {
-    // Only what this tick touches: the mailbox, and the surface list that
-    // `.close` is checked against (empty, so every message is a no-op).
+    // Only what this tick touches: the mailbox, and the surface list a
+    // surface message is checked against (empty, so every message is a
+    // no-op).
     var core_app: CoreApp = undefined;
     core_app.mailbox = .{};
     core_app.surfaces = .empty;
@@ -6305,16 +6306,14 @@ test "win32: waiting for a thread drains a full mailbox without input" {
     // No title prompt to offer a pumped message to (`dispatch`).
     app.windows = .empty;
 
-    // Never dereferenced; static so it costs no stack.
-    const gone = struct {
-        var surface: CoreSurface = undefined;
-    };
+    // A message for a surface that is not there.
+    const gone: CoreApp.Message = .{ .surface_message = .{ .surface_id = 0, .message = .redraw } };
 
     // A full mailbox whose wakeups were already consumed by a loop that did
     // not tick, as a prompt's loop does: nothing is left in the queue.
     while (core_app.mailbox.push(
         global.io(),
-        .{ .close = &gone.surface },
+        gone,
         .instant,
     ) != 0) {}
 
@@ -6326,7 +6325,7 @@ test "win32: waiting for a thread drains a full mailbox without input" {
         fn run(mailbox: *CoreApp.Mailbox.Queue, pushed: *bool) void {
             pushed.* = mailbox.push(
                 global.io(),
-                .{ .close = &gone.surface },
+                gone,
                 .{ .ns = 3 * std.time.ns_per_s },
             ) != 0;
         }
@@ -9530,8 +9529,9 @@ test "win32: a burst of wakeups posts one message until it is taken" {
 }
 
 test "win32: a tick handles one mailbox of messages and asks for the next" {
-    // Only what this tick touches: the mailbox, and the surface list that
-    // `.close` is checked against (empty, so every message is a no-op).
+    // Only what this tick touches: the mailbox, and the surface list a
+    // surface message is checked against (empty, so every message is a
+    // no-op).
     var core_app: CoreApp = undefined;
     core_app.mailbox = .{};
     core_app.surfaces = .empty;
@@ -9555,15 +9555,13 @@ test "win32: a tick handles one mailbox of messages and asks for the next" {
     app.wake_pending = .init(.idle);
     defer _ = win32.DestroyWindow(app.msg_hwnd);
 
-    // Never dereferenced; static so it costs no stack.
-    const gone = struct {
-        var surface: CoreSurface = undefined;
-    };
+    // A message for a surface that is not there.
+    const gone: CoreApp.Message = .{ .surface_message = .{ .surface_id = 0, .message = .redraw } };
     const fill = struct {
         fn f(mailbox: *CoreApp.Mailbox.Queue, n: usize) !void {
             for (0..n) |_| try std.testing.expect(mailbox.push(
                 global.io(),
-                .{ .close = &gone.surface },
+                gone,
                 .instant,
             ) != 0);
         }
@@ -9571,7 +9569,7 @@ test "win32: a tick handles one mailbox of messages and asks for the next" {
 
     // A full mailbox: all of it is handled, and since more may have
     // come meanwhile, the loop is woken for another tick.
-    while (core_app.mailbox.push(global.io(), .{ .close = &gone.surface }, .instant) != 0) {}
+    while (core_app.mailbox.push(global.io(), gone, .instant) != 0) {}
     try app.tick();
     try std.testing.expect(app.testTakeWakeup());
 

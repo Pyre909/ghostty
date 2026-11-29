@@ -101,10 +101,10 @@
       url = "https://deps.files.ghostty.org/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz";
       hash = "sha256-/jVT7+874LCeSF/pdNVTFoSOfRisSqxCJnt5/SGCXPQ=";
     };
-    "N-V-__8AAOKfBgBcBqShv-jh_C8RXUqrDNKgVeJTe4ZiQROr" = fetchzip {
+    "N-V-__8AAAeeBgBJQpKk-37V46L2GI-gVvrmyMVW47cdwNZ_" = fetchzip {
       name = "iterm2_themes";
-      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261116-150709-494b809.tgz";
-      hash = "sha256-Uj0s3MOPzUtB6/PC5ptffRKojgatfYEn8owlw3jSyQM=";
+      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261123-150633-c7fd7a8.tgz";
+      hash = "sha256-vQr6vZtHPk0LbFJKZ9EUw4gP9W+sJcrbMwQdAJb3Wb0=";
     };
     "N-V-__8AAIs9BgCF_swp81fS2tAWIJytW8NCUa6EbSOygPE3" = fetchzip {
       name = "iterm2_themes_windows";

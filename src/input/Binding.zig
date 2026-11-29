@@ -916,8 +916,6 @@ pub const Action = union(enum) {
     /// On Windows, every terminal is given its configuration again, as a
     /// configuration reload does: a pending key sequence and any active key
     /// tables end, and a configured `title` is set again.
-    ///
-    /// Only implemented on macOS and Windows.
     toggle_background_opacity,
 
     /// Check for updates.
