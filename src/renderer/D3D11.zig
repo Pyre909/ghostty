@@ -592,13 +592,14 @@ const FrameSignal = struct {
 /// for the display, and say so. Under the draw mutex, before the
 /// terminal is read; `waitForDisplay` follows, outside it, if this
 /// returns true. A chain that does not wait for the display (`window-
-/// vsync = false`), or none, has nothing to wait for.
+/// vsync = false`), or none, has nothing to wait for; nor has a lost
+/// device, whose chain takes no frames and gives no signal.
 pub fn paceFrame(self: *D3D11) bool {
     return self.paceFrameAt(AwakeClock.now(.{}));
 }
 
 fn paceFrameAt(self: *D3D11, now: std.Io.Timestamp) bool {
-    if (self.frame_signal == null) return false;
+    if (self.lost or self.frame_signal == null) return false;
     const interval = self.pacing.interval(now);
     self.paced = interval;
     return interval != 0;
@@ -1687,7 +1688,8 @@ pub fn present(self: *D3D11, target: Target, background: [3]u8, sync: bool) Pres
     const interval: api.UINT = if (self.sync_interval == 0) 0 else chosen orelse 0;
     const hr = self.swap_chain.present(interval, self.present_flags);
     if (self.sync_interval != 0) {
-        self.display_wait.presented(interval);
+        // A Present that failed queued no frame, so no signal follows.
+        if (api.succeeded(hr)) self.display_wait.presented(interval);
         self.pacing.presented(AwakeClock.now(.{}), chosen);
     }
     self.drainDebugMessages();
@@ -2050,7 +2052,9 @@ test "d3d11: an opaque window presents through an HWND chain, again after a lost
     try testing.expectEqual(1, r.display_wait.owed.load(.monotonic));
     try testing.expectEqual(@as(?api.UINT, 1), r.paced);
 
+    // A lost device's chain is not waited on.
     r.lost = true;
+    try testing.expect(!r.paceFrameAt(soon));
     try r.recoverDevice();
     try testing.expect(r.frame_signal != null);
     try testing.expectEqual(0, r.display_wait.owed.load(.monotonic));
