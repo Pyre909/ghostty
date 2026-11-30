@@ -83,6 +83,14 @@ pub const init_tw = tripwire.module(enum {
 
 pub const InitError = std.mem.Allocator.Error || Collection.UpdateMetricsError;
 
+/// The size the atlases start at, in pixels a side.
+const atlas_size = 512;
+
+/// The size the color atlas has until its first glyph: small enough to
+/// cost nothing, and not a limit of `Atlas`, whose one pixel border
+/// needs only a size of 2.
+const atlas_color_initial_size = 4;
+
 /// Initialize the grid.
 ///
 /// The resolver must have a collection that supports deferred loading
@@ -101,9 +109,14 @@ pub fn init(
     // We need to support loading options since we use the size data
     assert(resolver.collection.load_options != null);
 
-    var atlas_grayscale = try Atlas.init(alloc, 512, .grayscale);
+    var atlas_grayscale = try Atlas.init(alloc, atlas_size, .grayscale);
     errdefer atlas_grayscale.deinit(alloc);
-    var atlas_color = try Atlas.init(alloc, 512, .bgra);
+    // Most terminals never draw a color glyph, and a color atlas of
+    // `atlas_size` is a megabyte here and as much again in each of the
+    // textures every renderer keeps of it (one for each of its frames
+    // in flight), so it starts at next to nothing and `renderGlyph`
+    // brings it to `atlas_size` for the first color glyph.
+    var atlas_color = try Atlas.init(alloc, atlas_color_initial_size, .bgra);
     errdefer atlas_color.deinit(alloc);
 
     var result: SharedGrid = .{
@@ -453,6 +466,11 @@ pub fn renderGlyph(
         .emoji => &self.atlas_color,
     };
 
+    // The color atlas is not at its size until it is used (`init`).
+    if (p == .emoji and atlas.size < atlas_size) {
+        try atlas.grow(alloc, atlas_size);
+    }
+
     var render_opts = opts;
 
     // Always use these constraints for emoji.
@@ -580,7 +598,7 @@ const GlyphKey = packed struct(u64) {
     }
 };
 
-const TestMode = enum { normal };
+const TestMode = enum { normal, emoji };
 
 fn testGrid(mode: TestMode, alloc: Allocator, lib: Library) !SharedGrid {
     const testFont = font.embedded.regular;
@@ -588,18 +606,29 @@ fn testGrid(mode: TestMode, alloc: Allocator, lib: Library) !SharedGrid {
     var c = Collection.init();
     c.load_options = .{ .library = lib };
 
-    switch (mode) {
-        .normal => {
-            _ = try c.add(alloc, try .init(
+    {
+        errdefer c.deinit(alloc);
+        _ = try c.add(alloc, try .init(
+            lib,
+            testFont,
+            .{ .size = .{ .points = 12, .xdpi = 96, .ydpi = 96 } },
+        ), .{
+            .style = .regular,
+            .fallback = false,
+            .size_adjustment = .none,
+        });
+        switch (mode) {
+            .normal => {},
+            .emoji => _ = try c.add(alloc, try .init(
                 lib,
-                testFont,
+                font.embedded.emoji,
                 .{ .size = .{ .points = 12, .xdpi = 96, .ydpi = 96 } },
             ), .{
                 .style = .regular,
                 .fallback = false,
                 .size_adjustment = .none,
-            });
-        },
+            }),
+        }
     }
 
     var r: CodepointResolver = .{ .collection = c };
@@ -736,6 +765,46 @@ test "renderGlyph error after cache insert rolls back cache entry" {
     // The errdefer should have removed the cache entry, leaving the cache clean.
     // Without the errdefer fix, this would contain garbage/uninitialized data.
     try testing.expect(grid.glyphs.get(key) == null);
+}
+
+test "the color atlas takes its size at the first color glyph" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    // CoreText does not read the embedded emoji font's format (as in
+    // `CodepointResolver`'s tests), so there only the start is checked.
+    const has_emoji = comptime !font.options.backend.hasCoretext();
+    var grid = try testGrid(if (has_emoji) .emoji else .normal, alloc, lib);
+    defer grid.deinit(alloc);
+    const opts: RenderOptions = .{ .grid_metrics = grid.metrics };
+
+    try testing.expectEqual(atlas_size, grid.atlas_grayscale.size);
+    try testing.expectEqual(atlas_color_initial_size, grid.atlas_color.size);
+
+    // Text leaves it there.
+    const text = (try grid.renderCodepoint(alloc, 'A', .regular, .text, opts)).?;
+    try testing.expectEqual(Presentation.text, text.presentation);
+    try testing.expectEqual(atlas_color_initial_size, grid.atlas_color.size);
+
+    if (!has_emoji) return;
+
+    // A color glyph has the room it always had, and is in it.
+    const resized = grid.atlas_color.resized.load(.monotonic);
+    const emoji = (try grid.renderCodepoint(alloc, 0x1F600, .regular, .emoji, opts)).?;
+    try testing.expectEqual(Presentation.emoji, emoji.presentation);
+    try testing.expectEqual(atlas_size, grid.atlas_color.size);
+    try testing.expectEqual(resized + 1, grid.atlas_color.resized.load(.monotonic));
+    try testing.expect(emoji.glyph.width > 0 and emoji.glyph.height > 0);
+    try testing.expect(emoji.glyph.atlas_x + emoji.glyph.width < atlas_size);
+    try testing.expect(emoji.glyph.atlas_y + emoji.glyph.height < atlas_size);
+
+    // The next one does not grow it again.
+    _ = (try grid.renderCodepoint(alloc, 0x1F601, .regular, .emoji, opts)).?;
+    try testing.expectEqual(atlas_size, grid.atlas_color.size);
+    try testing.expectEqual(resized + 1, grid.atlas_color.resized.load(.monotonic));
 }
 
 test "init error" {
