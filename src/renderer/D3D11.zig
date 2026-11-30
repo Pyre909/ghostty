@@ -526,13 +526,45 @@ pub const PresentPacing = struct {
 ///     take them in place of their own, do not wait, and queue up:
 ///     frames are shown 680 ms after their Present. So every wait ends
 ///     by taking what is left.
+///   - The signal for a frame presented at interval 0 comes when the
+///     display takes it, which may be after the next wait has taken
+///     what was left: in 14 of 76 runs one came in the 1 to 4 ms
+///     between that and the Present of the first frame at interval 1.
+///     The wait after took it as that frame's, and every frame of the
+///     run was then presented one early and shown a refresh later (49
+///     ms after its Present rather than 32). So once the frames that
+///     follow such frames have waited `recount_after` times in a row,
+///     the wait takes one signal more, the one such a run is behind
+///     by. Waiting for those signals before the first frame instead
+///     held it longer than the pause that lets frames go at interval
+///     0 again (`PresentPacing.pause_ns`), and a key held down lost
+///     them.
 pub const DisplayWait = struct {
     /// Frames presented at interval 1 whose signal has not been taken.
     /// A Present on any thread adds to it, under the draw mutex; only
     /// `wait` takes from it, one thread at a time.
     owed: std.atomic.Value(u32) = .init(0),
 
-    /// The longest one wait lasts. A signal that does not come within
+    /// Waits to go until the one that takes a signal more, 0 when
+    /// none is to. A Present at interval 0 sets it, on any thread
+    /// under the draw mutex; `wait` counts it down.
+    recount_in: std.atomic.Value(u32) = .init(0),
+
+    /// Which wait after frames at interval 0 takes a signal more. By
+    /// then a signal of theirs has come if it was going to (the
+    /// display takes a frame within a refresh), and a run of frames
+    /// that long is output, not a key and its echo.
+    pub const recount_after = 5;
+
+    /// How long that wait waits for the signal: a refresh at 60 Hz
+    /// and a little. A run that is not behind has none coming, so
+    /// this is what one frame of it is held by (and by as much more
+    /// as the system's timer makes a wait of this length: 26 ms was
+    /// seen). On a display slower than 55 Hz it can end before the
+    /// signal of a run that is behind, which then stays behind.
+    pub const recount_ms = 18;
+
+    /// The longest the wait for one signal lasts. A signal that does not come within
     /// it is not coming (nothing takes frames while the display is off
     /// or the session is locked), and the frames that go on being drawn
     /// then are this far apart. It is not what paces a frame in the
@@ -546,12 +578,17 @@ pub const DisplayWait = struct {
 
     /// A frame was presented at `interval`.
     pub fn presented(self: *DisplayWait, interval: api.UINT) void {
-        if (interval != 0) _ = self.owed.fetchAdd(1, .monotonic);
+        if (interval != 0) {
+            _ = self.owed.fetchAdd(1, .monotonic);
+        } else {
+            self.recount_in.store(recount_after, .monotonic);
+        }
     }
 
     /// A new chain: nothing is owed on its handle.
     pub fn reset(self: *DisplayWait) void {
         self.owed.store(0, .monotonic);
+        self.recount_in.store(0, .monotonic);
     }
 
     /// Wait until the display has taken every frame owed a signal.
@@ -572,6 +609,24 @@ pub const DisplayWait = struct {
             }
             break :taken true;
         };
+
+        // A run of frames that took a signal of a frame presented at
+        // interval 0 as its own has one frame queued here that
+        // nothing is owed for: this waits for the display to take
+        // it. A Present at interval 0 on another thread meanwhile
+        // starts the count again. A wait that gave up is not one of
+        // the run: the display is taking no frames, and that wait has
+        // lasted long enough.
+        const left = self.recount_in.load(.monotonic);
+        if (taken and left > 0 and self.recount_in.cmpxchgStrong(
+            left,
+            left - 1,
+            .monotonic,
+            .monotonic,
+        ) == null and left == 1) {
+            _ = signal.take(recount_ms);
+        }
+
         for (0..leftover_max) |_| {
             if (!signal.take(0)) break;
         }
@@ -1274,7 +1329,8 @@ fn releaseGpu(self: *D3D11) void {
     self.default_sampler.deinit();
     {
         // The handle is the chain's signal and goes with it; a wait on
-        // it ends first (`signal_lock`), within `DisplayWait.cap_ms`.
+        // it ends first (`signal_lock`), which is not long (see
+        // `DisplayWait.cap_ms` and `recount_ms`).
         self.signal_lock.lockUncancelable(global.io());
         defer self.signal_lock.unlock(global.io());
         if (self.frame_signal) |h| _ = internal_os.windows.exp.kernel32.CloseHandle(h);
@@ -2515,14 +2571,26 @@ const TestSignal = struct {
     signals: u32 = 1,
     /// Whether the display takes frames at all.
     on: bool = true,
-    /// Whether a frame at interval 0 leaves a signal.
-    unpaced_signals: bool = false,
+    /// When a frame at interval 0 leaves a signal: `.late` is when
+    /// the display takes it, which the test says (`arrive`).
+    unpaced: Unpaced = .never,
+    /// Signals of such frames yet to come.
+    coming: u32 = 0,
 
     refreshes: usize = 0,
     deepest: u32 = 0,
     gave_up: usize = 0,
 
     const refresh_ms = 16;
+
+    const Unpaced = enum { never, at_once, late };
+
+    /// The display takes the frames presented at interval 0, between
+    /// two refreshes.
+    fn arrive(self: *TestSignal) void {
+        self.signals += self.coming;
+        self.coming = 0;
+    }
 
     fn refresh(self: *TestSignal) void {
         self.refreshes += 1;
@@ -2536,7 +2604,7 @@ const TestSignal = struct {
         var waited: u32 = 0;
         while (self.signals == 0) : (waited += refresh_ms) {
             if (waited >= wait_ms) {
-                if (wait_ms > 0) self.gave_up += 1;
+                if (wait_ms >= DisplayWait.cap_ms) self.gave_up += 1;
                 return false;
             }
             self.refresh();
@@ -2547,7 +2615,11 @@ const TestSignal = struct {
 
     fn present(self: *TestSignal, wait: *DisplayWait, interval: api.UINT) void {
         if (interval == 0) {
-            if (self.unpaced_signals) self.signals += 1;
+            switch (self.unpaced) {
+                .never => {},
+                .at_once => self.signals += 1,
+                .late => self.coming += 1,
+            }
         } else {
             self.queued += 1;
             self.deepest = @max(self.deepest, self.queued);
@@ -2576,9 +2648,10 @@ test "d3d11: frames that did not wait are owed no signal, and theirs are not kep
 
     // A key and its echo at interval 0, then output: whether or not the
     // two leave signals, no wait runs out and no frame queues behind
-    // another.
-    for ([_]bool{ false, true }) |unpaced_signals| {
-        var signal: TestSignal = .{ .unpaced_signals = unpaced_signals };
+    // another. One wait of the ten takes a signal more, and none comes:
+    // that lasts two refreshes of this display.
+    for ([_]TestSignal.Unpaced{ .never, .at_once }) |unpaced| {
+        var signal: TestSignal = .{ .unpaced = unpaced };
         var wait: DisplayWait = .{};
         for (0..50) |_| {
             signal.present(&wait, 0);
@@ -2588,11 +2661,85 @@ test "d3d11: frames that did not wait are owed no signal, and theirs are not kep
                 try testing.expect(wait.wait(&signal));
                 signal.present(&wait, 1);
             }
-            try testing.expectEqual(9, signal.refreshes - before);
+            try testing.expectEqual(9 + 2, signal.refreshes - before);
             // The display catches up while nothing is typed.
             signal.refresh();
         }
         try testing.expectEqual(1, signal.deepest);
+        try testing.expectEqual(0, signal.gave_up);
+    }
+}
+
+test "d3d11: frames that took a late signal as their own stop queueing two deep" {
+    const testing = std.testing;
+
+    // A key and its echo at interval 0, then output at once, and the
+    // display takes the echo's frame, or the key's too, while the
+    // first frame of the output is drawn: after the wait before it,
+    // which would have taken the signals as left over.
+    for ([_]TestSignal.Unpaced{ .never, .late }) |first| {
+        var signal: TestSignal = .{ .unpaced = first };
+        var wait: DisplayWait = .{};
+        signal.present(&wait, 0);
+        signal.unpaced = .late;
+        signal.present(&wait, 0);
+        try testing.expect(wait.wait(&signal));
+        signal.arrive();
+        signal.present(&wait, 1);
+
+        // The frames after it take a signal each without the display
+        // having taken a frame for it, and queue two deep, until the
+        // wait that takes one more. (Of two signals the wait after
+        // takes one as its frame's and the other as left over.)
+        for (1..DisplayWait.recount_after) |_| {
+            try testing.expect(wait.wait(&signal));
+            signal.present(&wait, 1);
+        }
+        try testing.expectEqual(2, signal.deepest);
+        signal.deepest = 0;
+        for (0..100) |_| {
+            try testing.expect(wait.wait(&signal));
+            signal.present(&wait, 1);
+        }
+        try testing.expectEqual(1, signal.deepest);
+        try testing.expectEqual(0, signal.gave_up);
+
+        // A new chain has no such wait, whatever the old one was
+        // presented.
+        signal.present(&wait, 0);
+        wait.reset();
+        const before = signal.refreshes;
+        for (0..10) |_| {
+            try testing.expect(wait.wait(&signal));
+            signal.present(&wait, 1);
+        }
+        try testing.expectEqual(9, signal.refreshes - before);
+    }
+}
+
+test "d3d11: a key held down has no wait longer than the display takes a frame" {
+    const testing = std.testing;
+
+    // Frames at interval 0 with fewer waits between them than it
+    // takes to come to the wait that takes a signal more: whether
+    // those frames leave signals or not, and when, no wait is for
+    // anything but the frame before it. A wait for their signals
+    // here is what cost a key held down its frames at interval 0.
+    for (std.enums.values(TestSignal.Unpaced)) |unpaced| {
+        var signal: TestSignal = .{ .unpaced = unpaced };
+        var wait: DisplayWait = .{};
+        for (0..50) |_| {
+            signal.present(&wait, 0);
+            signal.present(&wait, 0);
+            for (1..DisplayWait.recount_after) |_| {
+                const before = signal.refreshes;
+                try testing.expect(wait.wait(&signal));
+                try testing.expect(signal.refreshes - before <= 1);
+                signal.arrive();
+                signal.present(&wait, 1);
+            }
+            signal.refresh();
+        }
         try testing.expectEqual(0, signal.gave_up);
     }
 }
@@ -2625,6 +2772,7 @@ test "d3d11: a display that takes no frames holds each wait to the cap" {
     }
     try testing.expectEqual(4, signal.gave_up);
     try testing.expectEqual(1, wait.owed.load(.monotonic));
+    const cap_refreshes = DisplayWait.cap_ms / TestSignal.refresh_ms + 1;
 
     // A handle that stays signalled does not hold the thread either.
     const Stuck = struct {
@@ -2634,6 +2782,16 @@ test "d3d11: a display that takes no frames holds each wait to the cap" {
             return true;
         }
     };
+    // Nor is a wait that gave up made longer by being the one that
+    // would take a signal more.
+    signal.present(&wait, 0);
+    for (0..DisplayWait.recount_after + 1) |_| {
+        const before = signal.refreshes;
+        _ = wait.wait(&signal);
+        try testing.expect(signal.refreshes - before <= cap_refreshes);
+        signal.present(&wait, 1);
+    }
+
     var stuck: Stuck = .{};
     try testing.expect(wait.wait(&stuck));
     try testing.expectEqual(1 + DisplayWait.leftover_max, stuck.taken);
