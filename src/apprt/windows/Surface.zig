@@ -1052,6 +1052,15 @@ pub const Surface = struct {
         self.core_state = .live;
         self.notifications.id = self.core_surface.id;
 
+        // The core starts every terminal as focused and leaves it to the
+        // runtime to say otherwise, and WM_SETFOCUS and WM_KILLFOCUS only
+        // report a change. A terminal that never has the focus, as a
+        // restored tab or split until it is visited, would otherwise keep
+        // the focused cursor and its blink timer, and a visible one would
+        // draw a frame for every tick.
+        self.core_surface.focusCallback(self.focused) catch |err|
+            log.warn("unable to report the initial focus err={}", .{err});
+
         // An inherited font size is applied after init, as the macOS
         // runtime does, so that `reset_font_size` still goes back to the
         // configured size (`original_font_size`). Before the window is
