@@ -60,6 +60,72 @@ const pipeline_descs: []const struct { [:0]const u8, PipelineDescription } =
         } },
     };
 
+const Stage = enum { vertex, pixel };
+
+/// The built-in pipelines' shaders in the order they are compiled ahead
+/// of their first use (see `warmCache`): the full-screen vertex shader,
+/// then the others, the one that takes longest to compile first, so that
+/// with several threads the longest starts at once and the short ones
+/// fill in around it. A stale order costs time and nothing else; a
+/// shader left out does not compile.
+const warm_order: []const struct { []const u8, Stage } = &.{
+    .{ "bg_color", .vertex },
+    .{ "cell_text", .vertex },
+    .{ "cell_text", .pixel },
+    .{ "bg_image", .vertex },
+    .{ "cell_bg", .vertex },
+    .{ "bg_color", .pixel },
+    .{ "bg_image", .pixel },
+    .{ "image", .vertex },
+    .{ "image", .pixel },
+    .{ "cell_bg", .pixel },
+};
+
+/// `warm_order` as jobs for the cache.
+const warm_jobs: [warm_order.len]ShaderCache.Job = jobs: {
+    @setEvalBranchQuota(200_000);
+    var list: [warm_order.len]ShaderCache.Job = undefined;
+    for (warm_order, &list, 0..) |entry, *job, i| {
+        job.* = warmJob(entry[0], entry[1]) orelse
+            @compileError("warm_order names no shader: " ++ entry[0]);
+        for (list[0..i]) |earlier| if (sameJob(earlier, job.*))
+            @compileError("warm_order names a shader twice: " ++ entry[0]);
+    }
+    for (pipeline_descs) |pipeline| for (std.enums.values(Stage)) |stage| {
+        const want = warmJob(pipeline[0], stage) orelse continue;
+        const listed = for (list) |job| {
+            if (sameJob(job, want)) break true;
+        } else false;
+        if (!listed) @compileError("warm_order lacks a shader of " ++ pipeline[0]);
+    };
+    break :jobs list;
+};
+
+fn warmJob(comptime name: []const u8, comptime stage: Stage) ?ShaderCache.Job {
+    for (pipeline_descs) |pipeline| {
+        if (!std.mem.eql(u8, pipeline[0], name)) continue;
+        return .{
+            .name = pipeline[0],
+            .source = switch (stage) {
+                .vertex => pipeline[1].vertex_fn,
+                .pixel => pipeline[1].fragment_fn,
+            } orelse return null,
+            .target = switch (stage) {
+                .vertex => Pipeline.vertex_target,
+                .pixel => Pipeline.pixel_target,
+            },
+        };
+    }
+    return null;
+}
+
+/// Whether two jobs are one entry of the cache.
+fn sameJob(a: ShaderCache.Job, b: ShaderCache.Job) bool {
+    return std.mem.eql(u8, a.target, b.target) and
+        a.source.len == b.source.len and
+        (a.source.ptr == b.source.ptr or std.mem.eql(u8, a.source, b.source));
+}
+
 /// All the comptime-known info about a pipeline, so that
 /// we can define them ahead-of-time in an ergonomic way.
 const PipelineDescription = struct {
@@ -141,6 +207,12 @@ pub const Shaders = struct {
         post_shaders: []const [:0]const u8,
         format: api.DXGI_FORMAT,
     ) !Shaders {
+        // The pipelines below ask for their shaders one at a time and
+        // wait for each. Before that, compile here every shader the
+        // warmup has not started, so that this thread works beside the
+        // warmup's instead of waiting behind them.
+        prefetch(compile, cache);
+
         var pipelines: PipelineCollection = undefined;
         var initialized_pipelines: usize = 0;
 
@@ -195,18 +267,37 @@ pub const Shaders = struct {
     }
 };
 
-/// Compile the built-in pipelines' shaders into `cache`, without a device:
-/// App.create's warmup thread does it while the first window is being
-/// made, so that window's renderer finds them compiled. A failure is
-/// logged and left for the renderer, which compiles it again and fails.
-pub fn warmCache(compile: api.D3DCompileFn, cache: *ShaderCache) void {
-    inline for (pipeline_descs) |pipeline| {
-        const desc = pipeline[1];
-        if (desc.vertex_fn) |source| _ = cache.bytecode(compile, pipeline[0], source, Pipeline.vertex_target) catch |err|
-            log.warn("shader warmup {s} vertex failed err={}", .{ pipeline[0], err });
-        if (desc.fragment_fn) |source| _ = cache.bytecode(compile, pipeline[0], source, Pipeline.pixel_target) catch |err|
-            log.warn("shader warmup {s} pixel failed err={}", .{ pipeline[0], err });
-    }
+/// Compile the built-in pipelines' shaders into `cache`, without a device,
+/// on up to `threads` threads: App.create's warmup thread does it while
+/// the first window is being made, so that window's renderer finds them
+/// compiled or being compiled. A failure is logged and left for the
+/// renderer, which compiles it again and fails. Returns when the threads
+/// it started have ended.
+pub fn warmCache(compile: api.D3DCompileFn, cache: *ShaderCache, threads: usize) void {
+    compileFirst(compile, cache) catch |err|
+        log.warn("shader warmup {s} ({s}) failed err={}", .{ warm_jobs[0].name, warm_jobs[0].target, err });
+    cache.warm(compile, warm_jobs[1..], threads);
+}
+
+/// The first job, waited for if another thread is compiling it. Every
+/// user of the cache starts with it, so the first call into the compiler
+/// that goes through the cache runs alone: whether the compiler sets
+/// itself up safely when its first calls come at the same time is not
+/// documented, and the shader takes about 3 ms, less than all but one.
+fn compileFirst(compile: api.D3DCompileFn, cache: *ShaderCache) ShaderCache.Error!void {
+    const job = warm_jobs[0];
+    _ = try cache.bytecode(compile, job.name, job.source, job.target);
+}
+
+/// Compile every built-in shader that is not compiled and that no thread
+/// is compiling. It waits for the first one if another thread is
+/// compiling it (see `compileFirst`) and for none of the others. An
+/// error ends it: the pipeline that needs the shader compiles it again
+/// and reports it.
+fn prefetch(compile: api.D3DCompileFn, cache: *ShaderCache) void {
+    compileFirst(compile, cache) catch return;
+    for (warm_jobs[1..]) |job|
+        cache.prefetch(compile, job.name, job.source, job.target) catch return;
 }
 
 /// Initialize our custom shader pipelines: each one runs the full-screen
@@ -838,7 +929,7 @@ test "d3d11 shaders: cell_bg draws the pixels of the one-triangle shader" {
 /// For tests: the real D3DCompile, counting its calls.
 const Counting = struct {
     var real: api.D3DCompileFn = undefined;
-    var calls: u32 = 0;
+    var calls: std.atomic.Value(u32) = .init(0);
     fn compile(
         data: *const anyopaque,
         data_size: api.SIZE_T,
@@ -852,7 +943,7 @@ const Counting = struct {
         shader: *?*api.ID3DBlob,
         messages: ?*?*api.ID3DBlob,
     ) callconv(api.cc) api.HRESULT {
-        calls += 1;
+        _ = calls.fetchAdd(1, .monotonic);
         return real(data, data_size, filename, defines, include, entrypoint, target, sflags, eflags, shader, messages);
     }
 };
@@ -868,7 +959,7 @@ test "d3d11 shaders: a second device's shaders come from the cache, a custom sha
     const D3D11 = @import("../D3D11.zig");
 
     Counting.real = try D3D11.loadCompiler();
-    Counting.calls = 0;
+    Counting.calls.store(0, .monotonic);
 
     // The distinct (source, stage) pairs of the built-in pipelines.
     var distinct: u32 = 0;
@@ -898,11 +989,11 @@ test "d3d11 shaders: a second device's shaders come from the cache, a custom sha
 
     var first = try Shaders.init(testing.allocator, a.device, &Counting.compile, &cache, &.{custom}, .B8G8R8A8_UNORM);
     defer first.deinit(testing.allocator);
-    try testing.expectEqual(distinct + 1, Counting.calls);
+    try testing.expectEqual(distinct + 1, Counting.calls.load(.monotonic));
 
     var second = try Shaders.init(testing.allocator, b.device, &Counting.compile, &cache, &.{custom}, .B8G8R8A8_UNORM);
     defer second.deinit(testing.allocator);
-    try testing.expectEqual(distinct + 1, Counting.calls);
+    try testing.expectEqual(distinct + 1, Counting.calls.load(.monotonic));
 
     // The second device's pipelines are whole: shaders and input layouts
     // made from the cached bytecode.
@@ -923,19 +1014,222 @@ test "d3d11 shaders: the warmup compiles what the first surface asks for" {
     const testing = std.testing;
     const D3D11 = @import("../D3D11.zig");
     Counting.real = try D3D11.loadCompiler();
-    Counting.calls = 0;
+    Counting.calls.store(0, .monotonic);
 
     var cache: ShaderCache = .init(testing.allocator);
     defer cache.deinit();
-    warmCache(&Counting.compile, &cache);
-    const warmed = Counting.calls;
-    try testing.expect(warmed > 0);
+    warmCache(&Counting.compile, &cache, ShaderCache.max_warm_threads);
+    const warmed = Counting.calls.load(.monotonic);
+    try testing.expectEqual(@as(u32, warm_jobs.len), warmed);
     try testing.expectEqual(@as(usize, warmed), cache.entries.count());
 
     const d = try D3D11.TestDevice.init();
     defer d.deinit();
     var s = try Shaders.init(testing.allocator, d.device, &Counting.compile, &cache, &.{}, .B8G8R8A8_UNORM);
     defer s.deinit(testing.allocator);
-    try testing.expectEqual(warmed, Counting.calls);
+    try testing.expectEqual(warmed, Counting.calls.load(.monotonic));
     inline for (pipeline_descs) |p| try testing.expect(@field(s.pipelines, p[0]).ready);
+}
+
+/// For tests: a compiler that waits inside one chosen source until it
+/// is let go, and counts the compiles that started.
+const TestHold = struct {
+    var inner: api.D3DCompileFn = undefined;
+    var held: [*]const u8 = undefined;
+    var started: std.atomic.Value(u32) = .init(0);
+    var let_out: std.atomic.Value(bool) = .init(false);
+    var inside: std.Io.Event = .unset;
+    var let_go: std.Io.Event = .unset;
+
+    fn reset(inner_: api.D3DCompileFn, held_: [:0]const u8) void {
+        inner = inner_;
+        held = held_.ptr;
+        started.store(0, .monotonic);
+        let_out.store(false, .monotonic);
+        inside = .unset;
+        let_go = .unset;
+    }
+
+    fn compile(
+        data: *const anyopaque,
+        data_size: api.SIZE_T,
+        filename: ?api.LPCSTR,
+        defines: ?[*]const api.D3D_SHADER_MACRO,
+        include: ?*api.ID3DInclude,
+        entrypoint: ?api.LPCSTR,
+        target: api.LPCSTR,
+        sflags: api.UINT,
+        eflags: api.UINT,
+        shader: *?*api.ID3DBlob,
+        messages: ?*?*api.ID3DBlob,
+    ) callconv(api.cc) api.HRESULT {
+        _ = started.fetchAdd(1, .monotonic);
+        if (@as([*]const u8, @ptrCast(data)) == held) {
+            const io = std.testing.io;
+            inside.set(io);
+            let_go.waitTimeout(io, ShaderCache.FakeCompiler.timeout) catch {};
+            let_out.store(true, .monotonic);
+        }
+        return inner(data, data_size, filename, defines, include, entrypoint, target, sflags, eflags, shader, messages);
+    }
+
+    /// Wait until `n` compiles have started.
+    fn expectStarted(n: u32) !void {
+        for (0..5000) |_| {
+            if (started.load(.monotonic) >= n) return;
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        return error.TestExpectedStarted;
+    }
+};
+
+test "d3d11 shaders: the pass before the pipelines waits for no shader but the first" {
+    // The warmup is held inside its second shader. The pass compiles
+    // every other shader and returns while that one is still held.
+    const testing = std.testing;
+    const Fake = ShaderCache.FakeCompiler;
+    Fake.reset();
+    TestHold.reset(&Fake.compile, warm_jobs[1].source);
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    const warm = try std.Thread.spawn(.{}, warmCache, .{ &TestHold.compile, &cache, 1 });
+    var joined = false;
+    defer if (!joined) {
+        TestHold.let_go.set(testing.io);
+        warm.join();
+    };
+    try TestHold.inside.waitTimeout(testing.io, Fake.timeout);
+
+    prefetch(&TestHold.compile, &cache);
+    const held = !TestHold.let_out.load(.monotonic);
+    const started = TestHold.started.load(.monotonic);
+
+    TestHold.let_go.set(testing.io);
+    warm.join();
+    joined = true;
+
+    try testing.expect(held);
+    try testing.expectEqual(@as(u32, warm_jobs.len), started);
+    try testing.expectEqual(@as(u32, warm_jobs.len), TestHold.started.load(.monotonic));
+    try testing.expectEqual(@as(usize, warm_jobs.len), cache.entries.count());
+    try testing.expectEqual(@as(i32, 0), Fake.live_blobs.load(.monotonic));
+}
+
+/// For tests: `Shaders.init` run on a thread of its own.
+const TestInit = struct {
+    device: *api.ID3D11Device,
+    cache: *ShaderCache,
+    result: ?anyerror!Shaders = null,
+
+    fn run(self: *TestInit) void {
+        self.result = Shaders.init(
+            std.testing.allocator,
+            self.device,
+            &TestHold.compile,
+            self.cache,
+            &.{},
+            .B8G8R8A8_UNORM,
+        );
+    }
+};
+
+test "d3d11 shaders: a renderer that starts during the warmup compiles beside it" {
+    // The warmup is held inside its second shader, which the third
+    // pipeline needs. A renderer that starts then compiles every other
+    // shader before it waits; asking pipeline by pipeline it would have
+    // stopped at the third.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const D3D11 = @import("../D3D11.zig");
+    TestHold.reset(try D3D11.loadCompiler(), warm_jobs[1].source);
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+    const d = try D3D11.TestDevice.init();
+    defer d.deinit();
+
+    const warm = try std.Thread.spawn(.{}, warmCache, .{ &TestHold.compile, &cache, 1 });
+    var renderer: TestInit = .{ .device = d.device, .cache = &cache };
+    var init_thread: ?std.Thread = null;
+    defer {
+        TestHold.let_go.set(testing.io);
+        warm.join();
+        if (init_thread) |t| t.join();
+        if (renderer.result) |*r| if (r.*) |*s| s.deinit(testing.allocator) else |_| {};
+    }
+    try TestHold.inside.waitTimeout(testing.io, ShaderCache.FakeCompiler.timeout);
+
+    init_thread = try std.Thread.spawn(.{}, TestInit.run, .{&renderer});
+    const all_started = TestHold.expectStarted(warm_jobs.len);
+    const held = !TestHold.let_out.load(.monotonic);
+
+    TestHold.let_go.set(testing.io);
+    init_thread.?.join();
+    init_thread = null;
+
+    try all_started;
+    try testing.expect(held);
+    var s = try renderer.result.?;
+    _ = &s;
+    try testing.expectEqual(@as(u32, warm_jobs.len), TestHold.started.load(.monotonic));
+    inline for (pipeline_descs) |p| try testing.expect(@field(s.pipelines, p[0]).ready);
+}
+
+/// For tests: every built-in shader compiled as a release build does,
+/// past the cache, whose bytes in a test build are a debug compile's.
+const TestRelease = struct {
+    compile: api.D3DCompileFn,
+    blobs: [warm_jobs.len]?*api.ID3DBlob = @splat(null),
+    /// Last job first, so that two of these started together are in
+    /// different shaders at the same time.
+    reverse: bool = false,
+
+    fn run(self: *TestRelease) void {
+        for (0..warm_jobs.len) |n| {
+            const i = if (self.reverse) warm_jobs.len - 1 - n else n;
+            const job = warm_jobs[i];
+            self.blobs[i] = ShaderCache.compileWithFlags(
+                self.compile,
+                job.name,
+                job.source,
+                job.target,
+                ShaderCache.release_flags,
+            ) catch null;
+        }
+    }
+
+    fn deinit(self: *TestRelease) void {
+        for (self.blobs) |blob| if (blob) |b| api.release(b);
+    }
+};
+
+test "d3d11 shaders: shaders compiled at the same time are the same bytes" {
+    // The compiler gives the bytes it gives alone when it runs on two
+    // threads at once. With a release build's flags: a debug compile
+    // differs from the next one even alone.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const D3D11 = @import("../D3D11.zig");
+    const compile = try D3D11.loadCompiler();
+
+    var alone: TestRelease = .{ .compile = compile };
+    defer alone.deinit();
+    alone.run();
+
+    for (0..5) |_| {
+        var pair: [2]TestRelease = .{
+            .{ .compile = compile },
+            .{ .compile = compile, .reverse = true },
+        };
+        defer for (&pair) |*p| p.deinit();
+        const thread = try std.Thread.spawn(.{}, TestRelease.run, .{&pair[1]});
+        pair[0].run();
+        thread.join();
+
+        for (&pair) |*p| for (alone.blobs, p.blobs) |want, got| try testing.expectEqualSlices(
+            u8,
+            (want orelse return error.ShaderCompileFailed).bytes(),
+            (got orelse return error.ShaderCompileFailed).bytes(),
+        );
+    }
 }

@@ -25,6 +25,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 
 const api = @import("api.zig");
 const global = @import("../../global.zig");
+const internal_os = @import("../../os/main.zig");
 
 const log = std.log.scoped(.d3d11);
 
@@ -96,10 +97,105 @@ pub fn bytecode(
 ) Error![]const u8 {
     const key = keyOf(source, target);
     if (try self.claim(key)) |bytes| return bytes;
+    return self.compileClaimed(key, compile, name, source, target);
+}
 
-    // The entry is ours to settle, and is settled on every path out of
-    // here: a thread that waits for it must not wait for a compile that
-    // nobody runs.
+/// One shader to compile ahead of its first use.
+pub const Job = struct {
+    name: []const u8,
+    source: [:0]const u8,
+    target: [:0]const u8,
+};
+
+/// The most threads `warm` compiles on. Measured on 8 processors, a
+/// third thread brought the first frame no earlier than two and made
+/// the first window and the shell start later: the threads that make
+/// the window run at the same time. Set to 1, the shaders warm one
+/// after another as before.
+pub const max_warm_threads = 2;
+
+/// How many threads to warm on with `cpus` processors: one is left to
+/// the main thread and one to the thread that starts the shell.
+pub fn warmThreads(cpus: usize) usize {
+    return std.math.clamp(cpus -| 2, 1, max_warm_threads);
+}
+
+/// Compile `source` into the cache unless it is there or a thread is
+/// compiling it. Never waits for another thread, so threads that only
+/// call this cannot wait for each other.
+pub fn prefetch(
+    self: *ShaderCache,
+    compile: api.D3DCompileFn,
+    name: []const u8,
+    source: [:0]const u8,
+    target: [:0]const u8,
+) Error!void {
+    const key = keyOf(source, target);
+    if (!try self.claimFree(key)) return;
+    _ = try self.compileClaimed(key, compile, name, source, target);
+}
+
+/// Compile `jobs`, in their order, on up to `threads` threads, this one
+/// included. Returns when every job is compiled, has failed (logged, and
+/// left to whoever asks for it next), or is being compiled by a thread
+/// that is not one of these. The threads started here have ended by then.
+pub fn warm(
+    self: *ShaderCache,
+    compile: api.D3DCompileFn,
+    jobs: []const Job,
+    threads: usize,
+) void {
+    var work: Warm = .{ .cache = self, .compile = compile, .jobs = jobs };
+    var handles: [max_warm_threads - 1]std.Thread = undefined;
+    var spawned: usize = 0;
+    // `work` is on this stack: no thread may outlive this call.
+    defer for (handles[0..spawned]) |t| t.join();
+
+    const wanted = @min(threads, max_warm_threads, jobs.len);
+    for (&handles) |*handle| {
+        if (spawned + 1 >= wanted) break;
+        handle.* = std.Thread.spawn(
+            internal_os.thread_config,
+            Warm.run,
+            .{&work},
+        ) catch |err| {
+            // Fewer threads, never fewer jobs: this one does the rest.
+            log.warn("shader warmup thread failed to start err={}", .{err});
+            break;
+        };
+        spawned += 1;
+    }
+    work.run();
+}
+
+const Warm = struct {
+    cache: *ShaderCache,
+    compile: api.D3DCompileFn,
+    jobs: []const Job,
+    next: std.atomic.Value(usize) = .init(0),
+
+    fn run(self: *Warm) void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .monotonic);
+            if (i >= self.jobs.len) return;
+            const job = self.jobs[i];
+            self.cache.prefetch(self.compile, job.name, job.source, job.target) catch |err|
+                log.warn("shader warmup {s} ({s}) failed err={}", .{ job.name, job.target, err });
+        }
+    }
+};
+
+/// Compile the source of an entry this thread has claimed. The entry is
+/// settled on every path out of here: a thread that waits for it must not
+/// wait for a compile that nobody runs.
+fn compileClaimed(
+    self: *ShaderCache,
+    key: Key,
+    compile: api.D3DCompileFn,
+    name: []const u8,
+    source: [:0]const u8,
+    target: [:0]const u8,
+) Error![]const u8 {
     var bytes: ?[]const u8 = null;
     defer self.settle(key, bytes);
 
@@ -107,6 +203,19 @@ pub fn bytecode(
     defer api.release(blob);
     bytes = try self.alloc.dupe(u8, blob.bytes());
     return bytes.?;
+}
+
+/// Claims `key` if nobody has it or is compiling it: true when the entry
+/// is now `compiling` and the caller's, who must call `settle`.
+fn claimFree(self: *ShaderCache, key: Key) Allocator.Error!bool {
+    const io = global.io();
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+
+    const entry = try self.entries.getOrPut(self.alloc, key);
+    if (entry.found_existing) return false;
+    entry.value_ptr.* = .compiling;
+    return true;
 }
 
 /// The bytecode under `key` once it is there, waiting while another
@@ -163,24 +272,41 @@ fn keyOf(source: []const u8, target: []const u8) Key {
     return h.finalResult();
 }
 
-/// Compile one shader stage. Debug builds keep the shader debuggable;
-/// release builds optimize fully. The compiler's messages go to the log in
-/// both cases: at warn level when it failed, as the caller decides what a
-/// failure means (shaders.zig's initPostPipelines leaves a custom shader
-/// out at warn; its PipelineDescription.initPipeline logs a built-in one's
-/// failure as an error), and at debug level otherwise.
+/// What a release build compiles with.
+pub const release_flags: api.UINT = api.D3DCOMPILE_ENABLE_STRICTNESS |
+    api.D3DCOMPILE_OPTIMIZATION_LEVEL3;
+
+/// What this build compiles with. Debug builds keep the shader
+/// debuggable; the debug information holds the time of the compile and
+/// an id made for it, so their bytes differ from one compile to the next.
+const build_flags: api.UINT = if (builtin.mode == .debug)
+    api.D3DCOMPILE_ENABLE_STRICTNESS | api.D3DCOMPILE_DEBUG |
+        api.D3DCOMPILE_SKIP_OPTIMIZATION
+else
+    release_flags;
+
+/// Compile one shader stage with this build's flags.
 fn compileShader(
     compile: api.D3DCompileFn,
     name: []const u8,
     source: [:0]const u8,
     target: [:0]const u8,
 ) error{ShaderCompileFailed}!*api.ID3DBlob {
-    const flags: api.UINT = api.D3DCOMPILE_ENABLE_STRICTNESS |
-        if (comptime builtin.mode == .debug)
-            api.D3DCOMPILE_DEBUG | api.D3DCOMPILE_SKIP_OPTIMIZATION
-        else
-            api.D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    return compileWithFlags(compile, name, source, target, build_flags);
+}
 
+/// Compile one shader stage. The compiler's messages go to the log:
+/// at warn level when it failed, as the caller decides what a
+/// failure means (shaders.zig's initPostPipelines leaves a custom shader
+/// out at warn; its PipelineDescription.initPipeline logs a built-in one's
+/// failure as an error), and at debug level otherwise.
+pub fn compileWithFlags(
+    compile: api.D3DCompileFn,
+    name: []const u8,
+    source: [:0]const u8,
+    target: [:0]const u8,
+    flags: api.UINT,
+) error{ShaderCompileFailed}!*api.ID3DBlob {
     var shader: ?*api.ID3DBlob = null;
     var messages: ?*api.ID3DBlob = null;
     const hr = compile(
@@ -574,4 +700,177 @@ test "d3d11 shader cache: out of memory for the bytes leaves the source to the n
     try testing.expectEqual(@as(usize, 1), cache.entries.count());
     try testing.expectEqual(@as(i32, 0), FakeCompiler.live_blobs.load(.monotonic));
     try testing.expectEqual(@as(usize, 3), failing.allocations);
+}
+
+/// For tests: `warm` run on a thread of its own.
+const TestWarm = struct {
+    cache: *ShaderCache,
+    jobs: []const Job,
+    threads: usize,
+    thread: ?std.Thread = null,
+
+    fn start(self: *TestWarm) !void {
+        self.thread = try std.Thread.spawn(.{}, run, .{self});
+    }
+
+    fn run(self: *TestWarm) void {
+        self.cache.warm(&FakeCompiler.compile, self.jobs, self.threads);
+    }
+
+    fn finish(self: *TestWarm) void {
+        FakeCompiler.let_go.set(std.testing.io);
+        if (self.thread) |t| t.join();
+        self.thread = null;
+    }
+};
+
+fn testJob(source: [:0]const u8) Job {
+    return .{ .name = "test", .source = source, .target = "ps_5_0" };
+}
+
+test "d3d11 shader cache: thread count for the warmup" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(usize, 1), warmThreads(0));
+    try testing.expectEqual(@as(usize, 1), warmThreads(1));
+    try testing.expectEqual(@as(usize, 1), warmThreads(3));
+    try testing.expectEqual(@as(usize, 2), warmThreads(4));
+    try testing.expectEqual(@as(usize, max_warm_threads), warmThreads(5));
+    try testing.expectEqual(@as(usize, max_warm_threads), warmThreads(64));
+}
+
+test "d3d11 shader cache: the warmup compiles on several threads, each job once" {
+    const testing = std.testing;
+    FakeCompiler.reset();
+    FakeCompiler.gate_at = max_warm_threads;
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    const jobs = [_]Job{
+        testJob("slow a"), testJob("slow b"), testJob("slow c"),
+        testJob("slow d"), testJob("slow e"),
+    };
+    // More threads asked for than the cap.
+    var warm_run: TestWarm = .{ .cache = &cache, .jobs = &jobs, .threads = 8 };
+    defer warm_run.finish();
+    try warm_run.start();
+
+    const together = FakeCompiler.at_gate.waitTimeout(testing.io, FakeCompiler.timeout);
+    warm_run.finish();
+    try together;
+
+    try testing.expectEqual(@as(u32, max_warm_threads), FakeCompiler.max_in_flight.load(.monotonic));
+    try testing.expectEqual(@as(u32, jobs.len), FakeCompiler.compiles.load(.monotonic));
+    try testing.expectEqual(@as(usize, jobs.len), cache.entries.count());
+    try testing.expectEqual(@as(i32, 0), FakeCompiler.live_blobs.load(.monotonic));
+}
+
+test "d3d11 shader cache: the warmup starts with the first job of the list" {
+    const testing = std.testing;
+    FakeCompiler.reset();
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    const jobs = [_]Job{ testJob("slow a"), testJob("b"), testJob("c") };
+    var warm_run: TestWarm = .{ .cache = &cache, .jobs = &jobs, .threads = 1 };
+    defer warm_run.finish();
+    try warm_run.start();
+
+    // Inside the first job, and nothing else compiled yet.
+    const inside = FakeCompiler.at_gate.waitTimeout(testing.io, FakeCompiler.timeout);
+    const before = FakeCompiler.compiles.load(.monotonic);
+    warm_run.finish();
+    try inside;
+    try testing.expectEqual(@as(u32, 1), before);
+    try testing.expectEqual(@as(u32, 3), FakeCompiler.compiles.load(.monotonic));
+}
+
+/// For tests: what a renderer does while the warmup runs. It compiles
+/// the jobs nobody has started, without waiting, then asks for each.
+const TestSteal = struct {
+    cache: *ShaderCache,
+    jobs: []const Job,
+    passed: std.Io.Event = .unset,
+    failed: bool = false,
+    thread: ?std.Thread = null,
+
+    fn start(self: *TestSteal) !void {
+        self.thread = try std.Thread.spawn(.{}, run, .{self});
+    }
+
+    fn run(self: *TestSteal) void {
+        const fake = &FakeCompiler.compile;
+        for (self.jobs) |job| self.cache.prefetch(fake, job.name, job.source, job.target) catch {
+            self.failed = true;
+        };
+        self.passed.set(std.testing.io);
+        for (self.jobs) |job| _ = self.cache.bytecode(fake, job.name, job.source, job.target) catch {
+            self.failed = true;
+        };
+    }
+
+    fn finish(self: *TestSteal) void {
+        FakeCompiler.let_go.set(std.testing.io);
+        if (self.thread) |t| t.join();
+        self.thread = null;
+    }
+};
+
+test "d3d11 shader cache: an asker compiles what the warmup has not started" {
+    const testing = std.testing;
+    FakeCompiler.reset();
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    // One warmup thread, held inside the first job.
+    const jobs = [_]Job{ testJob("slow a"), testJob("b"), testJob("c"), testJob("d") };
+    var warm_run: TestWarm = .{ .cache = &cache, .jobs = &jobs, .threads = 1 };
+    var steal: TestSteal = .{ .cache = &cache, .jobs = &jobs };
+    defer warm_run.finish();
+    defer steal.finish();
+    try warm_run.start();
+    try FakeCompiler.at_gate.waitTimeout(testing.io, FakeCompiler.timeout);
+
+    // The asker gets through its pass while the first job is held: it
+    // compiled the other three itself and waited for nothing. Then it
+    // asks for the first and waits for the warmup's compile of it.
+    try steal.start();
+    const passed = steal.passed.waitTimeout(testing.io, FakeCompiler.timeout);
+    const during = FakeCompiler.compiles.load(.monotonic);
+    const waiting = expectWaiters(&cache, 1);
+    warm_run.finish();
+    steal.finish();
+    try passed;
+    try waiting;
+
+    try testing.expectEqual(@as(u32, jobs.len), during);
+    try testing.expect(!steal.failed);
+    try testing.expectEqual(@as(u32, jobs.len), FakeCompiler.compiles.load(.monotonic));
+    try testing.expectEqual(@as(usize, jobs.len), cache.entries.count());
+    try testing.expectEqual(@as(i32, 0), FakeCompiler.live_blobs.load(.monotonic));
+}
+
+test "d3d11 shader cache: warmup and askers together compile each job once" {
+    // A guard that depends on timing: it cannot fail on correct code,
+    // and a race in the claim shows as a second compile in some round.
+    const testing = std.testing;
+    const jobs = [_]Job{
+        testJob("a"), testJob("b"), testJob("c"), testJob("d"), testJob("e"),
+        testJob("f"), testJob("g"), testJob("h"), testJob("i"), testJob("j"),
+    };
+    for (0..50) |_| {
+        FakeCompiler.reset();
+        var cache: ShaderCache = .init(testing.allocator);
+        defer cache.deinit();
+
+        var steals: [2]TestSteal = @splat(.{ .cache = &cache, .jobs = &jobs });
+        defer for (&steals) |*s| s.finish();
+        for (&steals) |*s| try s.start();
+        cache.warm(&FakeCompiler.compile, &jobs, max_warm_threads);
+        for (&steals) |*s| s.finish();
+
+        for (&steals) |*s| try testing.expect(!s.failed);
+        try testing.expectEqual(@as(u32, jobs.len), FakeCompiler.compiles.load(.monotonic));
+        try testing.expectEqual(@as(usize, jobs.len), cache.entries.count());
+        try testing.expectEqual(@as(i32, 0), FakeCompiler.live_blobs.load(.monotonic));
+    }
 }
