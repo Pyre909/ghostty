@@ -40,9 +40,10 @@ pub fn deinit(self: *Device, alloc: Allocator) void {
 /// Compile the built-in shaders into the process's cache. App.create runs
 /// this on a thread of its own, so the compile (about 100 ms) overlaps the
 /// first window's creation instead of delaying its first frame. A
-/// renderer that starts before it finishes takes the same cache lock, so
-/// each shader still compiles once, by whichever asks first. Without a
-/// compiler there is nothing to warm, and the renderer reports it.
+/// renderer that starts before it finishes asks the same cache: a shader
+/// compiles once, by whichever asks first, and the other waits for it.
+/// Without a compiler there is nothing to warm, and the renderer reports
+/// it.
 pub fn warmup() void {
     const compile = D3D11.loadCompiler() catch return;
     shaders.warmCache(compile, &ShaderCache.process);
