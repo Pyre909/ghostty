@@ -2286,9 +2286,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 };
 
                 // Decode it if we know how.
-                const image_data = switch (file_type) {
-                    .png => try wuffs.png.decode(self.alloc, contents),
-                    .jpeg => try wuffs.jpeg.decode(self.alloc, contents),
+                //
+                // A file that does not decode is handled like one that
+                // cannot be opened or read: it is logged and there is no
+                // background image. Returning the error would fail the
+                // caller, which at startup is the creation of the surface.
+                const decoded = switch (file_type) {
+                    .png => wuffs.png.decode(self.alloc, contents),
+                    .jpeg => wuffs.jpeg.decode(self.alloc, contents),
                     .unknown => {
                         log.warn(
                             "Cannot determine file type for background image file \"{s}\"!",
@@ -2300,6 +2305,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         log.warn(
                             "Unsupported file type {} for background image file \"{s}\"!",
                             .{ f, path },
+                        );
+                        break :load_background;
+                    },
+                };
+                const image_data = decoded catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => {
+                        log.warn(
+                            "error decoding background image file \"{s}\": {}",
+                            .{ path, err },
                         );
                         break :load_background;
                     },
