@@ -3225,8 +3225,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                     // Advance our index until we reach or pass
                     // our current x position in the shaper cells.
+                    //
+                    // The run can end before x: a wide character that is
+                    // the last of its run has its spacer tail at x and no
+                    // shaped cell there. The index then stops at the end
+                    // of the cells, and the check before the glyph loop
+                    // below moves on to the next run.
                     const shaper_cells_unwrapped = shaper_cells.?;
-                    while (run.offset + shaper_cells_unwrapped[shaper_cells_i].x < x) {
+                    while (shaper_cells_i < shaper_cells_unwrapped.len and
+                        run.offset + shaper_cells_unwrapped[shaper_cells_i].x < x)
+                    {
                         shaper_cells_i += 1;
                     }
                 }
