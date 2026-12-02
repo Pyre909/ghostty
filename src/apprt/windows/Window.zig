@@ -2494,6 +2494,13 @@ fn handleMessage(
             keepToWorkArea(hwnd, @ptrFromInt(@as(usize, @bitCast(lparam))));
         },
 
+        // The frame shows. DefWindowProcW below as well: WM_SIZE and
+        // WM_MOVE come from it.
+        win32.WM_WINDOWPOSCHANGED => {
+            const pos: *const win32.WINDOWPOS = @ptrFromInt(@as(usize, @bitCast(lparam)));
+            if (pos.flags & win32.SWP_SHOWWINDOW != 0) self.frameShown();
+        },
+
         // Sent to the top-level window, not to the terminal with the focus.
         win32.WM_SYSCOMMAND => {
             if (isBareKeyMenu(wparam, lparam)) return 0;
@@ -3647,6 +3654,34 @@ fn scaleTerminals(self: *Window, dpi: u16) void {
 pub fn placeSearchBars(self: *Window) void {
     var it = self.tab().tree.iterator();
     while (it.next()) |entry| SearchBar.place(entry.view);
+}
+
+/// For tests: how many times a frame that showed had its children drawn
+/// again (`frameShown`).
+pub var test_frame_shown: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
+/// The frame went from hidden to shown: every child that may be layered
+/// is drawn again. Windows paints a plain child of a frame that shows,
+/// but not a layered one, which is composed from what it last drew; and
+/// a child invalidated while its frame was hidden was told nothing
+/// (measured: no WM_PAINT for either, and one for each child invalidated
+/// from here, shown normal or maximized; RedrawWindow on the frame with
+/// RDW_ALLCHILDREN reached none). So an unfocused split's dim placed
+/// before its frame first showed, as a restored window's are, showed
+/// nothing until it was placed again; and so for the rest of a
+/// transparent frame's chrome, and for what changed while a frame was
+/// hidden. Drawn again whether layered or not: for a plain child this
+/// adds to the region Windows already asked it to paint.
+fn frameShown(self: *Window) void {
+    if (builtin.is_test) test_frame_shown += 1;
+    self.bar.invalidate();
+    for (self.tabs.items) |t| {
+        var it = t.tree.iterator();
+        while (it.next()) |entry| {
+            entry.view.search_bar.invalidate();
+            entry.view.overlays.invalidate();
+        }
+    }
 }
 
 /// Place the overlays of each of the shown tab's terminals where the

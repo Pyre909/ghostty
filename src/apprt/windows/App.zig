@@ -23795,6 +23795,45 @@ test "win32: an unfocused split is dimmed by its fill at one less its opacity, o
     try std.testing.expectEqual(128, Alpha.last);
 }
 
+test "win32: a frame that shows has its children drawn again" {
+    // A layered child of a frame that shows is not painted by Windows,
+    // and one placed while its frame was hidden, as a restored window's
+    // dims are, would show nothing (`Window.frameShown`). The test
+    // runner cannot layer a child, so what is checked is that each show
+    // comes there, and nothing else does.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    try std.testing.expect(!win32.IsWindowVisible(window.hwnd).toBool());
+    testResize(window, 900, 500);
+    const before = Window.test_frame_shown;
+
+    // Hidden, sized and laid out: not shown.
+    window.relayout();
+    try std.testing.expectEqual(before, Window.test_frame_shown);
+
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+
+    // Shown already, and moved: not again.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    testResize(window, 800, 400);
+    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+
+    // Hidden, which draws nothing, and shown again.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
+    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try std.testing.expectEqual(before + 2, Window.test_frame_shown);
+}
+
 test "win32: a bell border whose window cannot be made, or was destroyed, or shaped, is made the next time it shows" {
     // CreateWindowExW fails when the process has used up its window
     // handles: the terminal rings without it, and the next bell after it
