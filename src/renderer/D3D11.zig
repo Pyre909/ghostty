@@ -91,6 +91,19 @@ pub fn presentsAlpha(self: *const D3D11) bool {
     return self.chain == .composition;
 }
 
+/// The draw call of the cell_bg pipeline, which generic.zig asks for:
+/// one four-vertex strip per cell of the grid, in the order of the cell
+/// background buffer (shaders/hlsl/cell_bg.vs.hlsl says why it is not
+/// one triangle over the screen). No cells, as before the first rebuild,
+/// is no instances, and RenderPass.step then draws nothing.
+pub fn cellBgDraw(grid: rendererpkg.GridSize) RenderPass.Step.Draw {
+    return .{
+        .type = .triangle_strip,
+        .vertex_count = 4,
+        .instance_count = @as(usize, grid.columns) * @as(usize, grid.rows),
+    };
+}
+
 /// The Windows apprt's Surface, which the renderer follows to a new
 /// render window (`followWindow`); void for every other runtime. Chosen
 /// from the build options, as apprt.zig chooses the runtime: naming

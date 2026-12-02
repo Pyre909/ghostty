@@ -33,8 +33,10 @@ const pipeline_descs: []const struct { [:0]const u8, PipelineDescription } =
             .fragment_fn = loadShaderCode("../shaders/hlsl/bg_color.ps.hlsl"),
             .blending_enabled = false,
         } },
+        // One quad per cell from the vertex and instance ids alone, drawn
+        // as D3D11.cellBgDraw says.
         .{ "cell_bg", .{
-            .vertex_fn = full_screen_vertex,
+            .vertex_fn = loadShaderCode("../shaders/hlsl/cell_bg.vs.hlsl"),
             .fragment_fn = loadShaderCode("../shaders/hlsl/cell_bg.ps.hlsl"),
             .blending_enabled = true,
         } },
@@ -602,7 +604,7 @@ test "d3d11 shaders: bit masks and registers match the Zig side" {
     const print = std.fmt.comptimePrint;
     const common = testSource("bg_color", .fragment);
     const text = testSource("cell_text", .vertex);
-    const cell_bg = testSource("cell_bg", .fragment);
+    const cell_bg = testSource("cell_bg", .vertex);
     const bg_image = testSource("bg_image", .vertex);
 
     const Bools = Uniforms.Bools;
@@ -672,6 +674,167 @@ test "d3d11 shaders: bit masks and registers match the Zig side" {
     try testing.expect(std.mem.indexOf(u8, cell_bg, storage) != null);
 }
 
+test "d3d11 shaders: cell_bg draws the pixels of the one-triangle shader" {
+    // cell_bg draws one quad per cell where the GLSL and Metal shaders
+    // find the cell of each pixel of one triangle. The two must give the
+    // same target, byte for byte: for every set of sides the padding
+    // extends to, with and without linear blending, each into the target
+    // format the app draws that blending into (D3D11.targetFormat), over
+    // a target that was not empty. The reference is the one-triangle
+    // shader as HLSL.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const D3D11 = @import("../D3D11.zig");
+    const bufferpkg = @import("buffer.zig");
+    const Sampler = @import("Sampler.zig");
+    const Target = @import("Target.zig");
+
+    const d = try D3D11.TestDevice.init();
+    defer d.deinit();
+    const compile = try D3D11.loadCompiler();
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    // A grid that leaves padding of a different size on every side, of
+    // cells that are not square.
+    const cols = 13;
+    const rows = 4;
+    const cell_w = 9;
+    const cell_h = 17;
+    const pad_top = 3;
+    const pad_right = 10;
+    const pad_bottom = 6;
+    const pad_left = 4;
+    const width = pad_left + cols * cell_w + pad_right;
+    const height = pad_top + rows * cell_h + pad_bottom;
+
+    // Every cell a different colour; some opaque, some partly, and
+    // every seventh with none, as a cell without a background has.
+    var cells: [cols * rows]CellBg = undefined;
+    for (&cells, 0..) |*c, i| c.* = .{
+        @intCast((i * 37 + 11) % 256),
+        @intCast((i * 91 + 60) % 256),
+        @intCast((i * 53 + 200) % 256),
+        if (i % 7 == 3) 0 else if (i % 3 == 0) 0x80 else 0xff,
+    };
+    var cells_buffer = try bufferpkg.Buffer(CellBg).initFill(
+        .{ .device = d.device, .context = d.context, .kind = .structured },
+        &cells,
+    );
+    defer cells_buffer.deinit();
+    var uniforms_buffer = try bufferpkg.Buffer(Uniforms).init(
+        .{ .device = d.device, .context = d.context, .kind = .constant },
+        1,
+    );
+    defer uniforms_buffer.deinit();
+    const sampler = try Sampler.init(.{ .device = d.device, .filter = .MIN_MAG_MIP_POINT, .address = .CLAMP });
+    defer sampler.deinit();
+
+    var pixels: [2][width * height * 4]u8 = undefined;
+    var previous: [width * height * 4]u8 = undefined;
+    var differ_from_previous: usize = 0;
+    for ([_]bool{ false, true }) |linear| {
+        const format: api.DXGI_FORMAT = if (linear) .B8G8R8A8_UNORM_SRGB else .B8G8R8A8_UNORM;
+
+        var s = try Shaders.init(testing.allocator, d.device, compile, &cache, &.{}, format);
+        defer s.deinit(testing.allocator);
+        const reference = try Pipeline.init(null, .{
+            .device = d.device,
+            .compile = compile,
+            .cache = &cache,
+            .format = format,
+            .name = "test_cell_bg_reference",
+            .vertex_source = full_screen_vertex,
+            .fragment_source = comptime loadShaderCode("../shaders/hlsl/test_cell_bg_reference.ps.hlsl"),
+            .blending_enabled = true,
+        });
+        defer reference.deinit();
+
+        var targets: [2]Target = undefined;
+        targets[0] = try Target.init(.{ .device = d.device, .format = format, .width = width, .height = height });
+        defer targets[0].deinit();
+        targets[1] = try Target.init(.{ .device = d.device, .format = format, .width = width, .height = height });
+        defer targets[1].deinit();
+
+        // What the targets are read back through.
+        const staging_desc: api.D3D11_TEXTURE2D_DESC = .{
+            .Width = width,
+            .Height = height,
+            .MipLevels = 1,
+            .ArraySize = 1,
+            .Format = format,
+            .SampleDesc = .{ .Count = 1, .Quality = 0 },
+            .Usage = .STAGING,
+            .BindFlags = 0,
+            .CPUAccessFlags = api.D3D11_CPU_ACCESS_READ,
+            .MiscFlags = 0,
+        };
+        var staging_ptr: ?*api.ID3D11Texture2D = null;
+        if (api.failed(d.device.vtable.CreateTexture2D(d.device, &staging_desc, null, &staging_ptr)))
+            return error.D3D11Failed;
+        const staging = staging_ptr orelse return error.D3D11Failed;
+        defer api.release(staging);
+
+        var extend: u32 = 0;
+        while (extend < 16) : (extend += 1) {
+            var uniforms = std.mem.zeroes(Uniforms);
+            uniforms.screen_size = .{ width, height };
+            uniforms.cell_size = .{ cell_w, cell_h };
+            uniforms.grid_size = .{ cols, rows };
+            uniforms.grid_padding = .{ pad_top, pad_right, pad_bottom, pad_left };
+            uniforms.padding_extend = @bitCast(extend);
+            uniforms.bools.use_linear_blending = linear;
+            try uniforms_buffer.sync(&.{uniforms});
+
+            const draws = [2]struct { Pipeline, RenderPass.Step.Draw }{
+                .{ s.pipelines.cell_bg, D3D11.cellBgDraw(.{ .columns = cols, .rows = rows }) },
+                .{ reference, .{ .type = .triangle, .vertex_count = 3 } },
+            };
+            for (draws, targets, &pixels) |draw, target, *out| {
+                const pass: RenderPass = .begin(.{
+                    .context = d.context,
+                    .attachments = &.{.{
+                        .target = .{ .target = target },
+                        .clear_color = .{ 0.25, 0.5, 0.75, 1.0 },
+                    }},
+                    .default_sampler = sampler.sampler,
+                });
+                pass.step(.{
+                    .pipeline = draw[0],
+                    .uniforms = uniforms_buffer.buffer,
+                    .buffers = &.{ null, cells_buffer.buffer },
+                    .draw = draw[1],
+                });
+                pass.complete();
+
+                d.context.vtable.CopyResource(d.context, staging.resource(), target.texture.resource());
+                var mapped: api.D3D11_MAPPED_SUBRESOURCE = undefined;
+                if (api.failed(d.context.vtable.Map(d.context, staging.resource(), 0, .READ, 0, &mapped)))
+                    return error.D3D11Failed;
+                defer d.context.vtable.Unmap(d.context, staging.resource(), 0);
+                const data: [*]const u8 = @ptrCast(mapped.pData orelse return error.D3D11Failed);
+                for (0..height) |y| @memcpy(
+                    out[y * width * 4 ..][0 .. width * 4],
+                    data[y * mapped.RowPitch ..][0 .. width * 4],
+                );
+            }
+            try testing.expectEqualSlices(u8, &pixels[1], &pixels[0]);
+
+            // The comparison is of pictures that change with the inputs:
+            // each differs from the one before it.
+            if (extend != 0 or linear) {
+                if (!std.mem.eql(u8, &previous, &pixels[0])) differ_from_previous += 1;
+            }
+            previous = pixels[0];
+        }
+    }
+    try testing.expectEqual(@as(usize, 31), differ_from_previous);
+
+    // No cells is no draw: generic.zig asks with the size of the cells it
+    // uploaded, which is 0x0 until the first rebuild.
+    try testing.expectEqual(@as(usize, 0), D3D11.cellBgDraw(.{ .columns = 0, .rows = 0 }).instance_count);
+}
+
 /// For tests: the real D3DCompile, counting its calls.
 const Counting = struct {
     var real: api.D3DCompileFn = undefined;
@@ -697,8 +860,9 @@ const Counting = struct {
 test "d3d11 shaders: a second device's shaders come from the cache, a custom shader's too" {
     // As a second split starts: the same sources on another device. Each
     // distinct source compiles on the first device only; full_screen's
-    // vertex shader, shared by bg_color, cell_bg and every custom shader,
-    // compiles once even there.
+    // vertex shader, shared by bg_color and every custom shader,
+    // compiles once even there, so the custom shader adds one compile,
+    // not two.
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
     const D3D11 = @import("../D3D11.zig");
@@ -722,7 +886,6 @@ test "d3d11 shaders: a second device's shaders come from the cache, a custom sha
         } else false;
         if (!seen) distinct += 1;
     }
-    try testing.expect(distinct < sources.len);
 
     var cache: ShaderCache = .init(testing.allocator);
     defer cache.deinit();

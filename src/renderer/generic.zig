@@ -2122,12 +2122,19 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .kitty_below_bg,
                 );
 
-                // Then we draw any opaque cell backgrounds.
+                // Then we draw any opaque cell backgrounds. A backend
+                // whose cell_bg pipeline isn't one triangle over the
+                // screen says what it draws instead, from the size of
+                // the cells we uploaded: that is 0x0 until the first
+                // rebuild, where the uniforms' grid size is undefined.
                 pass.step(.{
                     .pipeline = self.shaders.pipelines.cell_bg,
                     .uniforms = frame.uniforms.buffer,
                     .buffers = &.{ null, frame.cells_bg.buffer },
-                    .draw = .{ .type = .triangle, .vertex_count = 3 },
+                    .draw = if (comptime @hasDecl(GraphicsAPI, "cellBgDraw"))
+                        GraphicsAPI.cellBgDraw(self.cells.size)
+                    else
+                        .{ .type = .triangle, .vertex_count = 3 },
                 });
 
                 // Kitty images between cell backgrounds and text.
