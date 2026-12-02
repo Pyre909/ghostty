@@ -174,8 +174,15 @@ pub const Preedit = struct {
             for (0..self.codepoints.len) |i| {
                 const reverse_i = self.codepoints.len - i - 1;
                 const cp = self.codepoints[reverse_i];
-                w += if (cp.wide) 2 else 1;
+                const cp_w: terminalpkg.size.CellCountInt = if (cp.wide) 2 else 1;
+                w += cp_w;
                 if (w > max_width) {
+                    // We keep the codepoint that overflowed and the shift
+                    // left below makes room for it. The shift can go no
+                    // further than the first column, so that only works
+                    // if the whole row (max + 1 cells) can hold w cells.
+                    // Otherwise this codepoint is dropped as well.
+                    if (w - 1 > max) break :width .{ w - cp_w, reverse_i + 1 };
                     break :width .{ w, reverse_i };
                 }
             }
@@ -232,4 +239,65 @@ test "preedit range shifts left at right edge" {
     try testing.expectEqual(@as(terminalpkg.size.CellCountInt, 8), range.start);
     try testing.expectEqual(@as(terminalpkg.size.CellCountInt, 9), range.end);
     try testing.expectEqual(@as(usize, 0), range.cp_offset);
+}
+
+test "preedit range wider than the row drops codepoints from the front" {
+    const testing = std.testing;
+    const Count = terminalpkg.size.CellCountInt;
+
+    // 11 narrow codepoints at the first of 10 columns: nothing to shift
+    // into, so the first codepoint goes.
+    {
+        const cps: [11]Preedit.Codepoint = @splat(.{ .codepoint = 'a' });
+        const p: Preedit = .{ .codepoints = &cps };
+        const range = p.range(0, 9);
+        try testing.expectEqual(@as(Count, 0), range.start);
+        try testing.expectEqual(@as(Count, 9), range.end);
+        try testing.expectEqual(@as(usize, 1), range.cp_offset);
+    }
+
+    // 5 wide codepoints and a narrow one at the second of 10 columns:
+    // 11 cells, one column to shift into. The first wide codepoint
+    // goes, and the 9 cells that are left need no shift.
+    {
+        var cps: [6]Preedit.Codepoint = @splat(.{ .codepoint = test_hangul_ga, .wide = true });
+        cps[5] = .{ .codepoint = 'a' };
+        const p: Preedit = .{ .codepoints = &cps };
+        const range = p.range(1, 9);
+        try testing.expectEqual(@as(Count, 1), range.start);
+        try testing.expectEqual(@as(Count, 9), range.end);
+        try testing.expectEqual(@as(usize, 1), range.cp_offset);
+    }
+
+    // As wide as the row from further in still shifts left as before.
+    {
+        const cps: [12]Preedit.Codepoint = @splat(.{ .codepoint = 'a' });
+        const p: Preedit = .{ .codepoints = &cps };
+        const range = p.range(5, 9);
+        try testing.expectEqual(@as(Count, 4), range.start);
+        try testing.expectEqual(@as(Count, 9), range.end);
+        try testing.expectEqual(@as(usize, 6), range.cp_offset);
+    }
+
+    // Exactly as wide as the row from the second column: the shift
+    // left makes room for all of it, so nothing is dropped.
+    {
+        const cps: [10]Preedit.Codepoint = @splat(.{ .codepoint = 'a' });
+        const p: Preedit = .{ .codepoints = &cps };
+        const range = p.range(1, 9);
+        try testing.expectEqual(@as(Count, 0), range.start);
+        try testing.expectEqual(@as(Count, 9), range.end);
+        try testing.expectEqual(@as(usize, 0), range.cp_offset);
+    }
+
+    // A wide codepoint in a row of one column: nothing of it fits, so
+    // the offset is past the last codepoint.
+    {
+        const cps: [1]Preedit.Codepoint = .{.{ .codepoint = test_hangul_ga, .wide = true }};
+        const p: Preedit = .{ .codepoints = &cps };
+        const range = p.range(0, 0);
+        try testing.expectEqual(@as(Count, 0), range.start);
+        try testing.expectEqual(@as(Count, 0), range.end);
+        try testing.expectEqual(@as(usize, 1), range.cp_offset);
+    }
 }
