@@ -939,15 +939,37 @@ pub const StreamHandler = struct {
     pub fn fullReset(
         self: *StreamHandler,
     ) !void {
+        self.fullResetState();
+
+        // Reset resets our palette so we report it for mode 2031.
+        self.messageWriter(.{ .color_scheme_report = .{ .force = false } });
+    }
+
+    /// `fullReset` without the message to the termio thread, for the
+    /// termio thread itself, which must not message its own mailbox.
+    ///
+    /// Everything that is reset is reset before the surface is told of
+    /// any of it. Telling the surface can unlock the renderer mutex
+    /// while its mailbox is full, and on the termio thread the pty's
+    /// output can then be processed in between: it must not find, for
+    /// one, a clipboard grant this reset is about to take away. What it
+    /// can still do in that window is set a mouse shape or a progress
+    /// bar that the messages below then replace.
+    pub fn fullResetState(
+        self: *StreamHandler,
+    ) void {
         self.terminal.fullReset();
-        try self.setMouseShape(.text);
+
+        const shape_changed = self.terminal.mouse_shape != .text;
+        self.terminal.mouse_shape = .text;
 
         // Full reset clears Kitty clipboard session grants.
         self.kitty_clipboard_grants.deinit(self.alloc);
         self.kitty_clipboard_grants = .{};
 
-        // Reset resets our palette so we report it for mode 2031.
-        self.messageWriter(.{ .color_scheme_report = .{ .force = false } });
+        if (shape_changed) {
+            self.surfaceMessageWriter(.{ .set_mouse_shape = .text });
+        }
 
         // Clear the progress bar
         self.progressReport(.{ .state = .remove });

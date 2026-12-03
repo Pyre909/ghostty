@@ -331,6 +331,7 @@ fn drainMailbox(
             .inspector => |v| self.flags.has_inspector = v,
             .resize => |v| self.handleResize(cb, v),
             .size_report => |v| try io.sizeReport(data, v),
+            .reset => io.fullReset(),
             .clear_screen => |v| try io.clearScreen(data, v.history),
             .scroll_viewport => |v| io.scrollViewport(v),
             .selection_scroll => |v| {

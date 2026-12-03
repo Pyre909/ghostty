@@ -5105,11 +5105,10 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }
         },
 
-        .reset => {
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            self.renderer_state.terminal.fullReset();
-        },
+        // On the termio thread, which also resets what the stream
+        // handler keeps for the terminal (the progress bar, the mouse
+        // shape and more), as the `reset` command does.
+        .reset => self.queueIo(.reset, .unlocked),
 
         .start_search => {
             // To save resources, we don't actually start a search here,

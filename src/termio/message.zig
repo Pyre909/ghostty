@@ -53,6 +53,11 @@ pub const Message = union(enum) {
     /// [XTWINOPS](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h4-Functions-using-CSI-_-ordered-by-the-final-character-lparen-s-rparen:CSI-Ps;Ps;Ps-t.1EB0)).
     size_report: SizeReport,
 
+    /// Reset the terminal, as a full reset (RIS) in the pty's output
+    /// does: the terminal's state and everything else such a reset
+    /// resets, the mouse shape and the progress bar among them.
+    reset: void,
+
     /// Clear the screen.
     clear_screen: struct {
         /// Include clearing the history

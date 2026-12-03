@@ -658,6 +658,18 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
     try self.queueWrite(td, &[_]u8{0x0C}, false);
 }
 
+/// Reset the terminal as a full reset (RIS) in the pty's output does.
+/// This is what the `reset` binding performs, so that it is what the
+/// `reset` command is: resetting only the terminal's own state would
+/// leave what the stream handler resets with it, such as a progress bar
+/// or a mouse shape a program set.
+pub fn fullReset(self: *Termio) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+
+    self.terminal_stream.handler.fullResetState();
+}
+
 /// Whether clearScreen erases the whole screen, the prompt included, and
 /// sends the shell a form feed to redraw it: only at a prompt the shell can
 /// redraw. A shell that marks its prompt with `redraw=0` says it cannot
