@@ -1275,12 +1275,59 @@ pub fn SplitTree(comptime V: type) type {
 
             // Make a grid that can fit our entire ASCII diagram. We know
             // the width/height based on node 0.
+            //
+            // Every edge is given a cell boundary on its own: the one it
+            // rounds to, or the next one after the edge before it when
+            // that one is taken. Two leaves that share an edge are then
+            // drawn against each other, the leaves of a row or column
+            // fill the grid, and a leaf of any size has a cell to
+            // itself, since its two edges differ. A leaf drawn from its
+            // position and size, each rounded, can lose its cell to
+            // rounding and be drawn over its neighbor.
+            const Cells = struct {
+                edges: []const f16,
+                cells: []const usize,
+
+                const Axis = enum { x, y };
+
+                fn init(a: Allocator, slots: []const Spatial.Slot, axis: Axis) Allocator.Error!@This() {
+                    const all = try a.alloc(f16, slots.len * 2);
+                    for (slots, 0..) |slot, i| switch (axis) {
+                        .x => all[i * 2 ..][0..2].* = .{ slot.x, slot.max_x },
+                        .y => all[i * 2 ..][0..2].* = .{ slot.y, slot.max_y },
+                    };
+                    std.mem.sort(f16, all, {}, std.sort.asc(f16));
+
+                    var len: usize = 0;
+                    for (all) |edge| {
+                        if (len > 0 and all[len - 1] == edge) continue;
+                        all[len] = edge;
+                        len += 1;
+                    }
+
+                    const cells = try a.alloc(usize, len);
+                    for (all[0..len], cells, 0..) |edge, *cell, i| {
+                        cell.* = @intFromFloat(@round(edge));
+                        if (i > 0) cell.* = @max(cell.*, cells[i - 1] + 1);
+                    }
+                    return .{ .edges = all[0..len], .cells = cells };
+                }
+
+                /// The cell boundary of an edge of one of the slots.
+                fn of(cells: @This(), edge: f16) usize {
+                    const i = std.sort.binarySearch(f16, cells.edges, edge, struct {
+                        fn order(want: f16, have: f16) std.math.Order {
+                            return std.math.order(want, have);
+                        }
+                    }.order).?;
+                    return cells.cells[i];
+                }
+            };
+            const cells_x = Cells.init(alloc, sp.slots, .x) catch return error.WriteFailed;
+            const cells_y = Cells.init(alloc, sp.slots, .y) catch return error.WriteFailed;
             const grid = grid: {
-                // Get our initial width/height. Each leaf is 1x1 in this.
-                // We round up for this because partial widths/heights should
-                // take up an extra cell.
-                var width: usize = @intFromFloat(@ceil(sp.slots[0].width()));
-                var height: usize = @intFromFloat(@ceil(sp.slots[0].height()));
+                var width = cells_x.of(sp.slots[0].max_x);
+                var height = cells_y.of(sp.slots[0].max_y);
 
                 // We need space for whitespace and ASCII art so add that.
                 // We need to accommodate the leaf handle, whitespace, and
@@ -1309,10 +1356,10 @@ pub fn SplitTree(comptime V: type) type {
                 // If our width/height is zero then we skip this.
                 if (slot.width() == 0 or slot.height() == 0) continue;
 
-                var x: usize = @intFromFloat(@floor(slot.x));
-                var y: usize = @intFromFloat(@floor(slot.y));
-                var width: usize = @intFromFloat(@max(@floor(slot.width()), 1));
-                var height: usize = @intFromFloat(@max(@floor(slot.height()), 1));
+                var x: usize = cells_x.of(slot.x);
+                var y: usize = cells_y.of(slot.y);
+                var width: usize = cells_x.of(slot.max_x) - x;
+                var height: usize = cells_y.of(slot.max_y) - y;
                 x *= cell_width;
                 y *= cell_height;
                 width *= cell_width;
@@ -1356,12 +1403,6 @@ pub fn SplitTree(comptime V: type) type {
 
             // Output every row
             for (grid) |row| {
-                // We currently have a bug in our height calculation that
-                // results in trailing blank lines. Ignore those. We should
-                // really fix our height calculation instead. If someone wants
-                // to do that just remove this line and see the tests that fail
-                // and go from there.
-                if (row[0] == ' ') break;
                 try writer.writeAll(row);
             }
         }
@@ -2040,10 +2081,13 @@ test "SplitTree: spatial goto" {
             \\|   || B |
             \\|   |+---+
             \\|   |+---+
+            \\|   ||   |
+            \\|   ||   |
             \\| A ||   |
             \\|   ||   |
             \\|   ||   |
             \\|   || D |
+            \\|   ||   |
             \\+---+|   |
             \\+---+|   |
             \\| C ||   |
@@ -2395,6 +2439,141 @@ test "SplitTree: spatial goto wraps from a slot at the far edge" {
     try testing.expectEqualStrings("C", try testGoto(&tree, "E", .down));
 }
 
+test "SplitTree: the diagram draws leaves that meet against each other" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Equalized trees whose smallest leaf is a fifth and a quarter of
+    // the grid, which f16 does not hold exactly. Every leaf is a cell
+    // wide all the same, with no column left over or left empty.
+    {
+        // ((A | B) | (C | D)) | E
+        var a = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" } };
+        var ab = try testChain(&a, &.{.right});
+        defer ab.deinit();
+        var c = [_]TestTree.View{ .{ .label = "C" }, .{ .label = "D" } };
+        var cd = try testChain(&c, &.{.right});
+        defer cd.deinit();
+        var abcd = try ab.split(alloc, .root, .right, 0.5, &cd);
+        defer abcd.deinit();
+        var e_view: TestTree.View = .{ .label = "E" };
+        var e: TestTree = try .init(alloc, &e_view);
+        defer e.deinit();
+        var all = try abcd.split(alloc, .root, .right, 0.5, &e);
+        defer all.deinit();
+        var tree = try all.equalize(alloc);
+        defer tree.deinit();
+
+        const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(
+            \\+---++---++---++---++---+
+            \\| A || B || C || D || E |
+            \\+---++---++---++---++---+
+            \\
+        , str);
+    }
+    {
+        // (A | B) | ((C | D) over E)
+        var a = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" } };
+        var ab = try testChain(&a, &.{.right});
+        defer ab.deinit();
+        var c = [_]TestTree.View{ .{ .label = "C" }, .{ .label = "D" } };
+        var cd = try testChain(&c, &.{.right});
+        defer cd.deinit();
+        var e_view: TestTree.View = .{ .label = "E" };
+        var e: TestTree = try .init(alloc, &e_view);
+        defer e.deinit();
+        var cde = try cd.split(alloc, .root, .down, 0.5, &e);
+        defer cde.deinit();
+        var all = try ab.split(alloc, .root, .right, 0.5, &cde);
+        defer all.deinit();
+        var tree = try all.equalize(alloc);
+        defer tree.deinit();
+
+        const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expectEqualStrings(
+            \\+--------++--------++---++---+
+            \\|        ||        || C || D |
+            \\|        ||        |+---++---+
+            \\|    A   ||    B   |+--------+
+            \\|        ||        ||    E   |
+            \\+--------++--------++--------+
+            \\
+        , str);
+    }
+}
+
+test "SplitTree: the diagram rounds an edge to the nearer cell" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // (A | C) over (B | D), with A | C at 0.8 and B | D at 0.3. The
+    // smallest leaf is a fifth of the width, a little more in f16, so
+    // the scale is a little under 5 and the edge between A and C is a
+    // little under 4 cells: it is the fourth cell boundary, not the
+    // third.
+    var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" } };
+    var ab = try testChain(&views, &.{.down});
+    defer ab.deinit();
+    var c_view: TestTree.View = .{ .label = "C" };
+    var c: TestTree = try .init(alloc, &c_view);
+    defer c.deinit();
+    var abc = try ab.split(alloc, try testLeaf(&ab, "A"), .right, 0.8, &c);
+    defer abc.deinit();
+    var d_view: TestTree.View = .{ .label = "D" };
+    var d: TestTree = try .init(alloc, &d_view);
+    defer d.deinit();
+    var tree = try abc.split(alloc, try testLeaf(&abc, "B"), .right, 0.3, &d);
+    defer tree.deinit();
+
+    const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+    defer alloc.free(str);
+    try testing.expectEqualStrings(
+        \\+------------------++---+
+        \\|         A        || C |
+        \\+------------------++---+
+        \\+---++------------------+
+        \\| B ||         D        |
+        \\+---++------------------+
+        \\
+    , str);
+}
+
+test "SplitTree: the diagram gives every leaf a cell of its own" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A | (B | C) with ratios a resize can leave. B is the smallest
+    // leaf, so it is scaled to one cell, but in f16 a little under one,
+    // and its edges are at about 16.5 and 17.48: both round to 17.
+    var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" }, .{ .label = "C" } };
+    var tree = try testChain(&views, &.{ .right, .right });
+    defer tree.deinit();
+    tree.resizeInPlace(.root, 0.57177734375);
+    tree.resizeInPlace(try testSplitOf(&tree, "B"), 0.0810546875);
+
+    const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+    defer alloc.free(str);
+
+    // Three boxes side by side, each whole: on the row of the labels
+    // every box has its two sides and its label between them.
+    var rows = std.mem.splitScalar(u8, str, '\n');
+    _ = rows.next().?;
+    const row = rows.next().?;
+    try testing.expectEqual(6, std.mem.count(u8, row, "|"));
+    var last: usize = 0;
+    for ([_][]const u8{ "A", "B", "C" }) |label| {
+        const at = std.mem.indexOf(u8, row, label) orelse return error.TestUnexpectedResult;
+        try testing.expect(at > last);
+        try testing.expectEqual(@as(u8, '|'), row[std.mem.lastIndexOfScalar(u8, row[0..at], '|').?]);
+        try testing.expect(std.mem.indexOfScalarPos(u8, row, at, '|') != null);
+        last = at;
+    }
+    try testing.expectEqualStrings("| B |", row[std.mem.indexOf(u8, row, "B").? - 2 ..][0..5]);
+}
+
 test "SplitTree: the diagram of a tree with a sliver of a leaf" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -2406,6 +2585,19 @@ test "SplitTree: the diagram of a tree with a sliver of a leaf" {
         var tree = try testChain(&views, &.{.right});
         defer tree.deinit();
         tree.resizeInPlace(.root, 1e-5);
+
+        const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expect(std.mem.indexOf(u8, str, "B") != null);
+    }
+
+    // A leaf that thin against the far edge: its near edge rounds onto
+    // the edge of the grid, and it is drawn in the last cell.
+    for ([_]TestTree.Split.Direction{ .right, .down }) |direction| {
+        var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" } };
+        var tree = try testChain(&views, &.{direction});
+        defer tree.deinit();
+        tree.resizeInPlace(.root, 0.99951171875);
 
         const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
         defer alloc.free(str);
