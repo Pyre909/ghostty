@@ -1230,41 +1230,67 @@ pub const Viewer = struct {
             },
 
             // A leaf! Initialize.
-            .pane => |id| pane: {
-                const gop = try panes_new.getOrPut(gpa_alloc, id);
-                if (gop.found_existing) break :pane;
-                errdefer _ = panes_new.swapRemove(gop.key_ptr.*);
-
-                // If we already have this pane, it is already initialized
-                // so just copy it over.
-                if (panes_old.getEntry(id)) |entry| {
-                    gop.value_ptr.* = entry.value_ptr.*;
-                    break :pane;
-                }
-
-                // The size comes from untrusted input. Make sure it fits
-                // in a terminal before we create one.
-                const cols = std.math.cast(
-                    size.CellCountInt,
-                    layout.width,
-                ) orelse return error.InvalidLayout;
-                const rows = std.math.cast(
-                    size.CellCountInt,
-                    layout.height,
-                ) orelse return error.InvalidLayout;
-                if (cols == 0 or rows == 0) return error.InvalidLayout;
-
-                var t: Terminal = try .init(io, gpa_alloc, .{
-                    .cols = cols,
-                    .rows = rows,
-                });
-                errdefer t.deinit(gpa_alloc);
-
-                gop.value_ptr.* = .{
-                    .terminal = t,
-                };
-            },
+            .pane => |id| try initPane(
+                io,
+                gpa_alloc,
+                panes_old,
+                panes_new,
+                id,
+                layout.width,
+                layout.height,
+            ),
         }
+    }
+
+    /// Add the pane of a layout leaf to `panes_new`: the pane it already
+    /// is in `panes_old`, or a fresh terminal of the leaf's size.
+    ///
+    /// This is noinline to keep the terminal it makes out of the frame
+    /// of `initLayout`, which calls itself once for every level a layout
+    /// nests. A layout may nest `Layout.max_depth` levels, and with a
+    /// terminal in each frame the walk of such a layout took more than
+    /// half of a 16 MiB stack in a debug build.
+    noinline fn initPane(
+        io: std.Io,
+        gpa_alloc: Allocator,
+        panes_old: *const PanesMap,
+        panes_new: *PanesMap,
+        id: usize,
+        width: usize,
+        height: usize,
+    ) !void {
+        const gop = try panes_new.getOrPut(gpa_alloc, id);
+        if (gop.found_existing) return;
+        errdefer _ = panes_new.swapRemove(gop.key_ptr.*);
+
+        // If we already have this pane, it is already initialized
+        // so just copy it over.
+        if (panes_old.getEntry(id)) |entry| {
+            gop.value_ptr.* = entry.value_ptr.*;
+            return;
+        }
+
+        // The size comes from untrusted input. Make sure it fits
+        // in a terminal before we create one.
+        const cols = std.math.cast(
+            size.CellCountInt,
+            width,
+        ) orelse return error.InvalidLayout;
+        const rows = std.math.cast(
+            size.CellCountInt,
+            height,
+        ) orelse return error.InvalidLayout;
+        if (cols == 0 or rows == 0) return error.InvalidLayout;
+
+        var t: Terminal = try .init(io, gpa_alloc, .{
+            .cols = cols,
+            .rows = rows,
+        });
+        errdefer t.deinit(gpa_alloc);
+
+        gop.value_ptr.* = .{
+            .terminal = t,
+        };
     }
 
     /// Enters the command queue state from any other state, queueing
@@ -2442,39 +2468,59 @@ fn testNestedWindow(alloc: Allocator, depth: usize) ![]u8 {
 }
 
 test "a layout nested as deep as tmux allows makes its pane" {
-    var viewer = try Viewer.init(testing.io, testing.allocator);
-    defer viewer.deinit();
+    // On a thread with less stack than the walk took while each level
+    // of it had a terminal in its frame (9.2 MB in this build on arm64
+    // macOS, against 0.34 MB now), and enough for the parse before it
+    // (1.8 MB there) three times over. Making the pane in `initLayout`
+    // again overflows this stack. Windows gives a thread the stack the
+    // executable's header reserves whatever is asked for here, so there
+    // this only shows that the layout is walked.
+    if (@import("builtin").single_threaded) return error.SkipZigTest;
+    const S = struct {
+        fn run(result: *anyerror!void) void {
+            result.* = deepLayout();
+        }
 
-    // The deepest layout the parser accepts has to be one the viewer
-    // can then walk.
-    const reply = try testNestedWindow(testing.allocator, Layout.max_depth);
-    defer testing.allocator.free(reply);
+        fn deepLayout() !void {
+            var viewer = try Viewer.init(testing.io, testing.allocator);
+            defer viewer.deinit();
 
-    try testViewer(&viewer, &.{
-        .{ .input = .{ .tmux = .{ .block_end = "" } } },
-        .{
-            .input = .{ .tmux = .{ .session_changed = .{
-                .id = 1,
-                .name = "test",
-            } } },
-            .contains_command = "display-message",
-        },
-        .{
-            .input = .{ .tmux = .{ .block_end = "3.5a" } },
-            .contains_command = "list-windows",
-        },
-        .{
-            .input = .{ .tmux = .{ .block_end = reply } },
-            .contains_tags = &.{ .windows, .command },
-            .check = (struct {
-                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
-                    try testing.expectEqual(1, v.windows.items.len);
-                    try testing.expectEqual(1, v.panes.count());
-                    try testing.expect(v.panes.contains(7));
-                }
-            }).check,
-        },
-    });
+            // The deepest layout the parser accepts has to be one the viewer
+            // can then walk.
+            const reply = try testNestedWindow(testing.allocator, Layout.max_depth);
+            defer testing.allocator.free(reply);
+
+            try testViewer(&viewer, &.{
+                .{ .input = .{ .tmux = .{ .block_end = "" } } },
+                .{
+                    .input = .{ .tmux = .{ .session_changed = .{
+                        .id = 1,
+                        .name = "test",
+                    } } },
+                    .contains_command = "display-message",
+                },
+                .{
+                    .input = .{ .tmux = .{ .block_end = "3.5a" } },
+                    .contains_command = "list-windows",
+                },
+                .{
+                    .input = .{ .tmux = .{ .block_end = reply } },
+                    .contains_tags = &.{ .windows, .command },
+                    .check = (struct {
+                        fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                            try testing.expectEqual(1, v.windows.items.len);
+                            try testing.expectEqual(1, v.panes.count());
+                            try testing.expect(v.panes.contains(7));
+                        }
+                    }).check,
+                },
+            });
+        }
+    };
+    var result: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{ .stack_size = 6 * 1024 * 1024 }, S.run, .{&result});
+    thread.join();
+    try result;
 }
 
 test "a layout nested deeper than tmux allows becomes defunct" {
