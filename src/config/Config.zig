@@ -7203,12 +7203,17 @@ pub const Keybinds = struct {
                 .{ .select_all = {} },
             );
 
-            // Selection clipboard paste
-            try self.set.put(
-                alloc,
-                .{ .key = .{ .physical = .insert }, .mods = .{ .shift = true } },
-                .{ .paste_from_selection = {} },
-            );
+            // Selection clipboard paste. Windows has no selection
+            // clipboard, so there the key keeps the clipboard paste it
+            // was given above: pasting from a selection clipboard does
+            // nothing on Windows and would leave shift+insert dead.
+            if (comptime builtin.target.os.tag != .windows) {
+                try self.set.put(
+                    alloc,
+                    .{ .key = .{ .physical = .insert }, .mods = .{ .shift = true } },
+                    .{ .paste_from_selection = {} },
+                );
+            }
         }
         {
             // On macOS we default to super but everywhere else
@@ -11506,6 +11511,35 @@ test "copy-on-select default uses the selection clipboard on Linux and macOS" {
         }),
         cfg.@"copy-on-select",
     );
+}
+
+test "shift+insert pastes from a clipboard the platform has" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    const entry = cfg.keybind.set.get(.{
+        .key = .{ .physical = .insert },
+        .mods = .{ .shift = true },
+    });
+
+    // macOS has no default for the key.
+    if (comptime builtin.target.os.tag.isDarwin()) {
+        try testing.expect(entry == null);
+        return;
+    }
+
+    // Windows has no selection clipboard, so the key must not be bound
+    // to a paste from one.
+    const want: inputpkg.Binding.Action.Key = switch (builtin.target.os.tag) {
+        .windows => .paste_from_clipboard,
+        else => .paste_from_selection,
+    };
+    const value = (entry orelse return error.TestUnexpectedResult).value_ptr.*;
+    try testing.expect(value == .leaf);
+    try testing.expectEqual(want, @as(inputpkg.Binding.Action.Key, value.leaf.action));
 }
 
 test "the previous and next split keys are ones each platform delivers" {
