@@ -1206,8 +1206,9 @@ pub const Viewer = struct {
     ///
     /// The layout comes from the control mode stream, which any program
     /// running in the terminal can write to. Returns `error.InvalidLayout`
-    /// if a new pane's size is zero or too large for a terminal. Callers
-    /// treat any error as fatal and move the viewer to the defunct state.
+    /// if a new pane's size is zero or larger than `max_pane_size`.
+    /// Callers treat any error as fatal and move the viewer to the
+    /// defunct state.
     fn initLayout(
         io: std.Io,
         gpa_alloc: Allocator,
@@ -1240,6 +1241,28 @@ pub const Viewer = struct {
                 layout.height,
             ),
         }
+    }
+
+    /// The largest width and the largest height of a pane we make a
+    /// terminal for, in cells.
+    ///
+    /// This is tmux's `PANE_MAXIMUM` and `WINDOW_MAXIMUM`, the most a
+    /// window can be resized to. The limit is needed because the
+    /// memory a terminal takes grows with its area: measured on
+    /// Windows, a terminal of 10000 by 10000 cells asked the system
+    /// for about 950 MB and one of 20000 by 20000 for four times that, and a
+    /// terminal's size type allows 65535 each way. Without the limit
+    /// the sender of a layout chooses how much.
+    ///
+    /// It is not a limit on the layout. tmux before 3.8 accepts a
+    /// larger window from `select-layout` and reports it, so a larger
+    /// node is not an error by itself, and a pane we already have
+    /// keeps its terminal whatever size the layout gives it.
+    const max_pane_size = 10000;
+
+    comptime {
+        // The limit is one a terminal's size type can hold.
+        assert(max_pane_size <= std.math.maxInt(size.CellCountInt));
     }
 
     /// Add the pane of a layout leaf to `panes_new`: the pane it already
@@ -1281,6 +1304,9 @@ pub const Viewer = struct {
             height,
         ) orelse return error.InvalidLayout;
         if (cols == 0 or rows == 0) return error.InvalidLayout;
+        if (cols > max_pane_size or rows > max_pane_size) {
+            return error.InvalidLayout;
+        }
 
         var t: Terminal = try .init(io, gpa_alloc, .{
             .cols = cols,
@@ -2120,6 +2146,162 @@ test "layout change with oversized pane becomes defunct" {
             }).check,
         },
     });
+}
+
+/// The steps that bring a viewer to one window of 83 by 44 cells with
+/// pane 0 in it, for tests of what a later layout does.
+const test_steps_one_pane = [_]TestStep{
+    // Initial startup
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+    .{
+        .input = .{ .tmux = .{ .session_changed = .{
+            .id = 1,
+            .name = "test",
+        } } },
+        .contains_command = "display-message",
+    },
+    // Receive version response, which triggers list-windows
+    .{
+        .input = .{ .tmux = .{ .block_end = "3.5a" } },
+        .contains_command = "list-windows",
+    },
+    // Receive initial window layout with one pane
+    .{
+        .input = .{ .tmux = .{
+            .block_end =
+            \\$0 @0 83 44 b7dd,83x44,0,0,0
+            ,
+        } },
+        .contains_tags = &.{ .windows, .command },
+        .check = (struct {
+            fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                try testing.expectEqual(1, v.windows.items.len);
+                try testing.expectEqual(1, v.panes.count());
+                try testing.expect(v.panes.contains(0));
+            }
+        }).check,
+    },
+    // Complete all capture-pane commands for pane 0 (primary and alternate)
+    // plus pane_state
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+    .{ .input = .{ .tmux = .{ .block_end = "" } } },
+};
+
+test "layout change with a new pane past the size limit becomes defunct" {
+    // One past the limit, the width and then the height. A terminal
+    // can be this large, so only the limit keeps the pane from being
+    // made.
+    inline for (.{
+        "3b11,83x44,0,0[83x22,0,0,0,10001x21,0,23,2]",
+        "2a5b,83x44,0,0[83x22,0,0,0,83x10001,0,23,2]",
+    }) |layout| {
+        var viewer = try Viewer.init(testing.io, testing.allocator);
+        defer viewer.deinit();
+
+        try testViewer(&viewer, &(test_steps_one_pane ++ [_]TestStep{.{
+            .input = .{ .tmux = .{ .layout_change = .{
+                .window_id = 0,
+                .layout = layout,
+                .visible_layout = layout,
+                .raw_flags = "*",
+            } } },
+            .contains_tags = &.{.exit},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expectEqual(.defunct, v.state);
+                    try testing.expect(!v.panes.contains(2));
+                }
+            }).check,
+        }}));
+    }
+}
+
+test "layout change to a window past the size limit keeps its panes" {
+    var viewer = try Viewer.init(testing.io, testing.allocator);
+    defer viewer.deinit();
+
+    // tmux 3.4 reports layouts like these to a control mode client
+    // that is its only client. The second is what it reported for
+    // `split-window -h` in a window that `select-layout` had made
+    // 20000 columns wide.
+    try testViewer(&viewer, &(test_steps_one_pane ++ [_]TestStep{
+        // The pane we have is larger than the limit. It stays.
+        .{
+            .input = .{ .tmux = .{ .layout_change = .{
+                .window_id = 0,
+                .layout = "baf5,30000x24,0,0,0",
+                .visible_layout = "baf5,30000x24,0,0,0",
+                .raw_flags = "*",
+            } } },
+            .contains_tags = &.{.windows},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expect(v.state != .defunct);
+                    try testing.expectEqual(1, v.panes.count());
+                    try testing.expect(v.panes.contains(0));
+                }
+            }).check,
+        },
+        // A new pane inside the limit, in a window and at an offset
+        // past it.
+        .{
+            .input = .{ .tmux = .{ .layout_change = .{
+                .window_id = 0,
+                .layout = "bd84,20000x24,0,0{10000x24,0,0,0,9999x24,10001,0,1}",
+                .visible_layout = "bd84,20000x24,0,0{10000x24,0,0,0,9999x24,10001,0,1}",
+                .raw_flags = "*",
+            } } },
+            .contains_tags = &.{.windows},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expect(v.state != .defunct);
+                    try testing.expectEqual(2, v.panes.count());
+                    const pane = v.panes.getPtr(1).?;
+                    try testing.expectEqual(9999, pane.terminal.cols);
+                    try testing.expectEqual(24, pane.terminal.rows);
+                }
+            }).check,
+        },
+        // A new pane exactly as wide as the limit.
+        .{
+            .input = .{ .tmux = .{ .layout_change = .{
+                .window_id = 0,
+                .layout = "fd84,20000x24,0,0{10000x24,0,0,2,9999x24,10001,0,1}",
+                .visible_layout = "fd84,20000x24,0,0{10000x24,0,0,2,9999x24,10001,0,1}",
+                .raw_flags = "*",
+            } } },
+            .contains_tags = &.{.windows},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expect(v.state != .defunct);
+                    const pane = v.panes.getPtr(2).?;
+                    try testing.expectEqual(10000, pane.terminal.cols);
+                    try testing.expectEqual(24, pane.terminal.rows);
+                }
+            }).check,
+        },
+        // And one exactly as tall.
+        .{
+            .input = .{ .tmux = .{ .layout_change = .{
+                .window_id = 0,
+                .layout = "95c0,80x20000,0,0[80x10000,0,0,3,80x9999,0,10001,1]",
+                .visible_layout = "95c0,80x20000,0,0[80x10000,0,0,3,80x9999,0,10001,1]",
+                .raw_flags = "*",
+            } } },
+            .contains_tags = &.{.windows},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expect(v.state != .defunct);
+                    const pane = v.panes.getPtr(3).?;
+                    try testing.expectEqual(80, pane.terminal.cols);
+                    try testing.expectEqual(10000, pane.terminal.rows);
+                }
+            }).check,
+        },
+    }));
 }
 
 test "layout_change does not return command when queue not empty" {
