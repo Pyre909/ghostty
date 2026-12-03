@@ -24,6 +24,7 @@
 04cb
 0xdvc
 12ya
+3x-haust
 -4rh1t3ct0r7
 52dyd
 a-lang
@@ -369,6 +370,7 @@ rmengelbrecht
 rmunn
 robmorgan
 rockorager
+roggerfabri
 romen
 ronijacobson
 rpfaeffle
@@ -445,6 +447,7 @@ yinxiangshi
 zenangst
 zenyr
 zeshi09
+zingzy
 zlitus
 -zorzysty Meatproxying
 zubb
