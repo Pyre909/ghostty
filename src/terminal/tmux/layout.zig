@@ -37,7 +37,24 @@ pub const Layout = struct {
     /// `SyntaxError` means the string is not a valid layout. This includes
     /// strings that are well formed but describe a node with a width or
     /// height of zero.
+    ///
+    /// It also means a layout nested more than `max_depth` levels deep.
     pub const ParseError = Allocator.Error || error{SyntaxError};
+
+    /// How many levels of `{...}` and `[...]` a layout may nest. A layout
+    /// that nests deeper is a `SyntaxError`.
+    ///
+    /// This is the limit tmux applies when it reads this format (its
+    /// `LAYOUT_V1_MAX_DEPTH` in layout-custom.c), so every layout tmux
+    /// can read back is read here. tmux does not limit the depth of
+    /// the layouts it writes, but a deeper one takes a window of about
+    /// a thousand cells each way that is split a thousand times, each
+    /// split inside the last, and such a layout is rejected here.
+    /// The limit is needed because the parser calls itself once for
+    /// every level, and so does most code that walks the tree it
+    /// returns. Without it the nesting of a layout, which the sender
+    /// chooses, would decide how much stack is used.
+    pub const max_depth = 1000;
 
     /// Parse a layout string that starts with a 4-character checksum.
     ///
@@ -111,15 +128,17 @@ pub const Layout = struct {
     /// ```
     ///
     /// Returns `SyntaxError` if the string is malformed, has trailing
-    /// characters, or contains any node with a width or height of zero.
-    /// tmux never produces zero-sized nodes, so such a string can only
-    /// come from a buggy or malicious sender.
+    /// characters, contains any node with a width or height of zero, or
+    /// nests more than `max_depth` levels deep. tmux never produces
+    /// such nodes or such nesting, so a string like that can only come
+    /// from a buggy or malicious sender.
     pub fn parse(alloc: Allocator, str: []const u8) ParseError!Layout {
         var offset: usize = 0;
         const root = try parseNext(
             alloc,
             str,
             &offset,
+            0,
         );
         if (offset != str.len) return error.SyntaxError;
         return root;
@@ -129,7 +148,12 @@ pub const Layout = struct {
         alloc: Allocator,
         str: []const u8,
         offset: *usize,
+        depth: usize,
     ) ParseError!Layout {
+        // The root is at depth zero and each list of children is one
+        // level deeper than the node it belongs to.
+        if (depth > max_depth) return error.SyntaxError;
+
         // Find the first `x` to grab the width.
         const width: usize = if (std.mem.indexOfScalar(
             u8,
@@ -226,6 +250,7 @@ pub const Layout = struct {
                         alloc,
                         str,
                         offset,
+                        depth + 1,
                     ));
 
                     // We should not reach the end of string here because
@@ -464,6 +489,74 @@ test "deeply nested layout" {
     try testing.expectEqual(2, vert[1].content.pane);
 
     try testing.expectEqual(3, horiz[1].content.pane);
+}
+
+/// A layout of one pane inside `depth` levels of lists, each level
+/// opened and closed by the next byte of `brackets` in turn.
+fn testNested(alloc: Allocator, depth: usize, brackets: []const [2]u8) ![]u8 {
+    var str: std.ArrayList(u8) = .empty;
+    errdefer str.deinit(alloc);
+    for (0..depth) |i| {
+        try str.appendSlice(alloc, "1x1,0,0");
+        try str.append(alloc, brackets[i % brackets.len][0]);
+    }
+    try str.appendSlice(alloc, "1x1,0,0,7");
+    for (0..depth) |i| {
+        try str.append(alloc, brackets[(depth - 1 - i) % brackets.len][1]);
+    }
+    return try str.toOwnedSlice(alloc);
+}
+
+test "layout nested as deep as tmux allows" {
+    var arena: ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    for ([_][]const [2]u8{ &.{"{}".*}, &.{"[]".*}, &.{ "{}".*, "[]".* } }) |brackets| {
+        const str = try testNested(alloc, Layout.max_depth, brackets);
+        var node: Layout = try .parse(alloc, str);
+        var depth: usize = 0;
+        while (true) switch (node.content) {
+            .pane => |id| {
+                try testing.expectEqual(7, id);
+                break;
+            },
+            .horizontal, .vertical => |nodes| {
+                try testing.expectEqual(1, nodes.len);
+                node = nodes[0];
+                depth += 1;
+            },
+        };
+        try testing.expectEqual(Layout.max_depth, depth);
+    }
+}
+
+test "syntax error layout nested deeper than tmux allows" {
+    var arena: ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    for ([_][]const [2]u8{ &.{"{}".*}, &.{"[]".*}, &.{ "{}".*, "[]".* } }) |brackets| {
+        try testing.expectError(error.SyntaxError, Layout.parse(
+            alloc,
+            try testNested(alloc, Layout.max_depth + 1, brackets),
+        ));
+    }
+
+    // Far deeper, as much nesting as the bytes one control mode line
+    // may have can hold. The depth is refused before it is descended.
+    try testing.expectError(error.SyntaxError, Layout.parse(
+        alloc,
+        try testNested(alloc, 116_000, &.{"{}".*}),
+    ));
+
+    // A valid checksum does not change that.
+    const deep = try testNested(alloc, Layout.max_depth + 1, &.{"{}".*});
+    const checksum = Checksum.calculate(deep).asString();
+    try testing.expectError(error.SyntaxError, Layout.parseWithChecksum(
+        alloc,
+        try std.mem.concat(alloc, u8, &.{ &checksum, ",", deep }),
+    ));
 }
 
 test "syntax error empty string" {

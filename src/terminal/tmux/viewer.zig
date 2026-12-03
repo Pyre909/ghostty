@@ -2427,6 +2427,89 @@ test "list-windows parse failure frees earlier windows" {
     });
 }
 
+/// A list-windows reply of one window whose layout is one pane inside
+/// `depth` levels of lists.
+fn testNestedWindow(alloc: Allocator, depth: usize) ![]u8 {
+    var layout: std.ArrayList(u8) = .empty;
+    defer layout.deinit(alloc);
+    for (0..depth) |_| try layout.appendSlice(alloc, "83x44,0,0{");
+    try layout.appendSlice(alloc, "83x44,0,0,7");
+    try layout.appendNTimes(alloc, '}', depth);
+
+    const Checksum = @import("layout.zig").Checksum;
+    const checksum = Checksum.calculate(layout.items).asString();
+    return try std.mem.concat(alloc, u8, &.{ "$0 @0 83 44 ", &checksum, ",", layout.items });
+}
+
+test "a layout nested as deep as tmux allows makes its pane" {
+    var viewer = try Viewer.init(testing.io, testing.allocator);
+    defer viewer.deinit();
+
+    // The deepest layout the parser accepts has to be one the viewer
+    // can then walk.
+    const reply = try testNestedWindow(testing.allocator, Layout.max_depth);
+    defer testing.allocator.free(reply);
+
+    try testViewer(&viewer, &.{
+        .{ .input = .{ .tmux = .{ .block_end = "" } } },
+        .{
+            .input = .{ .tmux = .{ .session_changed = .{
+                .id = 1,
+                .name = "test",
+            } } },
+            .contains_command = "display-message",
+        },
+        .{
+            .input = .{ .tmux = .{ .block_end = "3.5a" } },
+            .contains_command = "list-windows",
+        },
+        .{
+            .input = .{ .tmux = .{ .block_end = reply } },
+            .contains_tags = &.{ .windows, .command },
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expectEqual(1, v.windows.items.len);
+                    try testing.expectEqual(1, v.panes.count());
+                    try testing.expect(v.panes.contains(7));
+                }
+            }).check,
+        },
+    });
+}
+
+test "a layout nested deeper than tmux allows becomes defunct" {
+    var viewer = try Viewer.init(testing.io, testing.allocator);
+    defer viewer.deinit();
+
+    const reply = try testNestedWindow(testing.allocator, Layout.max_depth + 1);
+    defer testing.allocator.free(reply);
+
+    try testViewer(&viewer, &.{
+        .{ .input = .{ .tmux = .{ .block_end = "" } } },
+        .{
+            .input = .{ .tmux = .{ .session_changed = .{
+                .id = 1,
+                .name = "test",
+            } } },
+            .contains_command = "display-message",
+        },
+        .{
+            .input = .{ .tmux = .{ .block_end = "3.5a" } },
+            .contains_command = "list-windows",
+        },
+        .{
+            .input = .{ .tmux = .{ .block_end = reply } },
+            .contains_tags = &.{.exit},
+            .check = (struct {
+                fn check(v: *Viewer, _: []const Viewer.Action) anyerror!void {
+                    try testing.expectEqual(.defunct, v.state);
+                    try testing.expectEqual(0, v.panes.count());
+                }
+            }).check,
+        },
+    });
+}
+
 test "window_add queues list_windows when queue not empty" {
     var viewer = try Viewer.init(testing.io, testing.allocator);
     defer viewer.deinit();
