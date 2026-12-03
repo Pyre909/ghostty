@@ -427,10 +427,10 @@ pub fn SplitTree(comptime V: type) type {
 
                 // Ensure it is in the proper direction
                 if (!switch (direction) {
-                    .left => slot.maxX() <= target.x,
-                    .right => slot.x >= target.maxX(),
-                    .up => slot.maxY() <= target.y,
-                    .down => slot.y >= target.maxY(),
+                    .left => slot.max_x <= target.x,
+                    .right => slot.x >= target.max_x,
+                    .up => slot.max_y <= target.y,
+                    .down => slot.y >= target.max_y,
                 }) continue;
 
                 // Track our distance
@@ -474,12 +474,24 @@ pub fn SplitTree(comptime V: type) type {
             // We don't actually modify the grid or spatial representation,
             // this just fakes it.
             assert(target.x >= 0 and target.y >= 0);
-            assert(target.maxX() <= 1 and target.maxY() <= 1);
+            assert(target.max_x <= 1 and target.max_y <= 1);
             switch (direction) {
-                .left => target.x += 1,
-                .right => target.x -= 1,
-                .up => target.y += 1,
-                .down => target.y -= 1,
+                .left => {
+                    target.x += 1;
+                    target.max_x += 1;
+                },
+                .right => {
+                    target.x -= 1;
+                    target.max_x -= 1;
+                },
+                .up => {
+                    target.y += 1;
+                    target.max_y += 1;
+                },
+                .down => {
+                    target.y -= 1;
+                    target.max_y -= 1;
+                },
             }
 
             return self.nearest(
@@ -882,8 +894,8 @@ pub fn SplitTree(comptime V: type) type {
             // Its actually a ratio on its own but I'm trying to avoid that word:
             // its the ratio of our spatial width/height to the total.
             const scale = switch (layout) {
-                .horizontal => sp.slots[parent_handle.idx()].width / sp.slots[0].width,
-                .vertical => sp.slots[parent_handle.idx()].height / sp.slots[0].height,
+                .horizontal => sp.slots[parent_handle.idx()].width() / sp.slots[0].width(),
+                .vertical => sp.slots[parent_handle.idx()].height() / sp.slots[0].height(),
             };
 
             // If the split has spatial width/height 0, resizing by a percentage
@@ -946,18 +958,25 @@ pub fn SplitTree(comptime V: type) type {
 
             pub const Direction = enum { left, right, down, up };
 
+            /// A slot is kept as its four edges and not as a position
+            /// and a size. The two children of a split meet at one
+            /// divider and both are given that one value, so that "this
+            /// slot ends where that one starts" is an exact comparison.
+            /// A far edge worked out again as position plus size rounds
+            /// on its own in f16 and can land past the neighbor's near
+            /// edge, or past the edge of the grid.
             const Slot = struct {
                 x: f16,
                 y: f16,
-                width: f16,
-                height: f16,
+                max_x: f16,
+                max_y: f16,
 
-                fn maxX(self: *const Slot) f16 {
-                    return self.x + self.width;
+                fn width(self: *const Slot) f16 {
+                    return self.max_x - self.x;
                 }
 
-                fn maxY(self: *const Slot) f16 {
-                    return self.y + self.height;
+                fn height(self: *const Slot) f16 {
+                    return self.max_y - self.y;
                 }
             };
 
@@ -999,17 +1018,19 @@ pub fn SplitTree(comptime V: type) type {
             slots[0] = .{
                 .x = 0,
                 .y = 0,
-                .width = @floatFromInt(dim.width),
-                .height = @floatFromInt(dim.height),
+                .max_x = @floatFromInt(dim.width),
+                .max_y = @floatFromInt(dim.height),
             };
             self.fillSpatialSlots(slots, .root);
 
-            // Normalize the dimensions to 1x1 grid.
+            // Normalize the dimensions to 1x1 grid. Every edge is divided
+            // by the same value, so edges that were equal stay equal and
+            // the far edges of the root are exactly 1.
             for (slots) |*slot| {
                 slot.x /= @floatFromInt(dim.width);
                 slot.y /= @floatFromInt(dim.height);
-                slot.width /= @floatFromInt(dim.width);
-                slot.height /= @floatFromInt(dim.height);
+                slot.max_x /= @floatFromInt(dim.width);
+                slot.max_y /= @floatFromInt(dim.height);
             }
 
             return .{ .slots = slots };
@@ -1021,40 +1042,65 @@ pub fn SplitTree(comptime V: type) type {
             current_: Node.Handle,
         ) void {
             const current = current_.idx();
-            assert(slots[current].width >= 0 and slots[current].height >= 0);
+            const slot = slots[current];
+            assert(slot.x <= slot.max_x and slot.y <= slot.max_y);
             switch (self.nodes[current]) {
                 // Leaf node, current slot is already filled by caller.
                 .leaf => {},
 
                 .split => |s| {
+                    // The divider is worked out once and is the far edge
+                    // of one child and the near edge of the other. It is
+                    // measured from the edge it is nearer to, so a ratio
+                    // of 0 or 1 puts it exactly on that edge and the
+                    // child on that side has no size at all, which the
+                    // users of a slot's size test for. It is kept inside
+                    // the slot because the rounded width can be a step
+                    // larger than the slot is.
                     switch (s.layout) {
                         .horizontal => {
+                            const mid = std.math.clamp(
+                                if (s.ratio <= 0.5)
+                                    slot.x + slot.width() * s.ratio
+                                else
+                                    slot.max_x - slot.width() * (1 - s.ratio),
+                                slot.x,
+                                slot.max_x,
+                            );
                             slots[s.left.idx()] = .{
-                                .x = slots[current].x,
-                                .y = slots[current].y,
-                                .width = slots[current].width * s.ratio,
-                                .height = slots[current].height,
+                                .x = slot.x,
+                                .y = slot.y,
+                                .max_x = mid,
+                                .max_y = slot.max_y,
                             };
                             slots[s.right.idx()] = .{
-                                .x = slots[current].x + slots[current].width * s.ratio,
-                                .y = slots[current].y,
-                                .width = slots[current].width * (1 - s.ratio),
-                                .height = slots[current].height,
+                                .x = mid,
+                                .y = slot.y,
+                                .max_x = slot.max_x,
+                                .max_y = slot.max_y,
                             };
                         },
 
                         .vertical => {
+                            const mid = std.math.clamp(
+                                if (s.ratio <= 0.5)
+                                    slot.y + slot.height() * s.ratio
+                                else
+                                    slot.max_y - slot.height() * (1 - s.ratio),
+                                slot.y,
+                                slot.max_y,
+                            );
                             slots[s.left.idx()] = .{
-                                .x = slots[current].x,
-                                .y = slots[current].y,
-                                .width = slots[current].width,
-                                .height = slots[current].height * s.ratio,
+                                .x = slot.x,
+                                .y = slot.y,
+                                .max_x = slot.max_x,
+                                .max_y = mid,
                             };
                             slots[s.right.idx()] = .{
-                                .x = slots[current].x,
-                                .y = slots[current].y + slots[current].height * s.ratio,
-                                .width = slots[current].width,
-                                .height = slots[current].height * (1 - s.ratio),
+                                .x = slot.x,
+                                .y = mid,
+                                .max_x = slot.max_x,
+                                .max_y = slot.max_y,
                             };
                         },
                     }
@@ -1169,8 +1215,8 @@ pub fn SplitTree(comptime V: type) type {
                 var min_w: f16 = 1;
                 var min_h: f16 = 1;
                 for (sp.slots) |slot| {
-                    if (slot.width > 0) min_w = @min(min_w, slot.width);
-                    if (slot.height > 0) min_h = @min(min_h, slot.height);
+                    if (slot.width() > 0) min_w = @min(min_w, slot.width());
+                    if (slot.height() > 0) min_h = @min(min_h, slot.height());
                 }
 
                 const ratio_w: f16 = 1 / min_w;
@@ -1179,8 +1225,8 @@ pub fn SplitTree(comptime V: type) type {
                 for (slots) |*slot| {
                     slot.x *= ratio_w;
                     slot.y *= ratio_h;
-                    slot.width *= ratio_w;
-                    slot.height *= ratio_h;
+                    slot.max_x *= ratio_w;
+                    slot.max_y *= ratio_h;
                 }
 
                 break :spatial .{ .slots = slots };
@@ -1223,8 +1269,8 @@ pub fn SplitTree(comptime V: type) type {
                 // Get our initial width/height. Each leaf is 1x1 in this.
                 // We round up for this because partial widths/heights should
                 // take up an extra cell.
-                var width: usize = @intFromFloat(@ceil(sp.slots[0].width));
-                var height: usize = @intFromFloat(@ceil(sp.slots[0].height));
+                var width: usize = @intFromFloat(@ceil(sp.slots[0].width()));
+                var height: usize = @intFromFloat(@ceil(sp.slots[0].height()));
 
                 // We need space for whitespace and ASCII art so add that.
                 // We need to accommodate the leaf handle, whitespace, and
@@ -1251,12 +1297,12 @@ pub fn SplitTree(comptime V: type) type {
                 }
 
                 // If our width/height is zero then we skip this.
-                if (slot.width == 0 or slot.height == 0) continue;
+                if (slot.width() == 0 or slot.height() == 0) continue;
 
                 var x: usize = @intFromFloat(@floor(slot.x));
                 var y: usize = @intFromFloat(@floor(slot.y));
-                var width: usize = @intFromFloat(@max(@floor(slot.width), 1));
-                var height: usize = @intFromFloat(@max(@floor(slot.height), 1));
+                var width: usize = @intFromFloat(@max(@floor(slot.width()), 1));
+                var height: usize = @intFromFloat(@max(@floor(slot.height()), 1));
                 x *= cell_width;
                 y *= cell_height;
                 width *= cell_width;
@@ -2103,6 +2149,240 @@ test "SplitTree: spatial goto" {
             \\
         );
     }
+}
+
+/// The handle of the leaf with this label.
+fn testLeaf(tree: *const TestTree, label: []const u8) !TestTree.Node.Handle {
+    var it = tree.iterator();
+    return while (it.next()) |entry| {
+        if (std.mem.eql(u8, entry.view.label, label)) break entry.handle;
+    } else error.NotFound;
+}
+
+/// The label of the leaf a spatial goto reaches, wrapping included.
+fn testGoto(
+    tree: *const TestTree,
+    from: []const u8,
+    direction: TestTree.Spatial.Direction,
+) ![]const u8 {
+    const target = (try tree.goto(
+        std.testing.allocator,
+        try testLeaf(tree, from),
+        .{ .spatial = direction },
+    )) orelse return error.NotFound;
+    return tree.nodes[target.idx()].leaf.label;
+}
+
+/// The handle of the split whose left child is the leaf with this label.
+fn testSplitOf(tree: *const TestTree, left: []const u8) !TestTree.Node.Handle {
+    const leaf = try testLeaf(tree, left);
+    return for (tree.nodes, 0..) |node, i| switch (node) {
+        .leaf => {},
+        .split => |s| if (s.left == leaf) break @fromBackingInt(@intCast(i)),
+    } else error.NotFound;
+}
+
+/// A tree of these leaves, each one split off the one before it.
+/// The caller deinits it.
+fn testChain(
+    views: []TestTree.View,
+    directions: []const TestTree.Split.Direction,
+) !TestTree {
+    const alloc = std.testing.allocator;
+    var tree: TestTree = try .init(alloc, &views[0]);
+    errdefer tree.deinit();
+    for (views[1..], directions, 1..) |*v, direction, i| {
+        var leaf: TestTree = try .init(alloc, v);
+        defer leaf.deinit();
+        const next = try tree.split(
+            alloc,
+            try testLeaf(&tree, views[i - 1].label),
+            direction,
+            0.5,
+            &leaf,
+        );
+        tree.deinit();
+        tree = next;
+    }
+    return tree;
+}
+
+/// The whole of a tree is exactly the 1x1 grid, and every split's
+/// children meet at one value and stay inside the split.
+fn testExpectSharedEdges(tree: *const TestTree) !void {
+    const testing = std.testing;
+    var sp = try tree.spatial(testing.allocator);
+    defer sp.deinit(testing.allocator);
+
+    try testing.expectEqual(@as(f16, 0), sp.slots[0].x);
+    try testing.expectEqual(@as(f16, 0), sp.slots[0].y);
+    try testing.expectEqual(@as(f16, 1), sp.slots[0].max_x);
+    try testing.expectEqual(@as(f16, 1), sp.slots[0].max_y);
+    for (tree.nodes, sp.slots) |node, slot| switch (node) {
+        .leaf => {},
+        .split => |s| {
+            const left = sp.slots[s.left.idx()];
+            const right = sp.slots[s.right.idx()];
+            try testing.expectEqual(slot.x, left.x);
+            try testing.expectEqual(slot.y, left.y);
+            try testing.expectEqual(slot.max_x, right.max_x);
+            try testing.expectEqual(slot.max_y, right.max_y);
+            switch (s.layout) {
+                .horizontal => {
+                    try testing.expectEqual(left.max_x, right.x);
+                    try testing.expectEqual(slot.max_y, left.max_y);
+                    try testing.expectEqual(slot.y, right.y);
+                },
+                .vertical => {
+                    try testing.expectEqual(left.max_y, right.y);
+                    try testing.expectEqual(slot.max_x, left.max_x);
+                    try testing.expectEqual(slot.x, right.x);
+                },
+            }
+            try testing.expect(left.x <= left.max_x and left.y <= left.max_y);
+            try testing.expect(right.x <= right.max_x and right.y <= right.max_y);
+        },
+    };
+}
+
+test "SplitTree: spatial slots of a split share its divider" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Seven columns, then seven rows, each made by splitting the last
+    // one again, then equalized. The ratios (1/7, 1/6, ...) are not
+    // exact in f16, so a far edge worked out again from a position and
+    // a size would not be the neighbor's near edge.
+    const labels = [_][]const u8{ "A", "B", "C", "D", "E", "F", "G" };
+    for ([_]TestTree.Split.Direction{ .right, .down }) |direction| {
+        var views: [labels.len]TestTree.View = undefined;
+        for (&views, labels) |*v, label| v.* = .{ .label = label };
+
+        var chain = try testChain(&views, &@as([labels.len - 1]TestTree.Split.Direction, @splat(direction)));
+        defer chain.deinit();
+        var tree = try chain.equalize(alloc);
+        defer tree.deinit();
+
+        try testExpectSharedEdges(&tree);
+
+        // So each one is the next of the one before it, and the ends
+        // wrap to each other.
+        const forward: TestTree.Spatial.Direction, const back: TestTree.Spatial.Direction =
+            switch (direction) {
+                .right => .{ .right, .left },
+                .down => .{ .down, .up },
+                else => unreachable,
+            };
+        for (labels[0 .. labels.len - 1], labels[1..]) |a, b| {
+            try testing.expectEqualStrings(b, try testGoto(&tree, a, forward));
+            try testing.expectEqualStrings(a, try testGoto(&tree, b, back));
+        }
+        try testing.expectEqualStrings("A", try testGoto(&tree, "G", forward));
+        try testing.expectEqualStrings("G", try testGoto(&tree, "A", back));
+    }
+}
+
+test "SplitTree: spatial slots share a divider a resize has moved" {
+    const testing = std.testing;
+
+    // A | (B | C) with the inner divider dragged to a ratio whose far
+    // side does not come back to the parent's far edge when it is
+    // worked out as the divider plus a size. Equalized trees do not
+    // show this: their far edges are whole numbers before normalizing.
+    for ([_]struct { TestTree.Split.Direction, f16, TestTree.Spatial.Direction }{
+        .{ .right, 0.78564453125, .right },
+        .{ .right, 0.77685546875, .right },
+        .{ .down, 0.78564453125, .down },
+        .{ .down, 0.77685546875, .down },
+    }) |case| {
+        var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" }, .{ .label = "C" } };
+        var tree = try testChain(&views, &.{ case[0], case[0] });
+        defer tree.deinit();
+        tree.resizeInPlace(try testSplitOf(&tree, "B"), case[1]);
+
+        try testExpectSharedEdges(&tree);
+        try testing.expectEqualStrings("A", try testGoto(&tree, "C", case[2]));
+        try testing.expectEqualStrings("C", try testGoto(&tree, "B", case[2]));
+    }
+}
+
+test "SplitTree: a split at ratio 0 or 1 leaves one child no size" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // (A | (B | C)) | D, and the same downward. With these ratios the
+    // slot of B | C starts below half of its far edge, and that far
+    // edge is not a whole number, so "near edge plus the whole width"
+    // rounds a step short of the far edge.
+    for ([_]TestTree.Split.Direction{ .right, .down }) |direction| {
+        var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "D" }, .{ .label = "B" }, .{ .label = "C" } };
+        var tree: TestTree = try .init(alloc, &views[0]);
+        defer tree.deinit();
+        for ([_]struct { usize, []const u8 }{ .{ 1, "A" }, .{ 2, "A" }, .{ 3, "B" } }) |step| {
+            var leaf: TestTree = try .init(alloc, &views[step[0]]);
+            defer leaf.deinit();
+            const next = try tree.split(alloc, try testLeaf(&tree, step[1]), direction, 0.5, &leaf);
+            tree.deinit();
+            tree = next;
+        }
+        tree.resizeInPlace(.root, 0.028);
+        tree.resizeInPlace(try testSplitOf(&tree, "A"), 0.3);
+
+        for ([_]struct { f16, []const u8 }{ .{ 1, "C" }, .{ 0, "B" } }) |case| {
+            tree.resizeInPlace(try testSplitOf(&tree, "B"), case[0]);
+            try testExpectSharedEdges(&tree);
+
+            var sp = try tree.spatial(alloc);
+            defer sp.deinit(alloc);
+            const gone = sp.slots[(try testLeaf(&tree, case[1])).idx()];
+            try testing.expectEqual(@as(f16, 0), switch (direction) {
+                .right => gone.width(),
+                .down => gone.height(),
+                else => unreachable,
+            });
+
+            // The diagram skips a leaf with no size. One that is a
+            // sliver instead would set the scale of the whole diagram.
+            const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+            defer alloc.free(str);
+            try testing.expect(std.mem.indexOf(u8, str, case[1]) == null);
+        }
+    }
+}
+
+test "SplitTree: spatial goto wraps from a slot at the far edge" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A | B | (C over (D | E)), equalized. E ends at the right edge of
+    // the grid by way of the ratios 1/3, 1/2 and 1/2; going right from
+    // it has to wrap.
+    const labels = [_][]const u8{ "A", "B", "C", "D", "E" };
+    const directions = [_]TestTree.Split.Direction{ .right, .right, .down, .right };
+    var views: [labels.len]TestTree.View = undefined;
+    for (&views, labels) |*v, label| v.* = .{ .label = label };
+
+    var chain = try testChain(&views, &directions);
+    defer chain.deinit();
+    var tree = try chain.equalize(alloc);
+    defer tree.deinit();
+    try testExpectSharedEdges(&tree);
+
+    var sp = try tree.spatial(alloc);
+    defer sp.deinit(alloc);
+    for (tree.nodes, sp.slots) |node, slot| switch (node) {
+        .split => {},
+        .leaf => {
+            try testing.expect(slot.x >= 0 and slot.y >= 0);
+            try testing.expect(slot.max_x <= 1 and slot.max_y <= 1);
+        },
+    };
+
+    try testing.expectEqualStrings("A", try testGoto(&tree, "E", .right));
+    try testing.expectEqualStrings("D", try testGoto(&tree, "E", .left));
+    try testing.expectEqualStrings("E", try testGoto(&tree, "D", .right));
+    try testing.expectEqualStrings("C", try testGoto(&tree, "E", .up));
+    try testing.expectEqualStrings("C", try testGoto(&tree, "E", .down));
 }
 
 test "SplitTree: resize" {

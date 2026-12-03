@@ -5771,8 +5771,8 @@ test "win32: the pixel layout agrees with the split tree's own" {
         const want = [4]f32{
             @as(f32, slot.x) * w,
             @as(f32, slot.y) * h,
-            (@as(f32, slot.x) + @as(f32, slot.width)) * w,
-            (@as(f32, slot.y) + @as(f32, slot.height)) * h,
+            @as(f32, slot.max_x) * w,
+            @as(f32, slot.max_y) * h,
         };
         const have = [4]i32{ p.rect.left, p.rect.top, p.rect.right, p.rect.bottom };
         for (want, have) |x, y| {
