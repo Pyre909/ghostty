@@ -1219,8 +1219,18 @@ pub fn SplitTree(comptime V: type) type {
                     if (slot.height() > 0) min_h = @min(min_h, slot.height());
                 }
 
-                const ratio_w: f16 = 1 / min_w;
-                const ratio_h: f16 = 1 / min_h;
+                // A leaf can be any size down to the smallest f16, and
+                // the scale that would give the smallest one a cell does
+                // not fit in an f16 once it is under 2^-16 of the grid:
+                // it is infinite, the root's zero edges times it are NaN,
+                // and neither converts to a cell count. So no leaf sets
+                // a scale past `max_scale`; a smaller leaf still gets
+                // its one cell when it is drawn. The limit is a power of
+                // two, so scaling by it is exact, and it bounds the
+                // memory a diagram of any tree takes.
+                const max_scale = 64;
+                const ratio_w: f16 = 1 / @max(min_w, 1.0 / @as(f16, max_scale));
+                const ratio_h: f16 = 1 / @max(min_h, 1.0 / @as(f16, max_scale));
                 const slots = alloc.dupe(Spatial.Slot, sp.slots) catch return error.WriteFailed;
                 for (slots) |*slot| {
                     slot.x *= ratio_w;
@@ -2383,6 +2393,46 @@ test "SplitTree: spatial goto wraps from a slot at the far edge" {
     try testing.expectEqualStrings("E", try testGoto(&tree, "D", .right));
     try testing.expectEqualStrings("C", try testGoto(&tree, "E", .up));
     try testing.expectEqualStrings("C", try testGoto(&tree, "E", .down));
+}
+
+test "SplitTree: the diagram of a tree with a sliver of a leaf" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A leaf under 2^-16 of the grid: the scale that gives it a whole
+    // cell is past what an f16 holds.
+    {
+        var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "B" } };
+        var tree = try testChain(&views, &.{.right});
+        defer tree.deinit();
+        tree.resizeInPlace(.root, 1e-5);
+
+        const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expect(std.mem.indexOf(u8, str, "B") != null);
+    }
+
+    // The same from a divider one step short of its far edge, which
+    // is where a resize can leave it.
+    {
+        var views = [_]TestTree.View{ .{ .label = "A" }, .{ .label = "D" }, .{ .label = "B" }, .{ .label = "C" } };
+        var tree: TestTree = try .init(alloc, &views[0]);
+        defer tree.deinit();
+        for ([_]struct { usize, []const u8 }{ .{ 1, "A" }, .{ 2, "A" }, .{ 3, "B" } }) |step| {
+            var leaf: TestTree = try .init(alloc, &views[step[0]]);
+            defer leaf.deinit();
+            const next = try tree.split(alloc, try testLeaf(&tree, step[1]), .right, 0.5, &leaf);
+            tree.deinit();
+            tree = next;
+        }
+        tree.resizeInPlace(.root, 0.028);
+        tree.resizeInPlace(try testSplitOf(&tree, "A"), 0.3);
+        tree.resizeInPlace(try testSplitOf(&tree, "B"), 0.99951171875);
+
+        const str = try alloc.print("{f}", .{std.fmt.alt(tree, .formatDiagram)});
+        defer alloc.free(str);
+        try testing.expect(std.mem.indexOf(u8, str, "D") != null);
+    }
 }
 
 test "SplitTree: resize" {
