@@ -44,9 +44,10 @@ pub const Layout = struct {
     /// How many levels of `{...}` and `[...]` a layout may nest. A layout
     /// that nests deeper is a `SyntaxError`.
     ///
-    /// This is the limit tmux applies when it reads this format (its
-    /// `LAYOUT_V1_MAX_DEPTH` in layout-custom.c), so every layout tmux
-    /// can read back is read here. tmux does not limit the depth of
+    /// This is the limit tmux 3.8 and later apply when they read this
+    /// format (`LAYOUT_V1_MAX_DEPTH` in layout-custom.c), so every
+    /// layout those versions can read back is read here. Earlier tmux
+    /// has no limit when it reads, and no tmux limits the depth of
     /// the layouts it writes, but a deeper one takes a window of about
     /// a thousand cells each way that is split a thousand times, each
     /// split inside the last, and such a layout is rejected here.
@@ -128,10 +129,13 @@ pub const Layout = struct {
     /// ```
     ///
     /// Returns `SyntaxError` if the string is malformed, has trailing
-    /// characters, contains any node with a width or height of zero, or
-    /// nests more than `max_depth` levels deep. tmux never produces
-    /// such nodes or such nesting, so a string like that can only come
-    /// from a buggy or malicious sender.
+    /// characters, or contains any node with a width or height of zero.
+    /// tmux never produces zero-sized nodes, so such a string can only
+    /// come from a buggy or malicious sender.
+    ///
+    /// It also returns `SyntaxError` for a layout that nests more than
+    /// `max_depth` levels deep, as tmux 3.8 and later do when they
+    /// read one.
     pub fn parse(alloc: Allocator, str: []const u8) ParseError!Layout {
         var offset: usize = 0;
         const root = try parseNext(
