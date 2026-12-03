@@ -23795,12 +23795,9 @@ test "win32: an unfocused split is dimmed by its fill at one less its opacity, o
     try std.testing.expectEqual(128, Alpha.last);
 }
 
-test "win32: a frame that shows has its children drawn again" {
-    // A layered child of a frame that shows is not painted by Windows,
-    // and one placed while its frame was hidden, as a restored window's
-    // dims are, would show nothing (`Window.frameShown`). The test
-    // runner cannot layer a child, so what is checked is that each show
-    // comes there, and nothing else does.
+test "win32: a frame that comes on screen has its chrome drawn again, once" {
+    // Shown from hidden, or back from minimized (`Window.onScreen`), and
+    // not for a move, a size, or a show of one that shows already.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -23813,25 +23810,71 @@ test "win32: a frame that shows has its children drawn again" {
     const window = try testFrame(&app);
     try std.testing.expect(!win32.IsWindowVisible(window.hwnd).toBool());
     testResize(window, 900, 500);
-    const before = Window.test_frame_shown;
+    const before = Window.test_chrome_drawn;
 
-    // Hidden, sized and laid out: not shown.
+    // Hidden, sized and laid out: not on screen.
     window.relayout();
-    try std.testing.expectEqual(before, Window.test_frame_shown);
+    try std.testing.expectEqual(before, Window.test_chrome_drawn);
 
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
-    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+    try std.testing.expectEqual(before + 1, Window.test_chrome_drawn);
 
-    // Shown already, and moved: not again.
+    // Shown already, and sized: not again.
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
     testResize(window, 800, 400);
-    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+    try std.testing.expectEqual(before + 1, Window.test_chrome_drawn);
 
     // Hidden, which draws nothing, and shown again.
     _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
-    try std.testing.expectEqual(before + 1, Window.test_frame_shown);
+    try std.testing.expectEqual(before + 1, Window.test_chrome_drawn);
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
-    try std.testing.expectEqual(before + 2, Window.test_frame_shown);
+    try std.testing.expectEqual(before + 2, Window.test_chrome_drawn);
+
+    // Minimized, which shows nothing of it, and back.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWMINNOACTIVE);
+    try std.testing.expect(window.minimized);
+    try std.testing.expectEqual(before + 2, Window.test_chrome_drawn);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try std.testing.expect(!window.minimized);
+    try std.testing.expectEqual(before + 3, Window.test_chrome_drawn);
+}
+
+test "win32: a frame's chrome drawn again is its tab bar and each terminal's overlays" {
+    // What a frame that comes on screen, or whose theme changed, draws
+    // again (`Window.invalidateChrome`).
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    // One tab, whose bar shows all the same.
+    app.config.@"window-show-tab-bar" = .always;
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const a = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{a});
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+
+    // An overlay that shows: the read-only sign.
+    try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .readonly, .on));
+    const sign = a.overlays.readonly.hwnd orelse return error.TestUnexpectedResult;
+    try std.testing.expect(shown(sign));
+    const bar = window.bar.hwnd orelse return error.TestUnexpectedResult;
+    try std.testing.expect(shown(bar));
+
+    _ = win32.UpdateWindow(bar);
+    _ = win32.UpdateWindow(sign);
+    try std.testing.expect(!win32.GetUpdateRect(bar, null, .FALSE).toBool());
+    try std.testing.expect(!win32.GetUpdateRect(sign, null, .FALSE).toBool());
+    window.invalidateChrome();
+    try std.testing.expect(win32.GetUpdateRect(bar, null, .FALSE).toBool());
+    try std.testing.expect(win32.GetUpdateRect(sign, null, .FALSE).toBool());
 }
 
 test "win32: a bell border whose window cannot be made, or was destroyed, or shaped, is made the next time it shows" {

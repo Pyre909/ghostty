@@ -239,6 +239,10 @@ cloaked: bool = false,
 /// as `cloaked` is what they were told of DWM.
 locked: bool = false,
 
+/// The frame's last WM_SIZE said it is minimized: the next that does not
+/// brings it back on screen (`onScreen`).
+minimized: bool = false,
+
 /// DWM's answer or the session's lock may have changed and has not been
 /// read: the change came where the core could not be told
 /// (`occlusionAsked`), or its message could not be posted
@@ -2313,6 +2317,7 @@ fn handleMessage(
             // keep their sizes, since the core clamps the grid to at least
             // 1x1 and would reflow every line to one column and back.
             if (wparam == win32.SIZE_MINIMIZED) {
+                self.minimized = true;
                 // The tab overview is not there when the window is back.
                 TabOverview.close(self);
                 var it = self.tab().tree.iterator();
@@ -2329,6 +2334,10 @@ fn handleMessage(
             // Each terminal gets its WM_SIZE synchronously, which resizes
             // its core.
             self.relayout();
+            if (self.minimized) {
+                self.minimized = false;
+                self.onScreen();
+            }
             return 0;
         },
 
@@ -2498,7 +2507,7 @@ fn handleMessage(
         // WM_MOVE come from it.
         win32.WM_WINDOWPOSCHANGED => {
             const pos: *const win32.WINDOWPOS = @ptrFromInt(@as(usize, @bitCast(lparam)));
-            if (pos.flags & win32.SWP_SHOWWINDOW != 0) self.frameShown();
+            if (pos.flags & win32.SWP_SHOWWINDOW != 0) self.onScreen();
         },
 
         // Sent to the top-level window, not to the terminal with the focus.
@@ -3656,34 +3665,6 @@ pub fn placeSearchBars(self: *Window) void {
     while (it.next()) |entry| SearchBar.place(entry.view);
 }
 
-/// For tests: how many times a frame that showed had its children drawn
-/// again (`frameShown`).
-pub var test_frame_shown: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
-
-/// The frame went from hidden to shown: every child that may be layered
-/// is drawn again. Windows paints a plain child of a frame that shows,
-/// but not a layered one, which is composed from what it last drew; and
-/// a child invalidated while its frame was hidden was told nothing
-/// (measured: no WM_PAINT for either, and one for each child invalidated
-/// from here, shown normal or maximized; RedrawWindow on the frame with
-/// RDW_ALLCHILDREN reached none). So an unfocused split's dim placed
-/// before its frame first showed, as a restored window's are, showed
-/// nothing until it was placed again; and so for the rest of a
-/// transparent frame's chrome, and for what changed while a frame was
-/// hidden. Drawn again whether layered or not: for a plain child this
-/// adds to the region Windows already asked it to paint.
-fn frameShown(self: *Window) void {
-    if (builtin.is_test) test_frame_shown += 1;
-    self.bar.invalidate();
-    for (self.tabs.items) |t| {
-        var it = t.tree.iterator();
-        while (it.next()) |entry| {
-            entry.view.search_bar.invalidate();
-            entry.view.overlays.invalidate();
-        }
-    }
-}
-
 /// Place the overlays of each of the shown tab's terminals where the
 /// terminal is now, just above it, or hide them (`Overlays.place`), as
 /// `placeSearchBars` places their search bars.
@@ -4091,6 +4072,19 @@ pub fn applyTheme(self: *Window) void {
     // they are open.
     TitleDialog.setDark(self, dark);
     if (self.clipboard_prompt) |prompt| TitleDialog.darkTitleBar(prompt, dark);
+    self.invalidateChrome();
+    CommandPalette.invalidate(self);
+    TabOverview.invalidate(self);
+}
+
+/// For tests: how many times a frame's child windows were drawn again
+/// (`invalidateChrome`).
+pub var test_chrome_drawn: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
+/// Draw the frame's child windows again: its tab bar, and every
+/// terminal's search bar and overlays.
+pub fn invalidateChrome(self: *const Window) void {
+    if (builtin.is_test) test_chrome_drawn += 1;
     self.bar.invalidate();
     for (self.tabs.items) |t| {
         var it = t.tree.iterator();
@@ -4099,8 +4093,18 @@ pub fn applyTheme(self: *Window) void {
             entry.view.overlays.invalidate();
         }
     }
-    CommandPalette.invalidate(self);
-    TabOverview.invalidate(self);
+}
+
+/// The frame is on screen again, shown from hidden or back from
+/// minimized: every child that may be layered is drawn again. Windows
+/// sends no WM_PAINT to a layered child of a frame that comes back (it
+/// composes what the child last drew), and drops an InvalidateRect made
+/// while the frame was hidden or minimized. One for each child from
+/// here is painted; RedrawWindow on the frame with RDW_ALLCHILDREN
+/// reaches no layered child (all measured). A plain child only gets a
+/// larger region to paint.
+fn onScreen(self: *const Window) void {
+    self.invalidateChrome();
 }
 
 /// `colors` as an active or an inactive caption shows them: darkened
