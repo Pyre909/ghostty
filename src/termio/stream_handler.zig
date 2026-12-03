@@ -1640,11 +1640,16 @@ pub const StreamHandler = struct {
         // return early if there is nothing to do
         if (requests.count() == 0) return;
 
+        // Reports are usually small, so they go on the heap only past
+        // this buffer, rather than being lost with every request after
+        // them. A sequence is at most `osc.Parser.MAX_BUF` bytes, about
+        // 512 palette queries, so its reports are 14 KiB at the most.
         var buffer: [1024]u8 = undefined;
-        var fba: std.heap.FixedBufferAllocator = .init(&buffer);
-        const alloc = fba.allocator();
+        var stack: std.heap.BufferFirstAllocator = .init(&buffer, self.alloc);
+        const alloc = stack.allocator();
 
         var response: std.Io.Writer.Allocating = .init(alloc);
+        defer response.deinit();
 
         var it = requests.constIterator(0);
         while (it.next()) |req| {
@@ -2098,6 +2103,61 @@ test "kitty clipboard write: oversized text replies EFBIG" {
     // Teardown leaves no transaction that could be committed and
     // forwarded to the macOS clipboard path.
     try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+}
+
+test "color queries: a report longer than the stack buffer is sent whole" {
+    // A color operation can also message the surface, and the test
+    // build without an app runtime has no surface to compile that for.
+    if (comptime !@hasDecl(apprt.runtime.App, "wakeup")) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var mailbox = try termio.Mailbox.initSPSC(alloc);
+    defer mailbox.deinit(alloc);
+
+    var mutex: std.Io.Mutex = .init;
+    mutex.lockUncancelable(global.io());
+    defer mutex.unlock(global.io());
+
+    var t: terminal.Terminal = try .init(global.io(), alloc, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(alloc);
+
+    var renderer_state: renderer.State = .{
+        .mutex = &mutex,
+        .terminal = &t,
+    };
+    var handler: StreamHandler = undefined;
+    handler.alloc = alloc;
+    handler.termio_mailbox = &mailbox;
+    handler.renderer_state = &renderer_state;
+    handler.terminal = &t;
+
+    // The whole palette in one sequence, as a program that reads the
+    // color scheme sends it. In the longer format that is far past
+    // the 1024 bytes kept on the stack; in the shorter one too.
+    var requests: terminal.osc.color.List = .{};
+    defer requests.deinit(alloc);
+    for (0..256) |i| try requests.append(alloc, .{ .query = .{ .palette = @intCast(i) } });
+
+    for ([_]configpkg.Config.OSCColorReportFormat{ .@"16-bit", .@"8-bit" }) |format| {
+        handler.osc_color_report_format = format;
+        try handler.colorOperation(.osc_4, &requests, .st);
+
+        const msg = mailbox.spsc.queue.pop(global.io()) orelse
+            return error.TestUnexpectedResult;
+        defer msg.deinit();
+        const data = switch (msg) {
+            .write_alloc => |v| v.data,
+            else => return error.TestUnexpectedResult,
+        };
+        try testing.expect(data.len > 1024);
+        try testing.expectEqual(256, std.mem.count(u8, data, "\x1b]4;"));
+        try testing.expectEqual(256, std.mem.count(u8, data, "\x1b\\"));
+        try testing.expect(std.mem.startsWith(u8, data, "\x1b]4;0;rgb:"));
+        try testing.expect(std.mem.indexOf(u8, data, "\x1b]4;255;rgb:") != null);
+        try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+    }
 }
 
 test "tmux active_window notification is handled" {
