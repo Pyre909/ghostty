@@ -905,6 +905,7 @@ pub const Face = struct {
                 @intCast(width * 4),
                 4,
             ) == 0) return error.GlyphResizeFailed;
+            clampToAlpha(buf);
             break :scaled buf;
         };
         defer if (scaled.ptr != image.ptr) alloc.free(scaled);
@@ -1008,10 +1009,31 @@ pub const Face = struct {
                     );
                     return error.BitmapHandlingError;
                 }
-                return try alloc.dupe(u8, bytes);
+                const copy = try alloc.dupe(u8, bytes);
+                clampToAlpha(copy);
+                return copy;
             },
 
             else => unreachable,
+        }
+    }
+
+    /// Hold each color of premultiplied pixels to the pixel's alpha.
+    ///
+    /// The scaler filters every channel by itself with a filter that
+    /// has negative lobes, so where an image goes from clear to
+    /// opaque it can leave a color a few levels over its alpha. No
+    /// premultiplied pixel is that, and what divides by the alpha to
+    /// get the color back gets more than full: of the embedded emoji
+    /// font's 1256 images scaled to a 10x21 grid, 543 had such
+    /// pixels, up to five times the alpha. An image a font gives as
+    /// premultiplied is held the same way, since nothing else says
+    /// that its bytes are.
+    fn clampToAlpha(pixels: []u8) void {
+        var i: usize = 0;
+        while (i + 4 <= pixels.len) : (i += 4) {
+            const alpha = pixels[i + 3];
+            for (pixels[i..][0..3]) |*c| c.* = @min(c.*, alpha);
         }
     }
 
@@ -3432,10 +3454,11 @@ test "color emoji from an image" {
     // light blue, so no color is exactly anywhere once the image is
     // scaled; but of the solid pixels the warm ones are at least an
     // eighth and outnumber the cool ones four to one, and with the
-    // bytes in the other order the two change places. The scaler's
-    // filter rings, so a channel can be over the alpha by a little at
-    // an edge (2 of 255 was measured); without the premultiplication
-    // it is over by hundreds.
+    // bytes in the other order the two change places. No channel is
+    // over the alpha: the scaler's filter rings and leaves some over
+    // by a little at an edge (2 of 255 in this glyph), which the face
+    // holds to the alpha. That the image is premultiplied at all is
+    // for the test "image is decoded to premultiplied BGRA".
     const facts = try testColorFacts(alloc, &atlas, g, &.{}, 0);
     defer facts.deinit(alloc);
     errdefer std.debug.print("excess={} solid={} warm={} cool={}\n", .{
@@ -3444,7 +3467,7 @@ test "color emoji from an image" {
         facts.warm,
         facts.cool,
     });
-    try testing.expect(facts.excess <= 4);
+    try testing.expectEqual(0, facts.excess);
     try testing.expect(facts.solid > g.width * g.height / 4);
     try testing.expect(facts.warm >= facts.solid / 8);
     try testing.expect(facts.warm > 4 * facts.cool);
@@ -3670,6 +3693,24 @@ test "image box" {
     try testing.expectApproxEqAbs((101.0 - 128.0) * 16.0 / 109.0, box.y, 1e-9);
 }
 
+test "colors over the alpha are held to it" {
+    const testing = std.testing;
+    var pixels = [_]u8{
+        // Over in one channel, in all, in none, and with no alpha.
+        5, 1,   0,   1,
+        9, 8,   7,   6,
+        3, 200, 255, 255,
+        2, 0,   0,   0,
+    };
+    Face.clampToAlpha(&pixels);
+    try testing.expectEqualSlices(u8, &.{
+        1, 1,   0,   1,
+        6, 6,   6,   6,
+        3, 200, 255, 255,
+        0, 0,   0,   0,
+    }, &pixels);
+}
+
 test "image is decoded to premultiplied BGRA" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -3709,7 +3750,11 @@ test "image is decoded to premultiplied BGRA" {
     try testing.expectEqual(0, failing.allocations);
 
     // Premultiplied BGRA is taken as it is, when it is as long as the
-    // size says.
+    // size says, but for a color over its alpha, which is held to it.
+    const over = [_]u8{ 9, 2, 200, 4 };
+    const held = try Face.decodeImage(alloc, &over, api.DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8, .{ .width = 1, .height = 1 });
+    defer alloc.free(held);
+    try testing.expectEqualSlices(u8, &.{ 4, 2, 4, 4 }, held);
     const bgra = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
     const copy = try Face.decodeImage(alloc, &bgra, api.DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8, .{ .width = 2, .height = 1 });
     defer alloc.free(copy);
