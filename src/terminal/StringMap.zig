@@ -11,11 +11,11 @@ const Selection = @import("Selection.zig");
 const Screen = @import("Screen.zig");
 const Allocator = std.mem.Allocator;
 
-// Retry budget for StringMap regex searches.
-//
-// Units are Oniguruma retry steps (internal backtracking/retry counter),
-// not bytes/characters/time.
-const oni_search_retry_limit = 100_000;
+/// Retry budget for StringMap regex searches.
+///
+/// Units are Oniguruma retry steps (internal backtracking/retry counter),
+/// not bytes/characters/time.
+pub const oni_search_retry_limit = 100_000;
 
 string: [:0]const u8,
 
