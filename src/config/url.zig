@@ -81,8 +81,14 @@ const scheme_url_branch =
     "(?:" ++ ipv6_url_pattern ++ "|" ++ scheme_url_chars ++ "+" ++ optional_bracketed_word_suffix ++ ")+" ++
     no_trailing_punctuation;
 
+// The `$VAR/` alternative starts with `(?<!\w)` although its segments
+// already end on one: without it, every position inside a long run of
+// word characters scans to the end of the run for a `/` before it fails,
+// which makes a search quadratic in the run. The guard removes no match:
+// a match that starts after a word character also matches one character
+// earlier with the same end, so a search never returns it first.
 const rooted_or_relative_path_prefix =
-    \\(?:\.\.\/|\.\/|(?<!\w)~\/|(?:[\w][\w\-.]*\/)*(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))
+    \\(?:\.\.\/|\.\/|(?<!\w)~\/|(?<!\w)(?:[\w][\w\-.]*\/)*(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))
 ;
 
 // Branch 2: Absolute paths and dot-relative paths (/, ./, ../).
@@ -103,11 +109,22 @@ const rooted_or_relative_path_branch =
     ")";
 
 // Branch 3: Bare relative paths such as src/config/url.zig.
+//
+// A bare path starts a word, and not right after a `$` (`$10/bar` is not
+// a path). These one-character checks come before the lookahead so that
+// a position inside a word fails without scanning the rest of the run;
+// in the other order a search is quadratic in a long run of word
+// characters.
+const bare_relative_path_start =
+    \\(?<![\w$])(?=\w)
+;
+
 const bare_relative_path_prefix =
-    \\(?<!\$\d*)(?<!\w)[\w][\w\-.]*\/
+    \\[\w][\w\-.]*\/
 ;
 
 const bare_relative_path_branch =
+    bare_relative_path_start ++
     bare_dotted_path_lookahead ++
     bare_relative_path_prefix ++
     path_chars ++ "+" ++
@@ -584,4 +601,72 @@ test "url regex" {
             return error.TestUnexpectedResult;
         } else |_| {}
     }
+}
+
+test "url regex: a long wrapped line is searched in linear work" {
+    const testing = std.testing;
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(
+        regex,
+        .{},
+        oni.Encoding.utf8,
+        oni.Syntax.default,
+        null,
+    );
+    defer re.deinit();
+
+    // 16 KB of words with no line break, as a wrapped paragraph or a
+    // long token gives. Nothing in it is a link. The retry limit stands
+    // in for time: it is about 60 retries per byte, and the search
+    // needs fewer than 25 per byte while its work is linear in the
+    // length.
+    const words = "the quick brown fox jumps over the lazy dog, see notes.txt and ";
+    var line: [words.len * 254]u8 = undefined;
+    for (0..254) |i| @memcpy(line[i * words.len ..][0..words.len], words);
+    var param = try oni.MatchParam.init();
+    defer param.deinit();
+    try param.setRetryLimitInSearch(1_000_000);
+    try testing.expectError(
+        error.Mismatch,
+        re.searchWithParam(&line, .{}, &param),
+    );
+}
+
+test "url regex: search time grows linearly with a run of word characters" {
+    const testing = std.testing;
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(
+        regex,
+        .{},
+        oni.Encoding.utf8,
+        oni.Syntax.default,
+        null,
+    );
+    defer re.deinit();
+
+    // Hex digits with no line break, as a wrapped hash or key dump
+    // gives. The retry limit of the test above does not see the cost
+    // this guards: a lookahead or a segment scan that runs to the end
+    // of the run from every position takes time but few retries. So
+    // this compares times: 16 times the length took about 256 times
+    // as long when the search was quadratic, and takes about 16 times
+    // as long now. The limit of 64 leaves a factor of four on each
+    // side. The two lengths take turns and the best of five counts, so
+    // a busy machine has to slow every long search fourfold, and no
+    // short one, to decide the result.
+    var hex: [16_000]u8 = undefined;
+    for (&hex, 0..) |*c, i| c.* = "0123456789abcdef"[((i *% 2654435761) >> 7) & 15];
+
+    var best: [2]i96 = @splat(std.math.maxInt(i96));
+    for (0..5) |_| {
+        for ([_]usize{ 1_000, 16_000 }, &best) |len, *b| {
+            const start = std.Io.Timestamp.now(testing.io, .awake);
+            try testing.expectError(error.Mismatch, re.search(hex[0..len], .{}));
+            const end = std.Io.Timestamp.now(testing.io, .awake);
+            b.* = @min(b.*, start.durationTo(end).toNanoseconds());
+        }
+    }
+    try testing.expect(best[1] < best[0] * 64);
 }
