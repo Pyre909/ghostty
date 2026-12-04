@@ -26,20 +26,18 @@ float4 main(VertexOut in_data) : SV_Target {
     int3 texel = int3(int2(in_data.tex_coord), 0);
 
     if (in_data.atlas == ATLAS_COLOR) {
-        // For now, we assume that color glyphs
-        // are already premultiplied linear colors.
         float4 color = atlas_color.Load(texel);
 
-        // If we are doing linear blending, we can return this right away.
-        if (use_linear_blending) {
-            return color;
+        // The atlas holds color glyphs as sRGB with premultiplied
+        // alpha: `src/font/face/directwrite.zig` draws and decodes
+        // them to that, and FreeType's FT_PIXEL_MODE_BGRA is the same.
+        // To linearly blend, we need to decode this to premultiplied
+        // linear RGB.
+        if (use_linear_blending && color.a > 0.0) {
+            color.rgb /= color.a;
+            color = linearize(color);
+            color.rgb *= color.a;
         }
-
-        // Otherwise we need to unlinearize the color. Since the alpha is
-        // premultiplied, we need to divide it out before unlinearizing.
-        color.rgb /= color.a;
-        color = unlinearize(color);
-        color.rgb *= color.a;
 
         return color;
     }

@@ -926,6 +926,194 @@ test "d3d11 shaders: cell_bg draws the pixels of the one-triangle shader" {
     try testing.expectEqual(@as(usize, 0), D3D11.cellBgDraw(.{ .columns = 0, .rows = 0 }).instance_count);
 }
 
+test "d3d11 shaders: cell_text decodes a color glyph as premultiplied sRGB" {
+    // The color atlas holds premultiplied sRGB bytes. Drawn over a
+    // background, each texel must give what blending its color at its
+    // alpha gives: in linear light when blending is linear, and on the
+    // bytes as they are when it is not. The reference is that
+    // arithmetic done here, for texels of several colors at alphas
+    // from none to all, each into the target format the app draws that
+    // blending into.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const D3D11 = @import("../D3D11.zig");
+    const bufferpkg = @import("buffer.zig");
+    const Sampler = @import("Sampler.zig");
+    const Target = @import("Target.zig");
+    const Texture = @import("Texture.zig");
+
+    const d = try D3D11.TestDevice.init();
+    defer d.deinit();
+    const compile = try D3D11.loadCompiler();
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    // The glyph: a column for each alpha, a row for each color (BGR,
+    // before the alpha is multiplied in).
+    const alphas = [_]u8{ 0, 1, 2, 64, 128, 200, 254, 255 };
+    const colors = [_][3]u8{
+        .{ 255, 255, 255 },
+        .{ 0, 0, 255 },
+        .{ 255, 128, 0 },
+        .{ 90, 60, 30 },
+        .{ 0, 0, 0 },
+    };
+    const width = alphas.len;
+    const height = colors.len;
+    var texels: [width * height * 4]u8 = undefined;
+    for (colors, 0..) |color, y| {
+        for (alphas, 0..) |alpha, x| {
+            const px = texels[(y * width + x) * 4 ..][0..4];
+            for (color, px[0..3]) |c, *out| {
+                out.* = @intCast((@as(u32, c) * alpha + 127) / 255);
+            }
+            px[3] = alpha;
+        }
+    }
+    const atlas = try Texture.init(
+        .{ .device = d.device, .context = d.context, .format = D3D11.atlasFormat(.bgra) },
+        width,
+        height,
+        &texels,
+    );
+    defer atlas.deinit();
+
+    // One glyph that covers the whole target, in a grid of one cell
+    // with no background of its own.
+    var glyph_buffer = try bufferpkg.Buffer(CellText).initFill(
+        .{ .device = d.device, .context = d.context, .kind = .vertex },
+        &.{.{
+            .glyph_pos = .{ 0, 0 },
+            .glyph_size = .{ width, height },
+            .bearings = .{ 0, height },
+            .grid_pos = .{ 0, 0 },
+            .color = .{ 0, 0, 0, 255 },
+            .atlas = .color,
+        }},
+    );
+    defer glyph_buffer.deinit();
+    var cells_buffer = try bufferpkg.Buffer(CellBg).initFill(
+        .{ .device = d.device, .context = d.context, .kind = .structured },
+        &.{.{ 0, 0, 0, 0 }},
+    );
+    defer cells_buffer.deinit();
+    var uniforms_buffer = try bufferpkg.Buffer(Uniforms).init(
+        .{ .device = d.device, .context = d.context, .kind = .constant },
+        1,
+    );
+    defer uniforms_buffer.deinit();
+    const sampler = try Sampler.init(.{ .device = d.device, .filter = .MIN_MAG_MIP_POINT, .address = .CLAMP });
+    defer sampler.deinit();
+
+    // What the target holds before the glyph, as the clear is given
+    // (RGBA) and as the target's bytes are ordered (BGR).
+    const clear = [4]f32{ 0.25, 0.5, 0.75, 1.0 };
+    const under = [3]f64{ clear[2], clear[1], clear[0] };
+
+    var pictures: [2][width * height * 4]u8 = undefined;
+    for ([_]bool{ false, true }, &pictures) |linear, *picture| {
+        const format: api.DXGI_FORMAT = if (linear) .B8G8R8A8_UNORM_SRGB else .B8G8R8A8_UNORM;
+
+        var s = try Shaders.init(testing.allocator, d.device, compile, &cache, &.{}, format);
+        defer s.deinit(testing.allocator);
+        var target = try Target.init(.{ .device = d.device, .format = format, .width = width, .height = height });
+        defer target.deinit();
+
+        var uniforms = std.mem.zeroes(Uniforms);
+        uniforms.projection_matrix = @bitCast(math.ortho2d(0, width, height, 0));
+        uniforms.screen_size = .{ width, height };
+        uniforms.cell_size = .{ width, height };
+        uniforms.grid_size = .{ 1, 1 };
+        uniforms.bools.use_linear_blending = linear;
+        try uniforms_buffer.sync(&.{uniforms});
+
+        const pass: RenderPass = .begin(.{
+            .context = d.context,
+            .attachments = &.{.{
+                .target = .{ .target = target },
+                .clear_color = clear,
+            }},
+            .default_sampler = sampler.sampler,
+        });
+        pass.step(.{
+            .pipeline = s.pipelines.cell_text,
+            .uniforms = uniforms_buffer.buffer,
+            .buffers = &.{ glyph_buffer.buffer, cells_buffer.buffer },
+            .textures = &.{ null, atlas },
+            .draw = .{ .type = .triangle_strip, .vertex_count = 4, .instance_count = 1 },
+        });
+        pass.complete();
+
+        const staging_desc: api.D3D11_TEXTURE2D_DESC = .{
+            .Width = width,
+            .Height = height,
+            .MipLevels = 1,
+            .ArraySize = 1,
+            .Format = format,
+            .SampleDesc = .{ .Count = 1, .Quality = 0 },
+            .Usage = .STAGING,
+            .BindFlags = 0,
+            .CPUAccessFlags = api.D3D11_CPU_ACCESS_READ,
+            .MiscFlags = 0,
+        };
+        var staging_ptr: ?*api.ID3D11Texture2D = null;
+        if (api.failed(d.device.vtable.CreateTexture2D(d.device, &staging_desc, null, &staging_ptr)))
+            return error.D3D11Failed;
+        const staging = staging_ptr orelse return error.D3D11Failed;
+        defer api.release(staging);
+        d.context.vtable.CopyResource(d.context, staging.resource(), target.texture.resource());
+        var mapped: api.D3D11_MAPPED_SUBRESOURCE = undefined;
+        if (api.failed(d.context.vtable.Map(d.context, staging.resource(), 0, .READ, 0, &mapped)))
+            return error.D3D11Failed;
+        defer d.context.vtable.Unmap(d.context, staging.resource(), 0);
+        const data: [*]const u8 = @ptrCast(mapped.pData orelse return error.D3D11Failed);
+        for (0..height) |y| @memcpy(
+            picture[y * width * 4 ..][0 .. width * 4],
+            data[y * mapped.RowPitch ..][0 .. width * 4],
+        );
+
+        for (0..width * height) |i| {
+            const texel = texels[i * 4 ..][0..4];
+            const got = picture[i * 4 ..][0..4];
+            const alpha = @as(f64, @floatFromInt(texel[3])) / 255.0;
+            errdefer std.debug.print(
+                "linear={} texel {any} at ({},{}) drew {any}\n",
+                .{ linear, texel.*, i % width, i / width, got.* },
+            );
+            for (texel[0..3], got[0..3], under) |c, have, below| {
+                const premultiplied = @as(f64, @floatFromInt(c)) / 255.0;
+                const want: f64 = if (!linear)
+                    premultiplied + below * (1.0 - alpha)
+                else if (texel[3] == 0)
+                    testSrgbEncode(below)
+                else
+                    testSrgbEncode(testSrgbDecode(premultiplied / alpha) * alpha + below * (1.0 - alpha));
+                try testing.expectApproxEqAbs(
+                    want * 255.0,
+                    @as(f64, @floatFromInt(have)),
+                    test_color_tolerance,
+                );
+            }
+            try testing.expectEqual(255, got[3]);
+        }
+    }
+
+    // The two blendings are different pictures.
+    try testing.expect(!std.mem.eql(u8, &pictures[0], &pictures[1]));
+}
+
+/// For tests: how far a drawn channel may be from the arithmetic done
+/// in f64, in levels of 255.
+const test_color_tolerance = 1.0;
+
+fn testSrgbDecode(v: f64) f64 {
+    return if (v <= 0.04045) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4);
+}
+
+fn testSrgbEncode(v: f64) f64 {
+    return if (v <= 0.0031308) v * 12.92 else 1.055 * std.math.pow(f64, v, 1.0 / 2.4) - 0.055;
+}
+
 /// For tests: the real D3DCompile, counting its calls.
 const Counting = struct {
     var real: api.D3DCompileFn = undefined;

@@ -1950,21 +1950,30 @@ pub fn imageTextureOptions(
     };
 }
 
+/// The format of the texture a font atlas is uploaded to.
+pub fn atlasFormat(format: font.Atlas.Format) api.DXGI_FORMAT {
+    return switch (format) {
+        .grayscale => .R8_UNORM,
+        // The DirectWrite face draws and decodes color glyphs to
+        // premultiplied BGRA with sRGB bytes, and FreeType's
+        // FT_PIXEL_MODE_BGRA is the same. Direct3D decodes an sRGB
+        // format as if the alpha were not multiplied in, which is
+        // wrong for these, so the bytes go up as they are and
+        // cell_text.ps.hlsl decodes them. Metal and OpenGL do the same.
+        .bgra => .B8G8R8A8_UNORM,
+        else => @panic("unsupported atlas format for Direct3D 11 texture"),
+    };
+}
+
 pub fn initAtlasTexture(
     self: *const D3D11,
     atlas: *const font.Atlas,
 ) Texture.Error!Texture {
-    const format: api.DXGI_FORMAT = switch (atlas.format) {
-        .grayscale => .R8_UNORM,
-        .bgra => .B8G8R8A8_UNORM_SRGB,
-        else => @panic("unsupported atlas format for Direct3D 11 texture"),
-    };
-
     return try Texture.init(
         .{
             .device = self.device,
             .context = self.context,
-            .format = format,
+            .format = atlasFormat(atlas.format),
             .bind = .{ .shader_resource = true },
         },
         atlas.size,
