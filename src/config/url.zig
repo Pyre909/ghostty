@@ -32,16 +32,22 @@ const ipv6_url_pattern =
     \\(?:\[[:0-9a-fA-F]+\](?::[0-9]+)?)
 ;
 
+// The characters of a URL after its scheme, without `,` and `.`: a match
+// may hold those two but not end on one.
 const scheme_url_chars =
-    \\[\w\-.~:/?#@!$&*+,;=%]
+    \\[\w\-~:/?#@!$&*+;=%]
+;
+
+const scheme_url_punctuation =
+    \\[,.]
 ;
 
 const path_chars =
     \\[\w\-.~:\/?#@!$&*+;=%]
 ;
 
-const optional_bracketed_word_suffix =
-    \\(?:[\(\[]\w*[\)\]])?
+const bracketed_word_suffix =
+    \\(?:[\(\[]\w*[\)\]])
 ;
 
 const no_trailing_punctuation =
@@ -76,9 +82,32 @@ const any_path_space_segments =
 ;
 
 // Branch 1: URLs with explicit schemes (http, mailto, ftp, etc.).
+//
+// After the scheme comes a repeat of: an IPv6 host, or a run of URL
+// characters with an optional bracketed word behind it.
+//
+// The run is an atomic group, so it is taken whole and never split
+// again. Written as a plain `[chars]+` inside the repeat, a run of k
+// characters splits in 2^(k-1) ways, and all of them are tried when the
+// trailing check rejects every end (a run of dots after the scheme).
+// Taking one character per repeat instead avoids that but costs retry
+// steps for every byte of a valid URL, which a search with a fixed
+// retry budget (terminal.StringMap) cannot afford on a very long one.
+//
+// An atomic run cannot give a trailing `,` or `.` back to the check at
+// the end, so it must not take one: punctuation joins the run only
+// when something that continues the URL follows it. That is the same
+// set of matches, since the check only ever removed trailing
+// punctuation.
+const scheme_url_run =
+    "(?>(?:" ++ scheme_url_chars ++ "+|" ++
+    "(?>" ++ scheme_url_punctuation ++ "+)" ++
+    "(?=" ++ scheme_url_chars ++ "|" ++ bracketed_word_suffix ++ "|" ++ ipv6_url_pattern ++ ")" ++
+    ")+)";
+
 const scheme_url_branch =
     "(?:" ++ url_schemes ++ ")" ++
-    "(?:" ++ ipv6_url_pattern ++ "|" ++ scheme_url_chars ++ "+" ++ optional_bracketed_word_suffix ++ ")+" ++
+    "(?:" ++ ipv6_url_pattern ++ "|" ++ scheme_url_run ++ bracketed_word_suffix ++ "?" ++ ")+" ++
     no_trailing_punctuation;
 
 // The `$VAR/` alternative starts with `(?<!\w)` although its segments
@@ -164,6 +193,24 @@ test "url regex" {
         .{
             .input = "https://example.com/foo(bar) more",
             .expect = "https://example.com/foo(bar)",
+        },
+        // Punctuation inside a URL stays when more of the URL follows
+        // it, whatever form that takes, and goes when nothing does.
+        .{
+            .input = "see https://a,b.c, d",
+            .expect = "https://a,b.c",
+        },
+        .{
+            .input = "see https://a.(b). x",
+            .expect = "https://a.(b)",
+        },
+        .{
+            .input = "see http://a.[::1]/x y",
+            .expect = "http://a.[::1]/x",
+        },
+        .{
+            .input = "see http://a,[::1]:80. x",
+            .expect = "http://a,[::1]:80",
         },
         .{
             .input = "https://example.com/foo(bar)baz more",
@@ -669,4 +716,25 @@ test "url regex: search time grows linearly with a run of word characters" {
         }
     }
     try testing.expect(best[1] < best[0] * 64);
+}
+
+test "url regex: a run of dots after a scheme is not a match" {
+    const testing = std.testing;
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(
+        regex,
+        .{},
+        oni.Encoding.utf8,
+        oni.Syntax.default,
+        null,
+    );
+    defer re.deinit();
+
+    // No end of the run passes the trailing punctuation check. The
+    // search has to say so, and not give up on its retry limit.
+    try testing.expectError(error.Mismatch, re.search(
+        "http://................................................................",
+        .{},
+    ));
 }

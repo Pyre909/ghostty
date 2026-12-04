@@ -294,3 +294,62 @@ test "StringMap searchIterator URL with click position" {
     }
     try testing.expect(found_url);
 }
+
+test "StringMap searchIterator: url regex finds a 64 KB URL" {
+    if (comptime !build_options.oniguruma) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    const url = @import("../config/url.zig");
+
+    try oni.testing.ensureInit();
+    var re = try oni.Regex.init(
+        url.regex,
+        .{},
+        oni.Encoding.utf8,
+        oni.Syntax.default,
+        null,
+    );
+    defer re.deinit();
+
+    // One wrapped line holding 64 KB of query string. The search has
+    // to reach the end of the URL within its retry budget, so a valid
+    // URL must not cost the regex retry steps for every byte.
+    const cols = 200;
+    var s = try Screen.init(io, alloc, .{ .cols = cols, .rows = 330, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    const head = "see https://example.com/search?";
+    const part = "k1=v1&a.b,c/";
+    try s.testWriteString(head);
+    var len: usize = head.len;
+    while (len < 64_000) : (len += part.len) try s.testWriteString(part);
+    try s.testWriteString(". end");
+
+    const line = s.selectLine(.{
+        .pin = s.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+    }).?;
+    const map = try s.selectionStringMap(alloc, .{
+        .sel = line,
+        .trim = false,
+    });
+    defer map.deinit(alloc);
+
+    var it = map.searchIterator(re);
+    {
+        var match = (try it.next()).?;
+        defer match.deinit();
+
+        const sel = match.selection();
+        try testing.expectEqual(point.Point{ .screen = .{
+            .x = 4,
+            .y = 0,
+        } }, s.pages.pointFromPin(.screen, sel.start()).?);
+        try testing.expectEqual(point.Point{ .screen = .{
+            .x = @intCast((len - 1) % cols),
+            .y = @intCast((len - 1) / cols),
+        } }, s.pages.pointFromPin(.screen, sel.end()).?);
+    }
+
+    try testing.expect(try it.next() == null);
+}
