@@ -37,6 +37,11 @@ pub const Options = struct {
     /// Kitty keyboard protocol flags.
     kitty_flags: KittyFlags = .disabled,
 
+    /// win32-input-mode (terminal DEC mode 9001, which only exists on
+    /// Windows): an event that has a Windows key record is sent as that
+    /// record, unless the Kitty keyboard protocol is in use.
+    win32_input: bool = false,
+
     /// Determines whether the "option" key on macOS is treated
     /// as "alt" or not. See the Ghostty `macos_option-as-alt` config
     /// docs for a more detailed description of why this is needed.
@@ -65,6 +70,10 @@ pub const Options = struct {
             .ignore_keypad_with_numlock = t.modes.get(.ignore_keypad_with_numlock),
             .modify_other_keys_state_2 = t.flags.modify_other_keys_2,
             .kitty_flags = t.screens.active.kitty_keyboard.current(),
+            .win32_input = if (comptime builtin.target.os.tag == .windows)
+                t.modes.get(.win32_input)
+            else
+                false,
 
             // These can't be known from the terminal state.
             .macos_option_as_alt = .false,
@@ -85,15 +94,52 @@ pub fn encode(
     opts: Options,
 ) std.Io.Writer.Error!void {
     //std.log.warn("KEYENCODER event={} opts={}", .{ event, opts });
-    return if (opts.kitty_flags.int() != 0) try kitty(
-        writer,
-        event,
-        opts,
-    ) else try legacy(
+    if (opts.kitty_flags.int() != 0) return try kitty(
         writer,
         event,
         opts,
     );
+
+    // The console host that asks for win32-input-mode leaves it on for
+    // as long as it runs, so a program that asked for the Kitty keyboard
+    // protocol has to come first or it would never get it. This is the
+    // order Windows Terminal uses.
+    // Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/terminal/input/terminalInput.cpp#L226-L234
+    if (comptime builtin.target.os.tag == .windows) {
+        if (opts.win32_input and !event.composing) {
+            if (event.win32) |record| return try win32Input(
+                writer,
+                event.action,
+                record,
+            );
+        }
+    }
+
+    return try legacy(
+        writer,
+        event,
+        opts,
+    );
+}
+
+/// Write a key event as its Windows key record, the form of
+/// win32-input-mode: `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`. Every field is
+/// written, as Windows Terminal does, and each is a number, so nothing
+/// in the event can end the sequence early.
+/// Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md#win32-input-mode-sequences
+fn win32Input(
+    writer: *std.Io.Writer,
+    action: key.Action,
+    record: key.KeyEvent.Win32Record,
+) std.Io.Writer.Error!void {
+    try writer.print("\x1B[{};{};{};{};{};{}_", .{
+        record.virtual_key,
+        record.scan_code,
+        record.unit,
+        @intFromBool(action != .release),
+        record.control_key_state,
+        record.repeat_count,
+    });
 }
 
 /// Perform Kitty keyboard protocol encoding of the key event.
@@ -2406,6 +2452,101 @@ test "legacy: alt+digit with modify other state 2 and macos-option-as-alt = fals
         .macos_option_as_alt = .false,
     });
     try testing.expectEqualStrings("[", writer.buffered());
+}
+
+test "win32 input: a key record's fields in order" {
+    var buf: [64]u8 = undefined;
+
+    // Ctrl+I as Windows Terminal sends it: the key, the control
+    // character Windows gave it, down, left Ctrl.
+    var writer: std.Io.Writer = .fixed(&buf);
+    try win32Input(&writer, .press, .{
+        .virtual_key = 0x49,
+        .scan_code = 0x17,
+        .unit = 0x09,
+        .control_key_state = 0x08,
+    });
+    try testing.expectEqualStrings("\x1b[73;23;9;1;8;1_", writer.buffered());
+
+    // A repeat is down too, with its count; a release is up.
+    writer = .fixed(&buf);
+    try win32Input(&writer, .repeat, .{
+        .virtual_key = 0x0D,
+        .scan_code = 0x1C,
+        .unit = 0x0D,
+        .control_key_state = 0x10,
+        .repeat_count = 3,
+    });
+    try testing.expectEqualStrings("\x1b[13;28;13;1;16;3_", writer.buffered());
+    writer = .fixed(&buf);
+    try win32Input(&writer, .release, .{ .virtual_key = 0x10, .scan_code = 0x2A });
+    try testing.expectEqualStrings("\x1b[16;42;0;0;0;1_", writer.buffered());
+
+    // The largest record fits a small write.
+    writer = .fixed(&buf);
+    try win32Input(&writer, .press, .{
+        .virtual_key = 0xFFFF,
+        .scan_code = 0xFFFF,
+        .unit = 0xFFFF,
+        .control_key_state = 0xFFFF,
+        .repeat_count = 0xFFFF,
+    });
+    try testing.expectEqualStrings("\x1b[65535;65535;65535;1;65535;65535_", writer.buffered());
+}
+
+test "win32 input: used for an event with a record unless kitty is on" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    var buf: [64]u8 = undefined;
+    const event: key.KeyEvent = .{
+        .key = .enter,
+        .mods = .{ .shift = true },
+        .win32 = .{
+            .virtual_key = 0x0D,
+            .scan_code = 0x1C,
+            .unit = 0x0D,
+            .control_key_state = 0x10,
+        },
+    };
+    var release = event;
+    release.action = .release;
+
+    // The mode on: the record, for the press and for the release.
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, event, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;13;1;16;1_", writer.buffered());
+    writer = .fixed(&buf);
+    try encode(&writer, release, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;13;0;16;1_", writer.buffered());
+
+    // The mode off: the legacy form, and nothing for the release.
+    writer = .fixed(&buf);
+    try encode(&writer, event, .{});
+    try testing.expectEqualStrings("\x1b[27;2;13~", writer.buffered());
+    writer = .fixed(&buf);
+    try encode(&writer, release, .{});
+    try testing.expectEqualStrings("", writer.buffered());
+
+    // A program that asked for the Kitty protocol gets it.
+    writer = .fixed(&buf);
+    try encode(&writer, event, .{
+        .win32_input = true,
+        .kitty_flags = .{ .disambiguate = true },
+    });
+    try testing.expectEqualStrings("\x1b[13;2u", writer.buffered());
+
+    // An event without a record keeps its legacy form: text from an
+    // input method, or a dead key's composed character.
+    writer = .fixed(&buf);
+    try encode(&writer, .{ .key = .unidentified, .utf8 = "\u{E9}" }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\u{E9}", writer.buffered());
+
+    // A dead key in progress sends nothing, as in the legacy form.
+    var composing = event;
+    composing.composing = true;
+    writer = .fixed(&buf);
+    try encode(&writer, composing, .{ .win32_input = true });
+    try testing.expectEqualStrings("", writer.buffered());
 }
 
 test "legacy: fixterm awkward letters" {

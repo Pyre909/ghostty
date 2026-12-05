@@ -47,6 +47,28 @@ pub const KeyEvent = struct {
     /// shift+a is "A" in UTF-8 but unshifted would provide 'a'.
     unshifted_codepoint: u21 = 0,
 
+    /// The Windows key record of this event, if the apprt has one. It is
+    /// what win32-input-mode sends in place of an encoding. Only a
+    /// Windows apprt has it; elsewhere the field has no size.
+    win32: if (builtin.target.os.tag == .windows) ?Win32Record else void =
+        if (builtin.target.os.tag == .windows) null else {},
+
+    /// The fields of a Windows KEY_EVENT_RECORD that are not in the
+    /// event already (bKeyDown is the action), as Windows gave them.
+    pub const Win32Record = struct {
+        /// wVirtualKeyCode
+        virtual_key: u16,
+        /// wVirtualScanCode
+        scan_code: u16,
+        /// uChar.UnicodeChar: one UTF-16 code unit, 0 for none. For a
+        /// Ctrl chord it is the control character.
+        unit: u16 = 0,
+        /// dwControlKeyState
+        control_key_state: u16 = 0,
+        /// wRepeatCount
+        repeat_count: u16 = 1,
+    };
+
     /// Returns the effective modifiers for this event. The effective
     /// modifiers are the mods that should be considered for keybindings.
     pub fn effectiveMods(self: KeyEvent) Mods {

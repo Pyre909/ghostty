@@ -3518,6 +3518,13 @@ fn encodeKeyOpts(self: *const Surface) input.key_encode.Options {
 
     var opts: input.key_encode.Options = .fromTerminal(t);
 
+    // Once the process has exited, a key that encodes to anything closes
+    // the surface (keyCallback). As key records, releases and modifier
+    // keys encode too, and letting go of the key that was held when the
+    // process exited would close it. Without the records only a press
+    // of a key that sends something does, as everywhere else.
+    if (self.child_exited) opts.win32_input = false;
+
     if (comptime builtin.target.os.tag != .macos) return opts;
 
     opts.macos_option_as_alt = self.config.macos_option_as_alt orelse detect: {
@@ -6819,6 +6826,27 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "encodeKeyOpts: no key records once the process has exited" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state.mutex = &mutex;
+    surface.io.terminal = try .init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer surface.io.terminal.deinit(testing.allocator);
+    surface.io.terminal.modes.set(.win32_input, true);
+
+    surface.child_exited = false;
+    try testing.expect(surface.encodeKeyOpts().win32_input);
+
+    // A key that encodes closes the surface then, and as a record a
+    // release or a modifier encodes.
+    surface.child_exited = true;
+    try testing.expect(!surface.encodeKeyOpts().win32_input);
 }
 
 test "Keyboard: the release of a press that was not written is not written" {
