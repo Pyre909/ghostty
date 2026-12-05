@@ -2558,30 +2558,51 @@ fn execCommand(
                 // (extra process in the tree, per-process cmd AutoRun
                 // state not reaching the user's actual shell).
                 //
-                // Values with arguments are split on whitespace. This
-                // does not honor Windows CLI quoting rules; users who
-                // need quoted arguments should use the direct command
-                // form, which takes an argv array as-is.
+                // The value is split into arguments by the rules a Windows
+                // program's own command line is split by (the C runtime's,
+                // which `std.process.Args.Iterator.Windows` implements):
+                // double quotes keep spaces, so a quoted path such as
+                // `"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo`
+                // and a quoted argument stay whole. A value without quotes
+                // is split on spaces and tabs.
                 //
-                // Note we don't free any of the memory below since it is
-                // allocated in the arena.
-                if (std.mem.indexOfAny(u8, v, " \t") == null) {
-                    // No arguments. If the shell is literally "cmd.exe"
-                    // (the default), resolve via %COMSPEC% which is the
-                    // documented path to the current command processor.
-                    // Other values are passed as-is and resolved by
-                    // `internal_os.path.expand` in Command.startWindows.
-                    const argv0 = if (std.ascii.eqlIgnoreCase(v, "cmd.exe"))
-                        global.environ().getAlloc(alloc, "COMSPEC") catch
-                            try alloc.dupe(u8, v)
-                    else
-                        try alloc.dupe(u8, v);
-                    try args.append(alloc, try alloc.dupeSentinel(u8, argv0, 0));
-                } else {
-                    var it = std.mem.tokenizeAny(u8, v, " \t");
-                    while (it.next()) |tok| {
-                        try args.append(alloc, try alloc.dupeSentinel(u8, tok, 0));
-                    }
+                // Those rules end the program name at the first blank even
+                // when nothing comes before it, so blanks before the value
+                // are dropped first: the program is the first thing
+                // written, as it is to shell integration, which reads the
+                // same value. A value that starts with `""` still names no
+                // program, and `Command.startWindows` does not start one.
+                //
+                // Note we don't free any of the memory below, the
+                // iterator's buffer that the arguments point into
+                // included, since it is allocated in the arena.
+                const v_w = std.unicode.wtf8ToWtf16LeAlloc(
+                    alloc,
+                    std.mem.trimStart(u8, v, " \t"),
+                ) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    // Not text that those rules can split: one argument.
+                    error.InvalidWtf8 => {
+                        try args.append(alloc, try alloc.dupeSentinel(u8, v, 0));
+                        break :shell try args.toOwnedSlice(alloc);
+                    },
+                };
+                var it: std.process.Args.Iterator.Windows = try .init(alloc, v_w);
+                while (it.next()) |arg| try args.append(alloc, arg);
+
+                // There is always a program name to start, if an empty one.
+                if (args.items.len == 0) try args.append(alloc, "");
+
+                // If the shell is literally "cmd.exe" (the default),
+                // resolve via %COMSPEC% which is the documented path to
+                // the current command processor. Other values are passed
+                // as-is and resolved by `Command.startWindows`.
+                if (args.items.len == 1 and
+                    std.ascii.eqlIgnoreCase(args.items[0], "cmd.exe"))
+                {
+                    if (global.environ().getAlloc(alloc, "COMSPEC")) |comspec| {
+                        args.items[0] = try alloc.dupeSentinel(u8, comspec, 0);
+                    } else |_| {}
                 }
                 break :shell try args.toOwnedSlice(alloc);
             } else {
@@ -2860,6 +2881,116 @@ test "execCommand windows: shell with args is split on whitespace" {
     try testing.expectEqual(2, result.len);
     try testing.expectEqualStrings("wsl", result[0]);
     try testing.expectEqualStrings("~", result[1]);
+}
+
+test "execCommand windows: shell quotes keep an argument whole" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const passwd = struct {
+        fn get(_: Allocator) !PasswdEntry {
+            return .{};
+        }
+    };
+
+    // A quoted program path and a quoted argument, each with a space.
+    {
+        const result = try execCommand(alloc, .{
+            .shell = "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo \"a b\"\tc",
+        }, passwd);
+        try testing.expectEqual(4, result.len);
+        try testing.expectEqualStrings("C:\\Program Files\\PowerShell\\7\\pwsh.exe", result[0]);
+        try testing.expectEqualStrings("-NoLogo", result[1]);
+        try testing.expectEqualStrings("a b", result[2]);
+        try testing.expectEqualStrings("c", result[3]);
+    }
+
+    // A quote inside an argument is written with a backslash, and a
+    // path's own backslashes are untouched.
+    {
+        const result = try execCommand(alloc, .{
+            .shell = "C:\\tools\\x.exe \"say \\\"hi\\\"\" C:\\dir\\",
+        }, passwd);
+        try testing.expectEqual(3, result.len);
+        try testing.expectEqualStrings("C:\\tools\\x.exe", result[0]);
+        try testing.expectEqualStrings("say \"hi\"", result[1]);
+        try testing.expectEqualStrings("C:\\dir\\", result[2]);
+    }
+
+    // Without a quote the split is the one on spaces and tabs.
+    for ([_][:0]const u8{
+        "wsl ~",
+        "pwsh.exe -NoLogo  -NoProfile",
+        "C:\\Program Files\\Git\\bin\\bash.exe\t-l -i",
+        "C:\\tools\\x.exe C:\\dir\\ \\\\server\\share\\ a\\b",
+        "\twsl ~",
+        " \t pwsh -NoLogo\t",
+        "\t\tC:\\tools\\x.exe a",
+    }) |value| {
+        const result = try execCommand(alloc, .{ .shell = value }, passwd);
+        var it = std.mem.tokenizeAny(u8, value, " \t");
+        for (result) |arg| try testing.expectEqualStrings(it.next().?, arg);
+        try testing.expectEqual(null, it.next());
+    }
+
+    // Alone, cmd.exe is the command processor however it is written.
+    // The value kept when COMSPEC is not set is the name itself.
+    const comspec = testing.environ.getAlloc(alloc, "COMSPEC") catch
+        try alloc.dupe(u8, "cmd.exe");
+    for ([_][:0]const u8{ "\"cmd.exe\"", "cmd.exe\t", "\tcmd.exe", " \t CMD.EXE " }) |value| {
+        const result = try execCommand(alloc, .{ .shell = value }, passwd);
+        try testing.expectEqual(1, result.len);
+        try testing.expectEqualStrings(comspec, result[0]);
+    }
+
+    // With arguments it is left for the program search.
+    {
+        const result = try execCommand(alloc, .{ .shell = "cmd.exe /k \"echo a\"" }, passwd);
+        try testing.expectEqual(3, result.len);
+        try testing.expectEqualStrings("cmd.exe", result[0]);
+        try testing.expectEqualStrings("echo a", result[2]);
+    }
+
+    // Blanks before the value are not an empty program name, and the
+    // program is the one shell integration reads from the same value.
+    for ([_][:0]const u8{
+        "\tpwsh -NoLogo",
+        "  \t\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo",
+        "\twsl",
+    }) |value| {
+        const command: configpkg.Command = .{ .shell = value };
+        const result = try execCommand(alloc, command, passwd);
+        var it = try command.argIterator(alloc);
+        try testing.expect(result[0].len > 0);
+        try testing.expectEqualStrings(it.next().?, result[0]);
+    }
+
+    // An empty quoted program name stays empty: nothing after it is
+    // taken for the program.
+    for ([_][:0]const u8{ "\"\" pwsh", "\t\"\" pwsh" }) |value| {
+        const result = try execCommand(alloc, .{ .shell = value }, passwd);
+        try testing.expectEqual(2, result.len);
+        try testing.expectEqualStrings("", result[0]);
+        try testing.expectEqualStrings("pwsh", result[1]);
+    }
+
+    // An empty argument is kept in its place.
+    {
+        const result = try execCommand(alloc, .{ .shell = "x.exe --name \"\" --port 22" }, passwd);
+        try testing.expectEqual(5, result.len);
+        try testing.expectEqualStrings("", result[2]);
+        try testing.expectEqualStrings("--port", result[3]);
+    }
+
+    // A value that is not text is one argument, untouched.
+    {
+        const result = try execCommand(alloc, .{ .shell = "\xFF x" }, passwd);
+        try testing.expectEqual(1, result.len);
+        try testing.expectEqualStrings("\xFF x", result[0]);
+    }
 }
 
 test "execCommand windows: direct command is passed through unchanged" {
