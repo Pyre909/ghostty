@@ -35,6 +35,11 @@ tree: Window.Tree = .empty,
 /// empty.
 focused: ?*Surface = null,
 
+/// Whether the tab's label, and the caption while the tab is shown, were
+/// last told that the tab is zoomed (`Window.zoomChanged`), so that a
+/// tree change that leaves the zoom as it was shows nothing again.
+zoom_shown: bool = false,
+
 /// The terminal a `goto_split` binding chose to give the focus to, not yet
 /// given it. The action runs inside the core's key callback, where moving
 /// the focus would send WM_KILLFOCUS into the surface whose callback is on

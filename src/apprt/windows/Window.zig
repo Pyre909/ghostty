@@ -376,15 +376,21 @@ pub fn tabTitle(t: *const Tab) ?[:0]const u8 {
 }
 
 /// GTK's prefix to a ringing terminal's title (`bell-features` `title`),
-/// src/apprt/gtk/class/tab.zig:522.
+/// `closureComputedTitle` in src/apprt/gtk/class/tab.zig.
 pub const bell_prefix = "🔔 ";
+
+/// GTK's prefix to the title of a tab with a zoomed split, after the
+/// bell's (`closureComputedTitle` in src/apprt/gtk/class/tab.zig): a
+/// zoomed tab otherwise looks like one with no split.
+pub const zoom_prefix = "🔍 ";
 
 /// What `t`'s label shows, and the window's caption while `t` is shown
 /// and the window has no title of its own, in UTF-16: its title
 /// (`tabTitle`), or "Ghostty" while it has none, after `bell_prefix`
 /// while its focused terminal's bell rings (`Surface.bell_ringing`) and
-/// `bell-features` has `title`, as GTK computes its tab's title. The
-/// caller frees it.
+/// `bell-features` has `title`, then `zoom_prefix` while one of its
+/// splits is zoomed, as GTK computes its tab's title. The caller frees
+/// it.
 ///
 /// Invalid UTF-8 is shown as U+FFFD, as macOS does (`Surface.setTitle`).
 pub fn shownTitle(self: *const Window, alloc: std.mem.Allocator, t: *const Tab) ![:0]u16 {
@@ -399,8 +405,22 @@ pub fn shownTitle(self: *const Window, alloc: std.mem.Allocator, t: *const Tab) 
 pub fn labelText(self: *const Window, alloc: std.mem.Allocator, t: *const Tab) ![]u8 {
     const title = tabTitle(t) orelse "Ghostty";
     const ringing = if (t.focused) |s| s.bell_ringing else false;
-    if (!ringing or !self.app.config.@"bell-features".title) return alloc.dupe(u8, title);
-    return std.mem.concat(alloc, u8, &.{ bell_prefix, title });
+    return std.mem.concat(alloc, u8, &.{
+        if (ringing and self.app.config.@"bell-features".title) bell_prefix else "",
+        if (t.tree.zoomed != null) zoom_prefix else "",
+        title,
+    });
+}
+
+/// `t`'s tree changed: if its zoom began or ended, show its label, and
+/// the caption if it is the tab shown (`showTitle`), with or without
+/// `zoom_prefix`. A hidden tab's sets no caption, so it sends no window
+/// message and may run inside a core frame (`focusHidden`).
+fn zoomChanged(self: *Window, t: *Tab) void {
+    const zoomed = t.tree.zoomed != null;
+    if (zoomed == t.zoom_shown) return;
+    t.zoom_shown = zoomed;
+    _ = self.showTitleChange(.{ .label = true, .caption = t == self.tab() });
 }
 
 /// Put `surface`, a new terminal not yet shown, in a tab of its own after
@@ -3026,6 +3046,7 @@ pub fn setTree(self: *Window, t: *Tab, tree: Tree) void {
     t.tree = tree;
     Dividers.tabChanged(self, t);
     BellBadge.sync(self);
+    self.zoomChanged(t);
 }
 
 /// Where `pane` is in the client area with no zoom, as `layout` tiles it.
@@ -3340,6 +3361,7 @@ pub fn toggleZoom(self: *Window, from: *Surface) void {
         t.tree.zoom(place.handle);
     }
     Dividers.tabChanged(self, t);
+    self.zoomChanged(t);
     if (t == self.tab()) self.relayout();
 }
 
@@ -3364,7 +3386,7 @@ pub fn focusFromGoto(self: *Window, surface: *Surface) void {
 /// tab's last focused terminal and zoom (`goto` in
 /// src/apprt/gtk/class/split_tree.zig). Sends no window message, so it may
 /// run inside a core frame.
-pub fn focusHidden(self: *const Window, t: *Tab, surface: *Surface) void {
+pub fn focusHidden(self: *Window, t: *Tab, surface: *Surface) void {
     assert(t != self.tab());
     _ = self.followZoom(t, surface);
     t.focused = surface;
@@ -3373,13 +3395,14 @@ pub fn focusHidden(self: *const Window, t: *Tab, surface: *Surface) void {
 /// Move `t`'s zoom, if any, for a focus move to `surface`: onto it with
 /// `split-preserve-zoom = navigation`, or else ended. Returns whether there
 /// was one.
-fn followZoom(self: *const Window, t: *Tab, surface: *Surface) bool {
+fn followZoom(self: *Window, t: *Tab, surface: *Surface) bool {
     if (t.tree.zoomed == null) return false;
     if (self.app.config.@"split-preserve-zoom".navigation) {
         if (t.tree.locate(surface)) |handle| t.tree.zoom(handle);
     } else {
         t.tree.zoom(null);
     }
+    self.zoomChanged(t);
     return true;
 }
 
@@ -3516,8 +3539,8 @@ pub fn showTitleChange(self: *Window, change: TitleChange) bool {
 
 /// Show the window's own title (`title_override`), else its shown tab's
 /// (`shownTitle`), as its caption, as GTK's window computes its title
-/// (`closureTitle`): the bell's prefix is the tab's, so its own title has
-/// none. Returns whether it is shown.
+/// (`closureTitle`): the bell's and the zoom's prefixes are the tab's, so
+/// its own title has none. Returns whether it is shown.
 pub fn showTitle(self: *Window) bool {
     const alloc = self.app.core_app.alloc;
     const wide = (if (self.title_override) |title|
@@ -3596,6 +3619,7 @@ pub fn leavePane(self: *Window, t: *Tab, handle: Tree.Node.Handle, tree: Tree) T
     Dividers.tabChanged(self, t);
     t.focused = focus;
     BellBadge.sync(self);
+    self.zoomChanged(t);
 
     // A hidden tab's terminals are hidden already, and the focus and the
     // layout are the shown tab's.

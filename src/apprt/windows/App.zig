@@ -11962,7 +11962,8 @@ test "win32: move_tab_to_new_window moves a tab whole into a new window" {
     try std.testing.expect(!shown(y.hwnd));
     try std.testing.expect(!shown(moved.bar.hwnd.?));
     try std.testing.expectEqual(try clientRect(moved.hwnd), try paneRect(moved, x));
-    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("logs"), testCaption(moved, &buf));
+    // The tab came zoomed, which its title says in the new frame too.
+    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("🔍 logs"), testCaption(moved, &buf));
     // Both frames have the same DPI: no new scale.
     try std.testing.expect(y.ime.form != null);
 
@@ -13649,7 +13650,7 @@ test "win32: a moved tab takes its new frame's scale, place and title unshown" {
     try std.testing.expectEqual(try clientRect(to.hwnd), try paneRect(to, p));
     try std.testing.expect(!shown(to.hwnd));
     var buf: [64]u16 = undefined;
-    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("p"), testCaption(to, &buf));
+    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("🔍 p"), testCaption(to, &buf));
     try std.testing.expect(window.tab().focused == a);
     try std.testing.expectEqual(1, window.tabs.items.len);
 }
@@ -19342,6 +19343,17 @@ fn testAnswer(dialog: win32.HWND, comptime text: []const u8, button: c_int) !voi
     _ = win32.SendMessageW(dialog, win32.WM_COMMAND, @intCast(button), 0);
 }
 
+/// For tests: `t`'s label, and the caption while it is shown and the
+/// window has no title of its own, say `want` (`Window.shownTitle`).
+fn expectShown(w: *const Window, t: *const Tab, want: []const u8) !void {
+    const a = std.testing.allocator;
+    const title = try w.shownTitle(a, t);
+    defer a.free(title);
+    var utf8: [64]u8 = undefined;
+    const n = try std.unicode.utf16LeToUtf8(&utf8, title);
+    try std.testing.expectEqualStrings(want, utf8[0..n]);
+}
+
 /// For tests: `hwnd`'s text is `want`.
 fn expectText(comptime want: []const u8, hwnd: win32.HWND) !void {
     var buf: [128]u16 = undefined;
@@ -19573,6 +19585,134 @@ test "win32: a tab's title prompt names the tab, over its terminals' own titles"
     try testAnswer(try testPrompt(&app, b, .tab), "logs", win32.IDOK);
     try std.testing.expectEqualStrings("logs", Window.tabTitle(tb).?);
     try expectText("edit", window.hwnd);
+}
+
+test "win32: a zoomed tab's label and caption say so until the zoom ends" {
+    // GTK's computed tab title (`closureComputedTitle`): "🔍 " before the
+    // title of a tab with a zoomed split, after the bell's prefix, in the
+    // tab's label and, while it is shown, the caption. The zoom's every
+    // end takes it away: the toggle, a new tree (a split ends a zoom), a
+    // focus move. The window's own title has no prefix.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const left = try testPane(&app, window);
+    const right = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ left, right });
+    window.tab().focused = left;
+    window.relayout();
+    _ = Surface.wndProc(left.hwnd, win32.WM_SETFOCUS, 0, 0);
+    try std.testing.expect(left.setTitle("vim"));
+    try std.testing.expect(right.setTitle("logs"));
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
+
+    // The toggle, both ways.
+    const t = window.tab();
+    window.toggleZoom(left);
+    try std.testing.expect(t.tree.zoomed != null);
+    try std.testing.expectEqualStrings("🔍 vim", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "🔍 vim");
+    window.toggleZoom(left);
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "vim");
+
+    // A new tree has no zoom.
+    window.toggleZoom(left);
+    try std.testing.expectEqualStrings("🔍 vim", try windowText(window.hwnd, &buf));
+    window.setTree(t, try testRow(alloc, &.{ left, right }));
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
+
+    // The zoomed terminal closes, and the zoom with it; the next zoom
+    // shows again.
+    const third = try testPane(&app, window);
+    window.setTree(t, try testRow(alloc, &.{ left, right, third }));
+    window.toggleZoom(third);
+    try std.testing.expectEqualStrings("🔍 vim", try windowText(window.hwnd, &buf));
+    try std.testing.expect(third.destroy());
+    try std.testing.expect(t.tree.zoomed == null);
+    try std.testing.expect(!t.zoom_shown);
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
+    window.toggleZoom(left);
+    try std.testing.expectEqualStrings("🔍 vim", try windowText(window.hwnd, &buf));
+    window.toggleZoom(left);
+
+    // A focus move ends the zoom.
+    window.toggleZoom(left);
+    window.focusFromGoto(right);
+    try std.testing.expect(t.tree.zoomed == null);
+    try std.testing.expectEqualStrings("logs", try windowText(window.hwnd, &buf));
+    window.toggleZoom(right);
+    try std.testing.expectEqualStrings("🔍 logs", try windowText(window.hwnd, &buf));
+
+    // After the bell's prefix.
+    _ = Surface.wndProc(right.hwnd, win32.WM_KILLFOCUS, 0, 0);
+    try std.testing.expect(try testBell(&app, right));
+    try std.testing.expect(right.bell_ringing);
+    try std.testing.expectEqualStrings("🔔 🔍 logs", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "🔔 🔍 logs");
+    _ = Surface.wndProc(right.hwnd, win32.WM_SETFOCUS, 0, 0);
+    try std.testing.expectEqualStrings("🔍 logs", try windowText(window.hwnd, &buf));
+
+    // The window's own title has none, and gets none when the zoom ends
+    // or starts under it; the label has it.
+    const target: apprt.Target = .{ .surface = &right.core_surface };
+    try std.testing.expect(try app.performAction(target, .set_window_title, .{ .title = "proj" }));
+    try std.testing.expectEqualStrings("proj", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "🔍 logs");
+    window.toggleZoom(right);
+    try std.testing.expectEqualStrings("proj", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "logs");
+    window.toggleZoom(right);
+    try std.testing.expect(try app.performAction(target, .set_window_title, .{ .title = "" }));
+    try std.testing.expectEqualStrings("🔍 logs", try windowText(window.hwnd, &buf));
+
+    // A hidden tab's zoom ends in its label, which the bar paints again,
+    // and the caption is the shown tab's still.
+    const other = try testTab(&app, window);
+    window.selectTab(window.tabIndex(window.tabOf(other).?).?);
+    try std.testing.expect(other.setTitle("sh"));
+    try std.testing.expectEqualStrings("sh", try windowText(window.hwnd, &buf));
+    try expectShown(window, t, "🔍 logs");
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const bar = window.bar.hwnd.?;
+    try std.testing.expect(shown(bar));
+    const pending = struct {
+        fn f(hwnd: win32.HWND) bool {
+            return win32.GetUpdateRect(hwnd, null, .FALSE).toBool();
+        }
+    }.f;
+    _ = win32.UpdateWindow(bar);
+    try std.testing.expect(!pending(bar));
+    window.focusHidden(t, left);
+    try std.testing.expect(t.tree.zoomed == null);
+    try std.testing.expect(!t.zoom_shown);
+    try std.testing.expect(pending(bar));
+    try expectShown(window, t, "vim");
+    try std.testing.expectEqualStrings("sh", try windowText(window.hwnd, &buf));
+
+    // So does one that begins there, and one that ends as its terminal
+    // closes.
+    _ = win32.UpdateWindow(bar);
+    window.toggleZoom(right);
+    try std.testing.expect(pending(bar));
+    try expectShown(window, t, "🔍 vim");
+    _ = win32.UpdateWindow(bar);
+    try std.testing.expect(!pending(bar));
+    try std.testing.expect(right.destroy());
+    try std.testing.expect(!t.zoom_shown);
+    try std.testing.expect(pending(bar));
+    try expectShown(window, t, "vim");
+    try std.testing.expectEqualStrings("sh", try windowText(window.hwnd, &buf));
 }
 
 test "win32: a window's own title shows in its caption over every tab's, without the bell's prefix" {
@@ -23182,16 +23322,6 @@ test "win32: a bell rings in a terminal without the focus until it has it or a b
     try std.testing.expect(right.setTitle("logs"));
     var buf: [64]u8 = undefined;
     const bells = App.test_bells;
-    const shownIs = struct {
-        fn f(w: *const Window, t: *const Tab, want: []const u8) !void {
-            const a = std.testing.allocator;
-            const title = try w.shownTitle(a, t);
-            defer a.free(title);
-            var utf8: [64]u8 = undefined;
-            const n = try std.unicode.utf16LeToUtf8(&utf8, title);
-            try std.testing.expectEqualStrings(want, utf8[0..n]);
-        }
-    }.f;
 
     // With the focus: the bell's actions alone.
     try std.testing.expect(try testBell(&app, left));
@@ -23205,7 +23335,7 @@ test "win32: a bell rings in a terminal without the focus until it has it or a b
     try std.testing.expect(right.bell_ringing);
     try std.testing.expect(!left.bell_ringing);
     try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
-    try shownIs(window, window.tab(), "vim");
+    try expectShown(window, window.tab(), "vim");
     _ = Surface.wndProc(left.hwnd, win32.WM_KILLFOCUS, 0, 0);
     _ = Surface.wndProc(right.hwnd, win32.WM_SETFOCUS, 0, 0);
     try std.testing.expect(!right.bell_ringing);
@@ -23217,7 +23347,7 @@ test "win32: a bell rings in a terminal without the focus until it has it or a b
     try std.testing.expect(try testBell(&app, right));
     try std.testing.expect(right.bell_ringing);
     try std.testing.expectEqualStrings("🔔 logs", try windowText(window.hwnd, &buf));
-    try shownIs(window, window.tab(), "🔔 logs");
+    try expectShown(window, window.tab(), "🔔 logs");
     try std.testing.expect(try testBell(&app, right));
     try std.testing.expectEqualStrings("🔔 logs", try windowText(window.hwnd, &buf));
     try std.testing.expect(try app.performAction(.{ .surface = &right.core_surface }, .set_tab_title, .{ .title = "mine" }));
@@ -23255,7 +23385,7 @@ test "win32: a bell rings in a terminal without the focus until it has it or a b
     window.selectTab(1);
     try std.testing.expect(window.tab().focused == other);
     try std.testing.expectEqualStrings("Ghostty", try windowText(window.hwnd, &buf));
-    try shownIs(window, window.tabOf(right).?, "🔔 logs");
+    try expectShown(window, window.tabOf(right).?, "🔔 logs");
     window.selectTab(0);
     try std.testing.expectEqualStrings("🔔 logs", try windowText(window.hwnd, &buf));
 
@@ -23267,7 +23397,7 @@ test "win32: a bell rings in a terminal without the focus until it has it or a b
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     try std.testing.expect(right.bell_ringing);
     try std.testing.expectEqualStrings("logs", try windowText(window.hwnd, &buf));
-    try shownIs(window, window.tab(), "logs");
+    try expectShown(window, window.tab(), "logs");
     changed.@"bell-features".title = true;
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     try std.testing.expectEqualStrings("🔔 logs", try windowText(window.hwnd, &buf));
