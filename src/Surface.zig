@@ -296,6 +296,72 @@ pub const Keyboard = struct {
     /// a combination to be handled by different bindings before the release
     /// of the prior (namely since you can't bind modifier-only).
     last_trigger: ?u64 = null,
+
+    /// The keys whose press a leader held back in `sequence_queued`. The
+    /// release of one is held back with it, so that it is not written
+    /// ahead of its press, or without it if the sequence drops the press.
+    sequence_keys: std.EnumSet(input.Key) = .empty,
+
+    /// The keys whose press was never written: a binding consumed it, or
+    /// a sequence dropped it. Their release is not written either. A key
+    /// stays here until it is pressed again, because an apprt may send
+    /// more than one release for a press.
+    ///
+    /// `last_trigger` covers the same release only while the modifiers
+    /// are still as they were for the press, and they are often let go
+    /// first. It did not matter while a release encoded to nothing
+    /// without the Kitty protocol's event reports; in win32-input-mode
+    /// every release encodes.
+    unwritten_keys: std.EnumSet(input.Key) = .empty,
+
+    /// What to do with a key release, given the presses before it.
+    const Release = enum {
+        /// Encode it and write it, like any key.
+        write,
+        /// Its press was never written: drop it.
+        drop,
+        /// Its press is held back by a key sequence: hold it back too.
+        queue,
+    };
+
+    fn release(self: *const Keyboard, event: input.KeyEvent) Release {
+        if (self.last_trigger) |last| {
+            // We don't reset the last trigger on release because
+            // an apprt may send multiple release events for a single
+            // press event.
+            if (last == event.bindingHash()) return .drop;
+        }
+        if (event.key == .unidentified) return .write;
+        if (self.sequence_keys.contains(event.key)) return .queue;
+        if (self.unwritten_keys.contains(event.key)) return .drop;
+        return .write;
+    }
+
+    /// A key was pressed (or repeats). Whatever became of its last
+    /// press, this one is judged anew.
+    fn pressed(self: *Keyboard, key: input.Key) void {
+        self.unwritten_keys.remove(key);
+    }
+
+    /// A binding consumed the press of `key`.
+    fn pressConsumed(self: *Keyboard, key: input.Key) void {
+        if (key != .unidentified) self.unwritten_keys.insert(key);
+    }
+
+    /// The press of `key` was held back in `sequence_queued`.
+    fn pressQueued(self: *Keyboard, key: input.Key) void {
+        if (key != .unidentified) self.sequence_keys.insert(key);
+    }
+
+    /// The key sequence ended and its queued presses were written
+    /// (`flush`) or not (`drop`).
+    fn sequenceEnded(self: *Keyboard, action: KeySequenceQueued) void {
+        switch (action) {
+            .flush => {},
+            .drop => self.unwritten_keys.setUnion(self.sequence_keys),
+        }
+        self.sequence_keys = .empty;
+    }
 };
 
 /// The configuration that a surface has, this is copied from the main
@@ -3035,21 +3101,24 @@ fn maybeHandleBinding(
     switch (event.action) {
         // Release events never trigger a binding but we need to check if
         // we consumed the press event so we don't encode the release.
-        .release => {
-            if (self.keyboard.last_trigger) |last| {
-                if (last == event.bindingHash()) {
-                    // We don't reset the last trigger on release because
-                    // an apprt may send multiple release events for a single
-                    // press event.
-                    return .consumed;
-                }
-            }
-
-            return null;
+        .release => switch (self.keyboard.release(event)) {
+            .write => return null,
+            .drop => return .consumed,
+            .queue => {
+                // A release that encodes to nothing is ignored, as it
+                // is outside a sequence.
+                const req = try self.encodeKey(event, insp_ev) orelse
+                    return null;
+                self.keyboard.sequence_queued.append(self.alloc, req) catch |err| {
+                    req.deinit();
+                    return err;
+                };
+                return .consumed;
+            },
         },
 
         // Carry on processing.
-        .press, .repeat => {},
+        .press, .repeat => self.keyboard.pressed(event.key),
     }
 
     // Find an entry in the keybind set that matches our event.
@@ -3118,6 +3187,7 @@ fn maybeHandleBinding(
                     req.deinit();
                     return err;
                 };
+                self.keyboard.pressQueued(event.key);
             }
 
             // Setup the next set we'll look at only after all fallible work.
@@ -3238,6 +3308,7 @@ fn maybeHandleBinding(
 
         // Store our last trigger so we don't encode the release event
         self.keyboard.last_trigger = event.bindingHash();
+        self.keyboard.pressConsumed(event.key);
 
         if (insp_ev) |ev| {
             ev.binding = self.alloc.dupe(
@@ -3340,6 +3411,7 @@ fn endKeySequence(
     // No matter what we clear our current sequence set. This restores
     // the set we look at to the root set.
     self.keyboard.sequence_set = null;
+    self.keyboard.sequenceEnded(action);
 
     // If we have no queued data, there is nothing else to do.
     if (self.keyboard.sequence_queued.items.len == 0) return;
@@ -3445,6 +3517,7 @@ fn encodeKeyOpts(self: *const Surface) input.key_encode.Options {
     const t = &self.io.terminal;
 
     var opts: input.key_encode.Options = .fromTerminal(t);
+
     if (comptime builtin.target.os.tag != .macos) return opts;
 
     opts.macos_option_as_alt = self.config.macos_option_as_alt orelse detect: {
@@ -6746,6 +6819,62 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "Keyboard: the release of a press that was not written is not written" {
+    const testing = std.testing;
+    var keyboard: Keyboard = .{};
+    const press: input.KeyEvent = .{ .key = .page_up, .mods = .{ .shift = true } };
+    const up: input.KeyEvent = .{ .action = .release, .key = .page_up };
+
+    // A key nothing consumed is released like any key.
+    keyboard.pressed(.page_up);
+    try testing.expectEqual(.write, keyboard.release(up));
+
+    // A binding consumed Shift+PageUp and Shift was let go first: the
+    // release has other modifiers than the press, and is still dropped,
+    // each time it is sent.
+    keyboard.pressed(.page_up);
+    keyboard.last_trigger = press.bindingHash();
+    keyboard.pressConsumed(.page_up);
+    try testing.expectEqual(.drop, keyboard.release(up));
+    try testing.expectEqual(.drop, keyboard.release(up));
+    try testing.expectEqual(.write, keyboard.release(.{ .action = .release, .key = .key_a }));
+
+    // Pressed again with nothing consuming it, it is released again.
+    keyboard.last_trigger = null;
+    keyboard.pressed(.page_up);
+    try testing.expectEqual(.write, keyboard.release(up));
+
+    // An apprt that cannot name the key is not matched by it.
+    keyboard.pressConsumed(.unidentified);
+    try testing.expectEqual(.write, keyboard.release(.{ .action = .release }));
+}
+
+test "Keyboard: a leader's release stays with its press" {
+    const testing = std.testing;
+    var keyboard: Keyboard = .{};
+    const up: input.KeyEvent = .{ .action = .release, .key = .key_a };
+
+    // While the press is held back, so is the release.
+    keyboard.pressed(.key_a);
+    keyboard.pressQueued(.key_a);
+    try testing.expectEqual(.queue, keyboard.release(up));
+    try testing.expectEqual(.write, keyboard.release(.{ .action = .release, .key = .control_left }));
+
+    // The sequence failed and its presses were written: a release that
+    // comes after is written.
+    keyboard.sequenceEnded(.flush);
+    try testing.expectEqual(.write, keyboard.release(up));
+
+    // The sequence completed and its presses were dropped: so is a
+    // release that comes after, until the key is pressed again.
+    keyboard.pressed(.key_a);
+    keyboard.pressQueued(.key_a);
+    keyboard.sequenceEnded(.drop);
+    try testing.expectEqual(.drop, keyboard.release(up));
+    keyboard.pressed(.key_a);
+    try testing.expectEqual(.write, keyboard.release(up));
 }
 
 test "Mouse.click_state holds every button" {
