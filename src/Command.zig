@@ -686,7 +686,10 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
 
     for (argv, 0..) |arg, arg_i| {
         if (arg_i != 0) try writer.writeByte(' ');
-        if (mem.indexOfAny(u8, arg, " \t\n\"") == null) {
+        // An empty argument is written as `""`: written as nothing it
+        // would not be an argument at all, and every argument after it
+        // would be read one place early.
+        if (arg.len != 0 and mem.indexOfAny(u8, arg, " \t\n\"") == null) {
             try writer.writeAll(arg);
             continue;
         }
@@ -802,6 +805,32 @@ fn windowsIsFile(path: []const u8) bool {
     const attrs = windows.exp.kernel32.GetFileAttributesW(buf[0..len :0]);
     if (attrs == windows.INVALID_FILE_ATTRIBUTES) return false;
     return attrs & windows.FILE_ATTRIBUTE_DIRECTORY == 0;
+}
+
+test windowsCreateCommandLine {
+    const alloc = testing.allocator;
+    const cases = [_]struct { argv: []const []const u8, line: []const u8 }{
+        .{ .argv = &.{ "x.exe", "a", "b" }, .line = "x.exe a b" },
+        .{ .argv = &.{ "x.exe", "a", "", "b" }, .line = "x.exe a \"\" b" },
+        .{ .argv = &.{ "x.exe", "" }, .line = "x.exe \"\"" },
+        .{ .argv = &.{ "C:\\a b\\x.exe", "c d" }, .line = "\"C:\\a b\\x.exe\" \"c d\"" },
+        .{ .argv = &.{ "x.exe", "say \"hi\"", "C:\\dir\\" }, .line = "x.exe \"say \\\"hi\\\"\" C:\\dir\\" },
+        .{ .argv = &.{ "x.exe", "a b\\" }, .line = "x.exe \"a b\\\\\"" },
+    };
+    for (cases) |case| {
+        const line = try windowsCreateCommandLine(alloc, case.argv);
+        defer alloc.free(line);
+        try testing.expectEqualStrings(case.line, line);
+
+        // The line reads back, by the rules a Windows program splits
+        // its command line by, as the arguments it was made from.
+        const line_w = try std.unicode.wtf8ToWtf16LeAlloc(alloc, line);
+        defer alloc.free(line_w);
+        var it: std.process.Args.Iterator.Windows = try .init(alloc, line_w);
+        defer it.deinit();
+        for (case.argv) |arg| try testing.expectEqualStrings(arg, it.next().?);
+        try testing.expectEqual(null, it.next());
+    }
 }
 
 test windowsFindProgram {
