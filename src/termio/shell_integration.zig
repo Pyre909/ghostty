@@ -516,10 +516,11 @@ test "setup features" {
 }
 
 /// A setup's new command, built an argument at a time: on Windows an
-/// argument list (`.direct`), as Exec splits a `.shell` value there on
-/// whitespace, honoring no quotes, which would split a Git Bash under
-/// `C:\\Program Files` or nushell's `--execute` command; elsewhere a
-/// `.shell` string, as before.
+/// argument list (`.direct`), which reaches the program as it is: a
+/// `.shell` value there is split by Exec by Windows' command line
+/// rules, and a Git Bash under `C:\\Program Files` or nushell's
+/// `--execute` command would have to be quoted for that split;
+/// elsewhere a `.shell` string.
 const NewCommand = struct {
     const windows = builtin.target.os.tag == .windows;
 
@@ -538,9 +539,7 @@ const NewCommand = struct {
         if (comptime windows) self.args.deinit(self.alloc) else self.shell.deinit();
     }
 
-    /// An empty `arg` is left out, as ShellCommandBuilder leaves it out,
-    /// and as Windows' command line would (Command.windowsCreateCommandLine
-    /// writes an empty argument as nothing).
+    /// An empty `arg` is left out, as ShellCommandBuilder leaves it out.
     fn appendArg(self: *NewCommand, arg: []const u8) !void {
         if (comptime windows) {
             if (arg.len == 0) return;
@@ -1619,8 +1618,8 @@ fn setupPowerShell(
         try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
         if (param.value) {
             const value = iter.next() orelse return null;
-            // Windows writes an empty argument as nothing at all, which
-            // would make the next argument the value.
+            // An empty value is not one we carry: the command runs as
+            // it was written, without the integration.
             if (value.len == 0) return null;
             try args.append(alloc, try alloc.dupeSentinel(u8, value, 0));
         }
@@ -1656,9 +1655,9 @@ fn setupPowerShell(
         },
     }
 
-    // A direct command, or a shell command on Windows, where execCommand
-    // splits it on whitespace without honoring quotes, which would split
-    // the loader.
+    // A direct command, or a shell command on Windows, where the new
+    // command is an argument list (see `NewCommand`) and the loader is
+    // one argument of it.
     try args.appendSlice(alloc, &.{ "-NoExit", "-Command", powershell_loader });
     return .{ .direct = try args.toOwnedSlice(alloc) };
 }
@@ -1788,8 +1787,7 @@ test "powershell: empty value" {
     var res: TmpResourcesDir = try .init(.powershell);
     defer res.deinit();
 
-    // Windows writes an empty argument as nothing at all, so PowerShell
-    // would take the `-NoExit` after it as the value.
+    // An empty value is not carried: no integration.
     const args = [_][:0]const u8{ "pwsh", "-wd", "" };
     try testing.expect(try setupPowerShell(alloc, .{ .direct = &args }, res.path) == null);
 }
