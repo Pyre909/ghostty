@@ -125,6 +125,62 @@ pub fn keyAction(msg: win32.UINT, lparam: win32.LPARAM) input.Action {
     return if ((l >> 30) & 1 != 0) .repeat else .press;
 }
 
+/// The dwControlKeyState of the key record (KEY_EVENT_RECORD) for the key
+/// message `lparam` is of: the modifier and lock keys in `state`
+/// (GetKeyboardState, which is as of the message), and whether the key is
+/// an extended one. The bits are the console API's (wincon.h).
+pub fn controlKeyState(lparam: win32.LPARAM, state: *const [256]win32.BYTE) u16 {
+    const s = struct {
+        fn down(keys: *const [256]win32.BYTE, vk: c_int) bool {
+            return keys[@intCast(vk)] & 0x80 != 0;
+        }
+        fn toggled(keys: *const [256]win32.BYTE, vk: c_int) bool {
+            return keys[@intCast(vk)] & 0x01 != 0;
+        }
+    };
+    const bits = [_]struct { u16, bool }{
+        .{ 0x0001, s.down(state, win32.VK_RMENU) }, // RIGHT_ALT_PRESSED
+        .{ 0x0002, s.down(state, win32.VK_LMENU) }, // LEFT_ALT_PRESSED
+        .{ 0x0004, s.down(state, win32.VK_RCONTROL) }, // RIGHT_CTRL_PRESSED
+        .{ 0x0008, s.down(state, win32.VK_LCONTROL) }, // LEFT_CTRL_PRESSED
+        .{ 0x0010, s.down(state, win32.VK_SHIFT) }, // SHIFT_PRESSED
+        .{ 0x0020, s.toggled(state, win32.VK_NUMLOCK) }, // NUMLOCK_ON
+        .{ 0x0040, s.toggled(state, win32.VK_SCROLL) }, // SCROLLLOCK_ON
+        .{ 0x0080, s.toggled(state, win32.VK_CAPITAL) }, // CAPSLOCK_ON
+        .{ 0x0100, (@as(usize, @bitCast(lparam)) >> 24) & 1 != 0 }, // ENHANCED_KEY
+    };
+    var result: u16 = 0;
+    for (bits) |bit| {
+        if (bit[1]) result |= bit[0];
+    }
+    return result;
+}
+
+/// The key record (KEY_EVENT_RECORD) of the key message `vk` and `lparam`
+/// are of, without its character. The scan code is the byte Windows gave,
+/// not `scanCode`'s repaired one: it is what Windows Terminal sends on.
+pub fn keyRecord(
+    vk: win32.UINT,
+    lparam: win32.LPARAM,
+    state: *const [256]win32.BYTE,
+) input.KeyEvent.Win32Record {
+    const l: usize = @bitCast(lparam);
+    return .{
+        .virtual_key = @truncate(vk),
+        .scan_code = @truncate((l >> 16) & 0xFF),
+        .control_key_state = controlKeyState(lparam, state),
+        .repeat_count = @truncate(l),
+    };
+}
+
+/// A key's slot in a table of 512 by scan code, from `scanCode`'s value:
+/// the 8-bit code, and one more bit for an extended key (prefix 0xE0, or
+/// the 0xE1 the layout gives Pause). Unlike the raw bits of lParam, keys
+/// injected without a scan code do not all share slot 0.
+pub fn scanCodeSlot(scan: u32) usize {
+    return (scan & 0xFF) | (if (scan & 0xFF00 != 0) @as(usize, 0x100) else 0);
+}
+
 /// The key's scan code in the form of the Windows column of
 /// src/input/keycodes.zig: the 8-bit code from lParam bits 16-23, with 0xE0
 /// in the high byte when lParam bit 24 (extended key) is set. Keys injected
@@ -441,6 +497,65 @@ test "win32: Shift is judged with Caps Lock still applied" {
     state[@intCast(win32.VK_CAPITAL)] = 0;
     try std.testing.expectEqual('A', layoutCodepoint(vk_a, scan_a, &state));
     try std.testing.expectEqual('a', shiftlessCodepoint(vk_a, scan_a, &state));
+}
+
+test "win32: a key record's control key state" {
+    const Keys = struct {
+        fn state(down: []const c_int, toggled: []const c_int) [256]win32.BYTE {
+            var keys = std.mem.zeroes([256]win32.BYTE);
+            for (down) |vk| keys[@intCast(vk)] |= 0x80;
+            for (toggled) |vk| keys[@intCast(vk)] |= 0x01;
+            return keys;
+        }
+    };
+    const plain: win32.LPARAM = 0x001E0001;
+    const extended: win32.LPARAM = 0x011D0001;
+
+    try std.testing.expectEqual(0, controlKeyState(plain, &Keys.state(&.{}, &.{})));
+    // The values Windows Terminal's records carry for Left Ctrl+Shift.
+    try std.testing.expectEqual(0x18, controlKeyState(plain, &Keys.state(&.{ win32.VK_LCONTROL, win32.VK_SHIFT }, &.{})));
+    try std.testing.expectEqual(0x05, controlKeyState(plain, &Keys.state(&.{ win32.VK_RMENU, win32.VK_RCONTROL }, &.{})));
+    try std.testing.expectEqual(0x02, controlKeyState(plain, &Keys.state(&.{win32.VK_LMENU}, &.{})));
+    // A lock key counts when it is on, not while it is held.
+    try std.testing.expectEqual(0x20, controlKeyState(plain, &Keys.state(&.{}, &.{win32.VK_NUMLOCK})));
+    try std.testing.expectEqual(0xC0, controlKeyState(plain, &Keys.state(&.{}, &.{ win32.VK_CAPITAL, win32.VK_SCROLL })));
+    try std.testing.expectEqual(0, controlKeyState(plain, &Keys.state(&.{win32.VK_NUMLOCK}, &.{})));
+    try std.testing.expectEqual(0x100, controlKeyState(extended, &Keys.state(&.{}, &.{})));
+}
+
+test "win32: a key record's fields from its key message" {
+    var state = std.mem.zeroes([256]win32.BYTE);
+    state[@intCast(win32.VK_SHIFT)] = 0x80;
+
+    // Shift+Enter, the third repeat: Windows Terminal's record for it.
+    const enter = keyRecord(0x0D, 0x001C0003, &state);
+    try std.testing.expectEqual(0x0D, enter.virtual_key);
+    try std.testing.expectEqual(0x1C, enter.scan_code);
+    try std.testing.expectEqual(0x10, enter.control_key_state);
+    try std.testing.expectEqual(3, enter.repeat_count);
+    try std.testing.expectEqual(0, enter.unit);
+
+    // A release (bits 30 and 31) of an extended key: the scan code is
+    // the byte alone, and the key is marked extended.
+    const right_ctrl = keyRecord(0x11, @bitCast(@as(usize, 0xC11D0001)), &std.mem.zeroes([256]win32.BYTE));
+    try std.testing.expectEqual(0x1D, right_ctrl.scan_code);
+    try std.testing.expectEqual(0x100, right_ctrl.control_key_state);
+    try std.testing.expectEqual(1, right_ctrl.repeat_count);
+}
+
+test "win32: scan codes keep their own slot" {
+    // A plain key, its extended twin, and Pause's 0xE1 form.
+    try std.testing.expectEqual(0x1D, scanCodeSlot(0x001D));
+    try std.testing.expectEqual(0x11D, scanCodeSlot(0xE01D));
+    try std.testing.expectEqual(0x11D, scanCodeSlot(0xE11D));
+    try std.testing.expect(scanCodeSlot(0x001E) != scanCodeSlot(0x002A));
+
+    // Keys injected with no scan code get the layout's (`scanCode`), not
+    // one slot for all of them.
+    const a = scanCode('A', 0x00000001);
+    const shift: u32 = scanCode(@intCast(win32.VK_SHIFT), 0x00000001);
+    try std.testing.expect(scanCodeSlot(a) != scanCodeSlot(shift));
+    try std.testing.expect(scanCodeSlot(a) != 0);
 }
 
 test "win32: AltGr is a Left Ctrl followed by an extended Right Alt" {

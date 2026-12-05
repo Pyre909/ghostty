@@ -405,6 +405,7 @@ pub const VK_DECIMAL: UINT = 0x6E;
 pub const VK_SHIFT: c_int = 0x10;
 pub const VK_CAPITAL: c_int = 0x14;
 pub const VK_NUMLOCK: c_int = 0x90;
+pub const VK_SCROLL: c_int = 0x91;
 pub const VK_LWIN: c_int = 0x5B;
 pub const VK_RWIN: c_int = 0x5C;
 pub const VK_LSHIFT: c_int = 0xA0;

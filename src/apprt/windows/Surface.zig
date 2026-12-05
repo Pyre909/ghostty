@@ -47,6 +47,8 @@ const isWindowMenuKey = @import("key.zig").isWindowMenuKey;
 const isAltNumpad = @import("key.zig").isAltNumpad;
 const unshiftedCodepoint = @import("key.zig").unshiftedCodepoint;
 const shiftlessCodepoint = @import("key.zig").shiftlessCodepoint;
+const keyRecord = @import("key.zig").keyRecord;
+const scanCodeSlot = @import("key.zig").scanCodeSlot;
 const inputLanguage = @import("key.zig").inputLanguage;
 const text_mime = @import("clipboard.zig").text_mime;
 const readClipboardText = @import("clipboard.zig").readClipboardText;
@@ -232,6 +234,9 @@ pub const Surface = struct {
 
     /// See `ShiftKeys`.
     shift: ShiftKeys,
+
+    /// See `KeyRecords`.
+    key_records: KeyRecords,
 
     /// Keyboard focus, from WM_SETFOCUS / WM_KILLFOCUS. See `mouseMods`.
     focused: bool,
@@ -949,6 +954,7 @@ pub const Surface = struct {
             .high_surrogate = null,
             .alt_gr = .empty,
             .shift = .{},
+            .key_records = .{},
             .focused = false,
             .mouse = .init(),
             .progress = .{},
@@ -2843,7 +2849,9 @@ pub const Surface = struct {
                     .consumed, .closed => 0,
                     // Unhandled keys keep their system meaning: Alt and F10
                     // reach the frame's WM_SYSCOMMAND (suppressed there),
-                    // Alt+F4 becomes SC_CLOSE if no binding took it.
+                    // Alt+F4 becomes SC_CLOSE if no binding took it. In
+                    // win32-input-mode a key that no binding took is sent
+                    // as its record and so is consumed, these included.
                     .ignored => win32.DefWindowProcW(hwnd, msg, wparam, lparam),
                 };
             },
@@ -3156,20 +3164,46 @@ pub const Surface = struct {
         if (action != .release) text.collect(self.hwnd, &self.high_surrogate);
 
         const unshifted: u21 = if (is_packet) 0 else unshiftedCodepoint(vk, scan);
-        const shiftless: u21 = if (is_packet or !mods_in.shift) unshifted else shiftless: {
-            // The state as of this message, like currentMods. On failure
-            // the unshifted codepoint is the best guess left.
-            var state: [256]win32.BYTE = undefined;
-            if (!win32.GetKeyboardState(&state).toBool()) break :shiftless unshifted;
-            break :shiftless shiftlessCodepoint(vk, scan, &state);
-        };
+
+        // The key state as of this message, like currentMods.
+        var state_buf: [256]win32.BYTE = undefined;
+        const state: ?*const [256]win32.BYTE =
+            if (win32.GetKeyboardState(&state_buf).toBool()) &state_buf else null;
 
         const alt_gr = altGrKey(&self.alt_gr, Ime.scanSlot(lparam), action, mods_in, &text);
+
+        // Without the key state the unshifted codepoint is the best
+        // guess left.
+        const shiftless: u21 = if (is_packet or !mods_in.shift)
+            unshifted
+        else if (state) |held|
+            shiftlessCodepoint(vk, scan, held)
+        else
+            unshifted;
+
+        // The key record win32-input-mode sends. Injected text is not a
+        // key: it has no record and no place among the keys that do (its
+        // scan code is part of its character). A record has no bit for
+        // Super, so a chord with it is not sent as the chord without it.
+        const record: ?input.KeyEvent.Win32Record = if (is_packet)
+            null
+        else if (state) |held|
+            self.key_records.record(
+                scanCodeSlot(scan),
+                action,
+                &text,
+                mods_in.super,
+                keyRecord(vk, lparam, held),
+            )
+        else
+            null;
+
         const effect = try self.keyText(core_surface, .{
             .action = action,
             .key = key,
             .mods = mods_in,
             .unshifted_codepoint = unshifted,
+            .win32 = record,
         }, &text, shiftless, alt_gr);
         self.shift.sent(key, action);
 
@@ -3301,6 +3335,63 @@ pub const Surface = struct {
         held.setValue(slot, action != .release and alt_gr);
         return alt_gr;
     }
+
+    /// The keys whose press was given a key record (`input.KeyEvent.win32`,
+    /// what win32-input-mode sends), by `scanCodeSlot`, and the character of
+    /// that record.
+    ///
+    /// A release has no character message, and its record carries its
+    /// press's character. A release gets a record only if its press had
+    /// one, so that the program is not told of the release of a key it
+    /// never saw pressed.
+    const KeyRecords = struct {
+        down: std.bit_set.Static(512) = .empty,
+        units: [512]u16 = @splat(0),
+
+        /// The record for a key event that collected `text`, completing
+        /// `fields` with its character, or null if the event has none:
+        ///
+        ///   - `excluded`: a chord a record cannot hold.
+        ///   - a dead key, which is preedit until the next key.
+        ///   - text of more than one UTF-16 unit, or half a surrogate
+        ///     pair: a record holds one unit.
+        ///
+        /// Those keep the encoding they have without the mode.
+        fn record(
+            self: *KeyRecords,
+            slot: usize,
+            action: input.Action,
+            text: *const Text,
+            excluded: bool,
+            fields: input.KeyEvent.Win32Record,
+        ) ?input.KeyEvent.Win32Record {
+            var result = fields;
+            switch (action) {
+                .release => {
+                    if (!self.down.isSet(slot)) return null;
+                    self.down.unset(slot);
+                    result.unit = self.units[slot];
+                },
+                .press, .repeat => {
+                    const unit: ?u16 = if (excluded or text.composing)
+                        null
+                    else switch (text.units_len) {
+                        0 => 0,
+                        1 => if (std.unicode.utf16IsHighSurrogate(text.units[0]) or
+                            std.unicode.utf16IsLowSurrogate(text.units[0]))
+                            null
+                        else
+                            text.units[0],
+                        else => null,
+                    };
+                    self.down.setValue(slot, unit != null);
+                    result.unit = unit orelse return null;
+                    self.units[slot] = result.unit;
+                },
+            }
+            return result;
+        }
+    };
 
     /// The Shift keys the core was sent a press for and no release since.
     /// See `keyEvent`, which owes the core the release Windows drops.
@@ -4872,6 +4963,85 @@ test "win32: key text drops controls and decodes surrogate pairs" {
         try std.testing.expectEqual(f.composing, text.composing);
         try std.testing.expectEqual(f.from_char, text.from_char);
     }
+}
+
+test "win32: a key's record carries the character Windows gave it" {
+    const testing = std.testing;
+    const Text = Surface.Text;
+    const fields: input.KeyEvent.Win32Record = .{ .virtual_key = 0x49, .scan_code = 0x17 };
+    var records: Surface.KeyRecords = .{};
+    var carry: ?u16 = null;
+
+    // Ctrl+I: the control character, though the key text drops it. The
+    // release carries it too.
+    var tab: Text = .{};
+    tab.add(win32.WM_CHAR, 0x09);
+    tab.finish(&carry);
+    try testing.expectEqual(0x09, records.record(0x17, .press, &tab, false, fields).?.unit);
+    try testing.expectEqual(0x09, records.record(0x17, .repeat, &tab, false, fields).?.unit);
+    const none: Text = .{};
+    const up = records.record(0x17, .release, &none, false, fields).?;
+    try testing.expectEqual(0x09, up.unit);
+    try testing.expectEqual(0x49, up.virtual_key);
+
+    // Released once: a second release has no press.
+    try testing.expectEqual(null, records.record(0x17, .release, &none, false, fields));
+
+    // A key with no character has a record without one.
+    try testing.expectEqual(0, records.record(0x48, .press, &none, false, fields).?.unit);
+    try testing.expectEqual(0, records.record(0x48, .release, &none, false, fields).?.unit);
+
+    // No record, for the press or its release: an excluded key, a dead
+    // key, two units, half a surrogate pair.
+    var dead: Text = .{};
+    dead.add(win32.WM_DEADCHAR, '^');
+    dead.finish(&carry);
+    var two: Text = .{};
+    two.add(win32.WM_CHAR, 'a');
+    two.add(win32.WM_CHAR, 'b');
+    two.finish(&carry);
+    var half: Text = .{};
+    half.add(win32.WM_CHAR, 0xD83D);
+    half.finish(&carry);
+    carry = null;
+    var low: Text = .{};
+    low.add(win32.WM_CHAR, 0xDE00);
+    low.finish(&carry);
+    const Case = struct { text: *const Text, excluded: bool };
+    for ([_]Case{
+        .{ .text = &tab, .excluded = true },
+        .{ .text = &dead, .excluded = false },
+        .{ .text = &two, .excluded = false },
+        .{ .text = &half, .excluded = false },
+        .{ .text = &low, .excluded = false },
+    }) |case| {
+        try testing.expectEqual(null, records.record(0x20, .press, case.text, case.excluded, fields));
+        try testing.expectEqual(null, records.record(0x20, .release, &none, false, fields));
+    }
+
+    // Two keys held together each keep their own character, in either
+    // order of release.
+    var b: Text = .{};
+    b.add(win32.WM_CHAR, 'b');
+    b.finish(&carry);
+    var c: Text = .{};
+    c.add(win32.WM_CHAR, 'c');
+    c.finish(&carry);
+    try testing.expectEqual('b', records.record(0x30, .press, &b, false, fields).?.unit);
+    try testing.expectEqual('c', records.record(0x2E, .press, &c, false, fields).?.unit);
+    try testing.expectEqual('b', records.record(0x30, .release, &none, false, fields).?.unit);
+    try testing.expectEqual('c', records.record(0x2E, .release, &none, false, fields).?.unit);
+
+    // A key pressed without a record and then with one is released
+    // with one.
+    try testing.expectEqual(null, records.record(0x21, .press, &dead, false, fields));
+    try testing.expectEqual('a', records.record(0x21, .repeat, &(text: {
+        var a: Text = .{};
+        a.add(win32.WM_CHAR, 'a');
+        a.finish(&carry);
+        break :text a;
+    }), false, fields).?.unit);
+    try testing.expectEqual('a', records.record(0x21, .release, &none, false, fields).?.unit);
 }
 
 test "win32: key text pairs surrogates split between keystrokes" {
