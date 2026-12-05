@@ -5,6 +5,7 @@
 pub const Termio = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = @import("../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -663,11 +664,72 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
 /// `reset` command is: resetting only the terminal's own state would
 /// leave what the stream handler resets with it, such as a progress bar
 /// or a mouse shape a program set.
+///
+/// The one difference is `HostModes`: what the console host asked for
+/// stays, because the host does not see this reset.
 pub fn fullReset(self: *Termio) void {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
 
+    const host_modes: HostModes = .of(&self.terminal);
     self.terminal_stream.handler.fullResetState();
+    host_modes.restore(&self.terminal);
+}
+
+/// The modes that belong to the console host a Windows program sits
+/// behind, not to the program: the host sets win32-input-mode when it
+/// starts and expects it to stay. It sets it again after a RIS in the
+/// program's output, which it sees, and after the program resets the
+/// mode. A reset made here it does not see, and it would go on expecting
+/// key records that no longer come.
+/// Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/host/VtIo.cpp#L197-L204
+/// Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/terminal/adapter/adaptDispatch.cpp#L3119-L3121
+const HostModes = struct {
+    win32_input: if (builtin.target.os.tag == .windows) bool else void,
+
+    fn of(t: *const terminalpkg.Terminal) HostModes {
+        return .{
+            .win32_input = if (comptime builtin.target.os.tag == .windows)
+                t.modes.get(.win32_input)
+            else {},
+        };
+    }
+
+    fn restore(self: HostModes, t: *terminalpkg.Terminal) void {
+        if (comptime builtin.target.os.tag != .windows) return;
+        t.modes.set(.win32_input, self.win32_input);
+    }
+};
+
+test "a reset the console host does not see keeps win32-input-mode" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+
+    var t: terminalpkg.Terminal = try .init(testing.io, testing.allocator, .{ .cols = 40, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[?9001h\x1b[?2004h");
+
+    // The reset of the `reset` binding: the host's mode stays, a
+    // program's mode does not.
+    const host_modes: HostModes = .of(&t);
+    t.fullReset();
+    try testing.expect(!t.modes.get(.win32_input));
+    host_modes.restore(&t);
+    try testing.expect(t.modes.get(.win32_input));
+    try testing.expect(!t.modes.get(.bracketed_paste));
+
+    // A RIS in the output resets it: the host sees that one and asks
+    // again.
+    s.nextSlice("\x1bc");
+    try testing.expect(!t.modes.get(.win32_input));
+
+    // A mode that was off stays off.
+    const off: HostModes = .of(&t);
+    t.modes.set(.win32_input, true);
+    off.restore(&t);
+    try testing.expect(!t.modes.get(.win32_input));
 }
 
 /// Whether clearScreen erases the whole screen, the prompt included, and
