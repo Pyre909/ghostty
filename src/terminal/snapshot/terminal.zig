@@ -210,9 +210,14 @@
 //! bits 43-63  reserved, zero
 //! ```
 //!
-//! This is the packed field order of native `ModePacked`. Its layout is
-//! well-defined and is the snapshot registry. Moving or adding a native mode
-//! therefore requires a snapshot version bump. Decoders ignore reserved bits.
+//! This is the packed field order of the low `modes.snapshot_mode_count`
+//! bits of native `ModePacked`. Their layout is well-defined and is the
+//! snapshot registry. Moving or adding a native mode among them therefore
+//! requires a snapshot version bump. Decoders ignore reserved bits.
+//!
+//! A build for Windows has a mode above those bits (win32-input-mode). It
+//! is not part of the registry: it is not written, and its bit is reserved
+//! and ignored when read, on every system.
 //!
 //! ## Field classification
 //!
@@ -471,15 +476,16 @@ pub const Header = struct {
         try writer.writeByte(@intCast(@backingInt(self.mouse_shape)));
         try writer.writeByte(@intFromBool(self.password_input));
 
-        // Runtime, saved, and reset mode sets. ModePacked occupies 43 bits;
-        // its eight-byte wire slots zero-extend the native packed value.
+        // Runtime, saved, and reset mode sets. The registry's modes occupy
+        // 43 bits; the eight-byte wire slots zero-extend them.
         const mode_values = [_]terminal_modes.ModePacked{
             self.current_modes,
             self.saved_modes,
             self.default_modes,
         };
         for (mode_values) |value| {
-            const bits: ModeBits = @bitCast(value);
+            // Modes outside the registry are not written.
+            const bits: ModeBits = @bitCast(terminal_modes.snapshotModes(value));
             try io.writeInt(writer, u64, @intCast(bits));
         }
 
@@ -588,8 +594,10 @@ pub const Header = struct {
         var mode_values: [3]terminal_modes.ModePacked = undefined;
         for (&mode_values) |*value| {
             const raw = try io.readInt(reader, u64);
+            // A reserved bit is ignored, also where this build has a
+            // mode outside the registry at that bit.
             const bits: ModeBits = @truncate(raw);
-            value.* = @bitCast(bits);
+            value.* = terminal_modes.snapshotModes(@bitCast(bits));
         }
 
         // Terminal-wide dynamic color state.
@@ -1217,9 +1225,11 @@ const test_header_fixture = test_fixture.parse(
 );
 
 test "TERMINAL mode bit layout" {
+    // The registry's modes. A build may have modes outside it, above
+    // them, which a snapshot does not hold.
     try std.testing.expectEqual(
         @as(usize, 43),
-        @bitSizeOf(terminal_modes.ModePacked),
+        terminal_modes.snapshot_mode_count,
     );
 
     var first: terminal_modes.ModePacked = std.mem.zeroes(
@@ -1228,7 +1238,7 @@ test "TERMINAL mode bit layout" {
     first.disable_keyboard = true;
     try std.testing.expectEqual(
         @as(u43, 1) << 0,
-        @as(u43, @bitCast(first)),
+        @as(u43, @truncate(@as(ModeBits, @bitCast(first)))),
     );
 
     var visibility: terminal_modes.ModePacked = std.mem.zeroes(
@@ -1237,7 +1247,7 @@ test "TERMINAL mode bit layout" {
     visibility.report_visibility = true;
     try std.testing.expectEqual(
         @as(u43, 1) << 40,
-        @as(u43, @bitCast(visibility)),
+        @as(u43, @truncate(@as(ModeBits, @bitCast(visibility)))),
     );
 
     var size_reports: terminal_modes.ModePacked = std.mem.zeroes(
@@ -1246,7 +1256,7 @@ test "TERMINAL mode bit layout" {
     size_reports.in_band_size_reports = true;
     try std.testing.expectEqual(
         @as(u43, 1) << 41,
-        @as(u43, @bitCast(size_reports)),
+        @as(u43, @truncate(@as(ModeBits, @bitCast(size_reports)))),
     );
 
     var last: terminal_modes.ModePacked = std.mem.zeroes(
@@ -1255,7 +1265,7 @@ test "TERMINAL mode bit layout" {
     last.kitty_paste_events = true;
     try std.testing.expectEqual(
         @as(u43, 1) << 42,
-        @as(u43, @bitCast(last)),
+        @as(u43, @truncate(@as(ModeBits, @bitCast(last)))),
     );
 }
 
@@ -1292,6 +1302,43 @@ test "TERMINAL header golden encoding and decoding" {
             Header.decode(&truncated),
         );
     }
+}
+
+test "TERMINAL header holds only the registry's modes" {
+    const testing = std.testing;
+
+    // Every mode this build has, set. A build with modes outside the
+    // registry (Windows) writes the same bytes as one without them.
+    var all = test_header;
+    all.current_modes = @bitCast(~@as(ModeBits, 0));
+    var registry = all;
+    registry.current_modes = terminal_modes.snapshotModes(all.current_modes);
+
+    var all_bytes: [Header.len]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&all_bytes);
+    try all.encode(&writer);
+    var registry_bytes: [Header.len]u8 = undefined;
+    writer = .fixed(&registry_bytes);
+    try registry.encode(&writer);
+    try testing.expectEqualSlices(u8, &registry_bytes, &all_bytes);
+
+    // Where the current modes are: the first byte that no modes change.
+    var none = test_header;
+    none.current_modes = std.mem.zeroes(terminal_modes.ModePacked);
+    var none_bytes: [Header.len]u8 = undefined;
+    writer = .fixed(&none_bytes);
+    try none.encode(&writer);
+    const offset = std.mem.indexOfDiff(u8, &none_bytes, &all_bytes).?;
+    const slot = all_bytes[offset..][0..8];
+    try testing.expectEqual(
+        (@as(u64, 1) << terminal_modes.snapshot_mode_count) - 1,
+        std.mem.readInt(u64, slot, .little),
+    );
+
+    // Reserved bits are ignored when read, the first of them too.
+    @memset(slot, 0xFF);
+    var source: std.Io.Reader = .fixed(&all_bytes);
+    try testing.expectEqualDeep(registry, try Header.decode(&source));
 }
 
 test "TERMINAL header encoding rejects noncanonical values" {
