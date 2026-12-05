@@ -98,6 +98,31 @@ pub fn encode(
         }
     }
 
+    // The C1 controls (U+0080 to U+009F) are replaced for the same reason
+    // as ESC: each is the one-character form of ESC and a final, so
+    // U+009B starts a CSI and U+008F an SS3. The console host that ships
+    // with Windows Terminal (OpenConsole, which a Windows program sits
+    // behind) parses them that way on its input.
+    //
+    // This goes beyond xterm, which drops the raw bytes 0x80 to 0x9F
+    // only in its 8-bit mode and keeps a UTF-8 encoded C1 control. It
+    // applies on every platform because what reads the paste is the
+    // program at the far end of the pty, which the local OS does not
+    // tell us. The cost is that pasted text loses these characters:
+    // NEL (U+0085) and C1 mojibake become two spaces.
+    //
+    // Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/terminal/parser/stateMachine.cpp#L28-L30
+    // Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/terminal/parser/stateMachine.cpp#L1856-L1869
+    if (indexOfC1(data, 0)) |first| {
+        if (comptime !mutable) return Error.MutableRequired;
+        var offset: usize = first;
+        while (true) {
+            data[offset] = ' ';
+            data[offset + 1] = ' ';
+            offset = indexOfC1(data, offset + 2) orelse break;
+        }
+    }
+
     // Bracketed paste mode (mode 2004) wraps pasted data in
     // fenceposts so that the terminal can ignore things like newlines.
     if (opts.bracketed) {
@@ -116,6 +141,22 @@ pub fn encode(
     }
 
     return result;
+}
+
+/// The first byte of a C1 control's UTF-8 form. Every C1 control is this
+/// byte and then one of 0x80 to 0x9F.
+const c1_lead = 0xC2;
+
+/// The index of the first C1 control (U+0080 to U+009F, as UTF-8) at or
+/// after `start`, or null.
+fn indexOfC1(data: []const u8, start: usize) ?usize {
+    var offset = start;
+    while (std.mem.indexOfScalarPos(u8, data, offset, c1_lead)) |idx| {
+        if (idx + 1 >= data.len) return null;
+        if (data[idx + 1] >= 0x80 and data[idx + 1] <= 0x9F) return idx;
+        offset = idx + 1;
+    }
+    return null;
 }
 
 pub const Error = error{
@@ -144,13 +185,26 @@ pub fn encodeWriter(
 ) std.Io.Writer.Error!void {
     if (opts.bracketed) try writer.writeAll(bracketed_prefix);
 
-    // The byte transformations are position-independent, so the data
-    // can be copied and encoded chunk by chunk. The frame returned by
-    // encode is ignored since it's written around the whole data here.
+    // The data can be copied and encoded chunk by chunk: the single-byte
+    // transformations are position-independent, and a C1 control, which
+    // is two bytes, is never split, because a chunk does not end on its
+    // first byte while more data follows. The frame returned by encode
+    // is ignored since it's written around the whole data here.
     var remaining = data;
     while (remaining.len > 0) {
         const dest = try writer.writableSliceGreedy(1);
-        const n = @min(dest.len, remaining.len);
+        var n = @min(dest.len, remaining.len);
+        if (n < remaining.len and remaining[n - 1] == c1_lead) {
+            if (n > 1) {
+                n -= 1;
+            } else if (indexOfC1(remaining[0..2], 0) != null) {
+                // Room for one byte only: the control's replacement is
+                // written as a whole instead.
+                try writer.writeAll("  ");
+                remaining = remaining[2..];
+                continue;
+            }
+        }
         @memcpy(dest[0..n], remaining[0..n]);
         _ = encode(dest[0..n], opts);
         writer.advance(n);
@@ -398,6 +452,82 @@ test "encode strip unsafe bytes mutable unbracketed" {
     try testing.expectEqualStrings("", result[0]);
     try testing.expectEqualStrings("hel lo", result[1]);
     try testing.expectEqualStrings("", result[2]);
+}
+
+test "encode strip C1 controls" {
+    const testing = std.testing;
+
+    // U+009B (CSI) and the body of a win32-input-mode Enter record,
+    // U+008F (SS3), then U+00DB and U+00A0, which share the bytes 0x9B
+    // and 0xC2 and are text.
+    const data: []u8 = try testing.allocator.dupe(u8, "a\u{9B}13;28;13;1;0;1_b\u{8F}Ac\u{DB}\u{A0}");
+    defer testing.allocator.free(data);
+    const result = encode(data, .{ .bracketed = false });
+    try testing.expectEqualStrings("a  13;28;13;1;0;1_b  Ac\u{DB}\u{A0}", result[1]);
+
+    // Both ends of the range, and a lone lead byte at the end.
+    const ends: []u8 = try testing.allocator.dupe(u8, "\u{80}\u{9F}\xC2");
+    defer testing.allocator.free(ends);
+    try testing.expectEqualStrings("    \xC2", encode(ends, .{ .bracketed = true })[1]);
+
+    // A lone lead byte does not hide the C1 control after it.
+    const lone: []u8 = try testing.allocator.dupe(u8, "x\xC2\xC2\x85y");
+    defer testing.allocator.free(lone);
+    try testing.expectEqualStrings("x\xC2  y", encode(lone, .{ .bracketed = true })[1]);
+
+    try testing.expectError(Error.MutableRequired, encode(
+        @as([]const u8, "hello\u{9B}world"),
+        .{ .bracketed = true },
+    ));
+}
+
+test "encodeWriter strips a C1 control at every chunk boundary" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A writer whose staging buffer drains into a list, as in the
+    // small-buffer test above.
+    const Sink = struct {
+        list: std.ArrayList(u8) = .empty,
+        writer: std.Io.Writer,
+
+        fn drain(
+            w: *std.Io.Writer,
+            data: []const []const u8,
+            splat: usize,
+        ) std.Io.Writer.Error!usize {
+            const self: *@This() = @alignCast(@fieldParentPtr("writer", w));
+            self.list.appendSlice(testing.allocator, w.buffered()) catch return error.WriteFailed;
+            w.end = 0;
+            var n: usize = 0;
+            for (data[0 .. data.len - 1]) |slice| {
+                self.list.appendSlice(testing.allocator, slice) catch return error.WriteFailed;
+                n += slice.len;
+            }
+            for (0..splat) |_| {
+                self.list.appendSlice(testing.allocator, data[data.len - 1]) catch return error.WriteFailed;
+            }
+            return n + splat * data[data.len - 1].len;
+        }
+    };
+
+    // With a staging buffer of every small size, the two bytes of each
+    // C1 control meet each possible chunk boundary. U+00A0 starts with
+    // the same byte and is text, and a lone lead byte comes before a
+    // C1 control and at the end.
+    const data = "ab\u{9B}c\u{85}\u{9B}d\u{A0}e\xC2\xC2\x85f\xC2";
+    const want = "ab  c    d\u{A0}e\xC2  f\xC2";
+    var staging: [8]u8 = undefined;
+    for (1..staging.len + 1) |size| {
+        var sink: Sink = .{ .writer = .{
+            .buffer = staging[0..size],
+            .vtable = &.{ .drain = Sink.drain },
+        } };
+        defer sink.list.deinit(alloc);
+        try encodeWriter(&sink.writer, data, .{ .bracketed = false });
+        try sink.writer.flush();
+        try testing.expectEqualStrings(want, sink.list.items);
+    }
 }
 
 test "encode strip multiple unsafe bytes" {

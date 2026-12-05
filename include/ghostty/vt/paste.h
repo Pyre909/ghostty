@@ -174,7 +174,10 @@ GHOSTTY_API bool ghostty_paste_is_safe(const char* data, size_t len);
  *
  * This function prepares paste data for terminal input by:
  * - Stripping unsafe control bytes (NUL, ESC, DEL, etc.) by replacing
- *   them with spaces
+ *   each with a space, and each UTF-8 encoded C1 control (U+0080 to
+ *   U+009F, bytes 0xC2 0x80 to 0xC2 0x9F, the one-character forms of
+ *   ESC and a final) by replacing it with two spaces. Other bytes,
+ *   including invalid UTF-8 and a bare 0x80 to 0x9F, pass unchanged
  * - Wrapping the data in bracketed paste sequences if @p bracketed is true
  * - Replacing newlines with carriage returns if @p bracketed is false
  *
