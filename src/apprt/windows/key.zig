@@ -312,6 +312,20 @@ pub fn shiftlessCodepoint(vk: win32.UINT, scan: u32, state: *const [256]win32.BY
     return layoutCodepoint(vk, scan, &shiftless);
 }
 
+/// `state` (GetKeyboardState) with Ctrl released. Shift and Caps Lock
+/// stay applied. The character a key produces in this state is the text
+/// of a Ctrl chord: Windows posts a control character or nothing for one,
+/// while the encoder wants the character the chord is made of
+/// (Ctrl+Shift+2 on a US layout is Ctrl+'@'). Alt stays as it is: without
+/// Ctrl it is not AltGr.
+pub fn chordState(state: *const [256]win32.BYTE) [256]win32.BYTE {
+    var chordless = state.*;
+    for ([_]c_int{ @intCast(win32.VK_CONTROL), win32.VK_LCONTROL, win32.VK_RCONTROL }) |ctrl| {
+        chordless[@intCast(ctrl)] = 0;
+    }
+    return chordless;
+}
+
 /// The character the key produces with `state` in the current layout, or 0.
 ///
 /// TOUNICODE_NO_STATE_CHANGE keeps this query from consuming a pending dead
@@ -556,6 +570,36 @@ test "win32: scan codes keep their own slot" {
     const shift: u32 = scanCode(@intCast(win32.VK_SHIFT), 0x00000001);
     try std.testing.expect(scanCodeSlot(a) != scanCodeSlot(shift));
     try std.testing.expect(scanCodeSlot(a) != 0);
+}
+
+test "win32: a chord's character is the key's without Ctrl" {
+    // The expected characters are the US layout's.
+    if (inputLanguage() != 0x0409) return error.SkipZigTest;
+
+    const vk_oem_comma = 0xBC;
+    var state = std.mem.zeroes([256]win32.BYTE);
+    state[@intCast(win32.VK_CONTROL)] = 0x80;
+    state[@intCast(win32.VK_LCONTROL)] = 0x80;
+
+    // With Ctrl down the layout gives a control character or nothing;
+    // the chord's character is the key's own.
+    try std.testing.expectEqual(0x09, layoutCodepoint('I', 0x17, &state));
+    try std.testing.expectEqual('i', layoutCodepoint('I', 0x17, &chordState(&state)));
+    try std.testing.expectEqual(0, layoutCodepoint(vk_oem_comma, 0x33, &state));
+    try std.testing.expectEqual(',', layoutCodepoint(vk_oem_comma, 0x33, &chordState(&state)));
+
+    // Shift stays applied, and is still told apart from the character
+    // without it.
+    state[@intCast(win32.VK_SHIFT)] = 0x80;
+    state[@intCast(win32.VK_LSHIFT)] = 0x80;
+    try std.testing.expectEqual('B', layoutCodepoint('B', 0x30, &chordState(&state)));
+    try std.testing.expectEqual('@', layoutCodepoint('2', 0x03, &chordState(&state)));
+    try std.testing.expectEqual('2', shiftlessCodepoint('2', 0x03, &chordState(&state)));
+
+    // Ctrl+Alt is a chord like any other.
+    state[@intCast(win32.VK_MENU)] = 0x80;
+    state[@intCast(win32.VK_RMENU)] = 0x80;
+    try std.testing.expectEqual('B', layoutCodepoint('B', 0x30, &chordState(&state)));
 }
 
 test "win32: AltGr is a Left Ctrl followed by an extended Right Alt" {

@@ -47,6 +47,8 @@ const isWindowMenuKey = @import("key.zig").isWindowMenuKey;
 const isAltNumpad = @import("key.zig").isAltNumpad;
 const unshiftedCodepoint = @import("key.zig").unshiftedCodepoint;
 const shiftlessCodepoint = @import("key.zig").shiftlessCodepoint;
+const layoutCodepoint = @import("key.zig").layoutCodepoint;
+const chordState = @import("key.zig").chordState;
 const keyRecord = @import("key.zig").keyRecord;
 const scanCodeSlot = @import("key.zig").scanCodeSlot;
 const inputLanguage = @import("key.zig").inputLanguage;
@@ -3172,11 +3174,32 @@ pub const Surface = struct {
 
         const alt_gr = altGrKey(&self.alt_gr, Ime.scanSlot(lparam), action, mods_in, &text);
 
+        // The state Shift's effect on the text is judged in: the one the
+        // text is from.
+        var text_state = state;
+
+        // A Ctrl chord has no text of its own: Windows posts a control
+        // character for it, which `Text.finish` drops, or nothing. The
+        // encoder derives Ctrl+letter from the key, but the chords it
+        // encodes as CSI u (Ctrl+I, Ctrl+M, Ctrl+[, Ctrl+Shift+letter,
+        // Ctrl+punctuation) it reads from the text, and without one it
+        // sends nothing. macOS reports the chord's character and GTK
+        // fills it from the keyval; this is the same for Windows. It is
+        // after the AltGr verdict, which judges the text Windows produced.
+        var chordless: [256]win32.BYTE = undefined;
+        if (!is_packet and text.wantsChord(action, mods_in, self.preedit == .dead_key)) {
+            if (state) |held| {
+                chordless = chordState(held);
+                text.set(layoutCodepoint(vk, scan, &chordless));
+                if (text.len > 0) text_state = &chordless;
+            }
+        }
+
         // Without the key state the unshifted codepoint is the best
         // guess left.
         const shiftless: u21 = if (is_packet or !mods_in.shift)
             unshifted
-        else if (state) |held|
+        else if (text_state) |held|
             shiftlessCodepoint(vk, scan, held)
         else
             unshifted;
@@ -4225,6 +4248,32 @@ pub const Surface = struct {
             return self.bytes[0..self.len];
         }
 
+        /// Whether a key event with `mods` that collected this text is a
+        /// Ctrl chord to give its character with `set`: it produced no
+        /// text. A dead key did (its accent).
+        ///
+        /// Not while a dead key is pending: asking the layout for a
+        /// character then gives the pending accent first, and setting
+        /// text would end the preedit while the layout still holds the
+        /// accent. The chord is left as Windows gave it.
+        fn wantsChord(
+            self: *const Text,
+            action: input.Action,
+            mods: input.Mods,
+            dead_key_pending: bool,
+        ) bool {
+            return action != .release and mods.ctrl and self.len == 0 and
+                !dead_key_pending;
+        }
+
+        /// Make `cp` the text. C0 controls and DEL are dropped, as in
+        /// `finish`: 0 is a key with no character, and Enter, Tab, Esc and
+        /// Backspace keep their own encodings.
+        fn set(self: *Text, cp: u21) void {
+            if (cp < 0x20 or cp == 0x7F) return;
+            self.len = std.unicode.utf8Encode(cp, &self.bytes) catch 0;
+        }
+
         /// Remove every pending character message for `hwnd` and convert.
         ///
         /// Two separate peeks, never one over 0x0102-0x0107: that range
@@ -4963,6 +5012,47 @@ test "win32: key text drops controls and decodes surrogate pairs" {
         try std.testing.expectEqual(f.composing, text.composing);
         try std.testing.expectEqual(f.from_char, text.from_char);
     }
+}
+
+test "win32: a Ctrl chord with no text takes its key's character" {
+    const testing = std.testing;
+    const Text = Surface.Text;
+    const ctrl: input.Mods = .{ .ctrl = true };
+
+    // Ctrl+I: Windows posts a tab, which is dropped, so the chord has no
+    // text and takes the key's.
+    var text: Text = .{};
+    text.add(win32.WM_CHAR, 0x09);
+    var carry: ?u16 = null;
+    text.finish(&carry);
+    try testing.expectEqualStrings("", text.utf8());
+    try testing.expect(text.wantsChord(.press, ctrl, false));
+    try testing.expect(text.wantsChord(.repeat, ctrl, false));
+    // With a dead key pending the layout would give its accent.
+    try testing.expect(!text.wantsChord(.press, ctrl, true));
+    text.set('i');
+    try testing.expectEqualStrings("i", text.utf8());
+
+    // Not a release, not without Ctrl, not a key that produced text
+    // (AltGr), and so not a dead key.
+    try testing.expect(!(Text{}).wantsChord(.release, ctrl, false));
+    try testing.expect(!(Text{}).wantsChord(.press, .{ .shift = true, .alt = true }, false));
+    try testing.expect(!text.wantsChord(.press, ctrl, false));
+    var dead: Text = .{};
+    dead.add(win32.WM_DEADCHAR, '^');
+    dead.finish(&carry);
+    try testing.expect(!dead.wantsChord(.press, ctrl, false));
+
+    // A key with no character, and the keys whose character is a
+    // control, stay without text.
+    for ([_]u21{ 0, '\r', '\t', 0x1B, 0x08, 0x7F }) |cp| {
+        var none: Text = .{};
+        none.set(cp);
+        try testing.expectEqualStrings("", none.utf8());
+    }
+    var wide: Text = .{};
+    wide.set(0x00E9);
+    try testing.expectEqualStrings("\u{E9}", wide.utf8());
 }
 
 test "win32: a key's record carries the character Windows gave it" {
