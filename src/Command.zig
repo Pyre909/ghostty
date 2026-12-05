@@ -724,15 +724,19 @@ fn windowsCreateCommandLine(allocator: mem.Allocator, argv: []const []const u8) 
 /// when the name has no extension
 /// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw,
 /// lpCommandLine). Null for a name that is already a path, which is
-/// started as written. `exists` tells whether a file, not a directory,
-/// is there. The POSIX start likewise searches only PATH.
+/// started as written. An empty name is no program and is not found:
+/// it is not left to CreateProcessW's own search, which is the one
+/// that looks in the current directory. `exists` tells whether a file,
+/// not a directory, is there. The POSIX start likewise searches only
+/// PATH.
 fn windowsFindProgram(
     arena: Allocator,
     name: []const u8,
     dirs: []const []const u8,
     exists: *const fn ([]const u8) bool,
 ) error{ OutOfMemory, FileNotFound }!?[]const u8 {
-    if (name.len == 0 or mem.indexOfAny(u8, name, "\\/:") != null) return null;
+    if (name.len == 0) return error.FileNotFound;
+    if (mem.indexOfAny(u8, name, "\\/:") != null) return null;
     const ext: []const u8 = if (std.fs.path.extension(name).len == 0) ".exe" else "";
     for (dirs) |dir| {
         if (!windowsFullDir(dir)) continue;
@@ -867,6 +871,9 @@ test windowsFindProgram {
     )).?);
     try testing.expectError(error.FileNotFound, windowsFindProgram(alloc, "wsl", &.{ ".", "bin" }, &Fake.any));
     try testing.expectError(error.FileNotFound, windowsFindProgram(alloc, "wsl", &.{"C:\\a"}, &Fake.none));
+
+    // No name is no program, whatever is in the directories.
+    try testing.expectError(error.FileNotFound, windowsFindProgram(alloc, "", &.{"C:\\a"}, &Fake.any));
 
     // A path is started as written.
     try testing.expect(try windowsFindProgram(alloc, "C:\\x\\y.exe", &.{"C:\\a"}, &Fake.any) == null);
