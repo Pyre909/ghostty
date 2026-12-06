@@ -34,6 +34,11 @@ pub fn detectIter(
     var fallback: ?E = null;
     var pending: ?E = null;
     while (iter.next()) |arg| {
+        // Everything after "--" belongs to the action we've already seen,
+        // not to us: `ghostty +ssh -- host chmod +x file` runs +ssh, and
+        // neither "+x" nor a "--version" for the remote command is ours.
+        if (pending != null and std.mem.eql(u8, arg, "--")) break;
+
         // Allow handling of special cases.
         if (@hasDecl(E, "detectSpecialCase")) special: {
             const special = E.detectSpecialCase(arg) orelse break :special;
@@ -122,6 +127,47 @@ test "detect multiple actions" {
         DetectError.MultipleActions,
         detectIter(Enum, &iter),
     );
+}
+
+test "detect stops at -- after an action" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const Enum = enum { foo, bar, baz };
+
+    // What follows "--" is the action's own.
+    {
+        var iter = try std.process.Args.IteratorGeneral(.{}).init(
+            alloc,
+            "+foo --flag -- host chmod +x file +bar",
+        );
+        defer iter.deinit();
+        const result = try detectIter(Enum, &iter);
+        try testing.expectEqual(Enum.foo, result.?);
+    }
+
+    // Before "--", a second action is still an error.
+    {
+        var iter = try std.process.Args.IteratorGeneral(.{}).init(
+            alloc,
+            "+foo +bar -- x",
+        );
+        defer iter.deinit();
+        try testing.expectError(
+            DetectError.MultipleActions,
+            detectIter(Enum, &iter),
+        );
+    }
+
+    // With no action yet, "--" ends nothing.
+    {
+        var iter = try std.process.Args.IteratorGeneral(.{}).init(
+            alloc,
+            "-- +bar",
+        );
+        defer iter.deinit();
+        const result = try detectIter(Enum, &iter);
+        try testing.expectEqual(Enum.bar, result.?);
+    }
 }
 
 test "detect no match" {

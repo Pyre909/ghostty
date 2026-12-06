@@ -308,6 +308,34 @@ test "parse action plus" {
     }
 }
 
+test "parse action plus keeps what follows --" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A remote command's own --version, --help and +word are not ours.
+    inline for (.{
+        "+ssh -- host node --version",
+        "+ssh --terminfo=false -- host tool --help",
+        "+ssh -- host chmod +x file",
+    }) |line| {
+        var iter = try std.process.Args.IteratorGeneral(.{}).init(alloc, line);
+        defer iter.deinit();
+        const action = try actionpkg.detectIter(Action, &iter);
+        try testing.expect(action.? == .ssh);
+    }
+
+    // Before "--" they still are.
+    {
+        var iter = try std.process.Args.IteratorGeneral(.{}).init(
+            alloc,
+            "+ssh --version -- host",
+        );
+        defer iter.deinit();
+        const action = try actionpkg.detectIter(Action, &iter);
+        try testing.expect(action.? == .version);
+    }
+}
+
 test "parse action plus ignores -e" {
     const testing = std.testing;
     const alloc = testing.allocator;
