@@ -272,6 +272,7 @@ pub fn run(alloc_gpa: Allocator) !u8 {
             ssh_found = try findOnPath(
                 alloc_gpa,
                 global.io(),
+                .cwd(),
                 opts.ssh,
                 env.get("PATH") orelse "",
                 env.get("PATHEXT"),
@@ -471,11 +472,12 @@ fn isBareName(name: []const u8) bool {
 /// directories of `path` (Windows' PATH, `;` between them) that has it:
 /// as it is if it has an extension, else with each extension of `pathext`
 /// (PATHEXT) in turn. Directories that aren't absolute are passed over,
-/// the current directory among them. Null if there is none. The caller
-/// owns the result.
+/// the current directory among them: `cwd`, which is only what a path
+/// is opened against. Null if there is none. The caller owns the result.
 fn findOnPath(
     alloc: Allocator,
     io: std.Io,
+    cwd: std.Io.Dir,
     name: []const u8,
     path: []const u8,
     pathext: ?[]const u8,
@@ -498,19 +500,14 @@ fn findOnPath(
                 name,
                 if (ext.len == 1) "" else ext,
             });
-            const file = std.Io.Dir.cwd().openFile(io, full, .{}) catch {
+            // A directory of the program's name is not the program.
+            const file = cwd.openFile(io, full, .{
+                .allow_directory = false,
+            }) catch {
                 alloc.free(full);
                 continue;
             };
-            defer file.close(io);
-            const stat = file.stat(io) catch {
-                alloc.free(full);
-                continue;
-            };
-            if (stat.kind == .directory) {
-                alloc.free(full);
-                continue;
-            }
+            file.close(io);
             return full;
         }
     }
@@ -970,7 +967,9 @@ test "findOnPath: PATH's directories only, never the current one" {
     defer alloc.free(root);
 
     // A relative entry, an empty one and "." name the current directory
-    // at best; a directory of the program's name is not the program.
+    // at best, which here is the test's own directory, with a `cwd` that
+    // has an ssh.cmd; a directory of the program's name is not the
+    // program.
     const path = try std.fmt.allocPrint(
         alloc,
         "cwd;.;;{s}\\missing;\"{s}\\second\";{s}\\first\\;{s}\\cwd",
@@ -979,24 +978,25 @@ test "findOnPath: PATH's directories only, never the current one" {
     defer alloc.free(path);
 
     {
-        const got = (try findOnPath(alloc, io, "ssh", path, ".COM;.EXE;.CMD")).?;
+        const got = (try findOnPath(alloc, io, tmp.dir, "ssh", path, ".COM;.EXE;.CMD")).?;
         defer alloc.free(got);
         const want = try std.fmt.allocPrint(alloc, "{s}\\first\\ssh.EXE", .{root});
         defer alloc.free(want);
         try testing.expectEqualStrings(want, got);
     }
     {
-        const got = (try findOnPath(alloc, io, "ssh", path, ".CMD;.EXE")).?;
+        const got = (try findOnPath(alloc, io, tmp.dir, "ssh", path, ".CMD;.EXE")).?;
         defer alloc.free(got);
         try testing.expect(std.mem.endsWith(u8, got, "\\first\\ssh.CMD"));
     }
     {
-        const got = (try findOnPath(alloc, io, "other.exe", path, null)).?;
+        const got = (try findOnPath(alloc, io, tmp.dir, "other.exe", path, null)).?;
         defer alloc.free(got);
         try testing.expect(std.mem.endsWith(u8, got, "\\first\\other.exe"));
     }
-    try testing.expect(try findOnPath(alloc, io, "absent", path, null) == null);
-    try testing.expect(try findOnPath(alloc, io, "ssh", "cwd;.;", null) == null);
+    try testing.expect(try findOnPath(alloc, io, tmp.dir, "absent", path, null) == null);
+    try testing.expect(try findOnPath(alloc, io, tmp.dir, "ssh", "cwd;.;", null) == null);
+    try testing.expect(try findOnPath(alloc, io, tmp.dir, "ssh.cmd", "cwd", null) == null);
 
     try testing.expect(isBareName("ssh"));
     try testing.expect(isBareName("ssh.exe"));
