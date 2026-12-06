@@ -13,6 +13,7 @@ const win32 = @import("win32.zig");
 const L = win32.L;
 const surface_class_name = @import("App.zig").surface_class_name;
 const WM_GHOSTTY_DESTROY = @import("App.zig").WM_GHOSTTY_DESTROY;
+const WM_GHOSTTY_DROP = @import("App.zig").WM_GHOSTTY_DROP;
 const WM_GHOSTTY_LINK_REFUSED = @import("App.zig").WM_GHOSTTY_LINK_REFUSED;
 const WM_GHOSTTY_RENDER_LEFT = @import("App.zig").WM_GHOSTTY_RENDER_LEFT;
 const App = @import("App.zig").App;
@@ -65,6 +66,7 @@ const confirm = @import("dialog.zig").confirm;
 const Question = @import("dialog.zig").Question;
 const i18n = @import("../../os/main.zig").i18n;
 const drop = @import("drop.zig");
+const DropTarget = @import("DropTarget.zig");
 const Shell = @import("../../termio/shell_integration.zig").Shell;
 const termio = @import("../../termio.zig");
 const notice = @import("dialog.zig").notice;
@@ -295,6 +297,15 @@ pub const Surface = struct {
     /// Ghostty does not know. What a drop of files pastes is quoted for it
     /// (`dropFiles`).
     shell: ?Shell,
+
+    /// The window's OLE drop target (`DropTarget`), which takes the files
+    /// and the text dragged onto the terminal; null where it could not be
+    /// registered, and files then come as WM_DROPFILES.
+    drop_target: ?*DropTarget.Target,
+
+    /// What was dropped on the terminal and is not pasted yet
+    /// (`queueDrop`), oldest first, in the app's allocator.
+    dropped: std.ArrayList(DropTarget.Dropped),
 
     /// The terminal's inspector window while it is open
     /// (`controlInspector`). Only while the core is live: `stopCore`
@@ -970,6 +981,8 @@ pub const Surface = struct {
             .overlays = .{},
             .scroll_bar = .{},
             .shell = null,
+            .drop_target = null,
+            .dropped = .empty,
             .inspector = null,
             .handoff = if (opts.overrides) |o| o.handoff else null,
         };
@@ -977,7 +990,8 @@ pub const Surface = struct {
         defer self.handoff = null;
 
         const hwnd = win32.CreateWindowExW(
-            // Files dropped on it come as WM_DROPFILES (`dropFiles`).
+            // Files dropped on it come as WM_DROPFILES (`dropFiles`) where
+            // it has no drop target (`DropTarget.register`, below).
             win32.WS_EX_ACCEPTFILES,
             L(surface_class_name),
             null,
@@ -999,6 +1013,8 @@ pub const Surface = struct {
         // will not free a surface that is not yet in App.surfaces.
         errdefer _ = win32.DestroyWindow(hwnd);
         ScrollBar.made(self);
+        // Let go of in WM_DESTROY (`dropTeardown`).
+        self.drop_target = DropTarget.register(self);
         // Before the core, whose renderer presents to it.
         self.render_hwnd = RenderWindow.create(self);
 
@@ -2050,12 +2066,58 @@ pub const Surface = struct {
             break :text text orelse return;
         };
         defer alloc.free(text);
+        self.pasteDrop(text, drop.asks(self.shell, text));
+    }
 
-        const ask = drop.asks(self.shell, text);
+    /// Paste `text`, which was dropped on the terminal, asking first when
+    /// the core finds it unsafe, as for any paste, or when `ask` (files
+    /// whose quoting leaves an unknown shell something to expand,
+    /// `drop.asks`), unless `clipboard-paste-protection` is off.
+    fn pasteDrop(self: *Surface, text: []const u8, ask: bool) void {
         if (builtin.is_test) if (test_dropped) |seen| seen(self, text, ask);
         const live = self.liveCore() orelse return;
         self.completePaste(.{ .paste = .standard }, text, ask and live.config.clipboard_paste_protection) catch |err|
-            log.warn("unable to paste a file drop err={}", .{err});
+            log.warn("unable to paste a drop err={}", .{err});
+    }
+
+    /// Keep `dropped`, which the drop target read from a drop
+    /// (`DropTarget.Target`), and paste it once the drop has returned to
+    /// the program it came from (WM_GHOSTTY_DROP, `pasteDropped`): that
+    /// program waits for the drop to return, and a paste may ask first.
+    /// On success the text is the terminal's to free.
+    pub fn queueDrop(self: *Surface, dropped: DropTarget.Dropped) error{ OutOfMemory, PostFailed }!void {
+        try self.dropped.append(self.app.core_app.alloc, dropped);
+        if (!win32.PostMessageW(self.hwnd, WM_GHOSTTY_DROP, 0, 0).toBool()) {
+            _ = self.dropped.pop();
+            return error.PostFailed;
+        }
+    }
+
+    /// WM_GHOSTTY_DROP, of which `queueDrop` posts one for each drop:
+    /// paste the oldest drop kept. Dropped while a prompt is open, as
+    /// `dropFiles` drops its own: one may have opened since the drop was
+    /// taken.
+    fn pasteDropped(self: *Surface) void {
+        if (self.dropped.items.len == 0) return;
+        const alloc = self.app.core_app.alloc;
+        const next = self.dropped.orderedRemove(0);
+        defer alloc.free(next.text);
+        if (!self.app.canReenterCore()) {
+            log.info("drop dropped while a prompt is open", .{});
+            return;
+        }
+        self.pasteDrop(next.text, next.ask);
+    }
+
+    /// The terminal is going, with its window (WM_DESTROY) or without
+    /// (`App.surfaceDestroyed`, for a frame that could not be destroyed):
+    /// its drop target goes, and what was dropped and not pasted. Doing
+    /// it twice does nothing more.
+    pub fn dropTeardown(self: *Surface) void {
+        DropTarget.revoke(self);
+        const alloc = self.app.core_app.alloc;
+        for (self.dropped.items) |d| alloc.free(d.text);
+        self.dropped.clearAndFree(alloc);
     }
 
     /// Write `contents` to the clipboard, the first of each type Windows has
@@ -2663,6 +2725,7 @@ pub const Surface = struct {
                     self.stopCore();
                 }
 
+                self.dropTeardown();
                 self.app.surfaceDestroyed(self);
                 return 0;
             },
@@ -3152,6 +3215,11 @@ pub const Surface = struct {
             win32.WM_DROPFILES => {
                 const hdrop: ?win32.HDROP = @ptrFromInt(wparam);
                 if (hdrop) |files| self.dropFiles(files);
+                return 0;
+            },
+
+            WM_GHOSTTY_DROP => {
+                self.pasteDropped();
                 return 0;
             },
 

@@ -938,6 +938,21 @@ pub fn checkHr(hr: HRESULT, comptime fail: anytype, what: []const u8) @TypeOf(fa
 }
 pub extern "ole32" fn CoInitializeEx(reserved: ?*anyopaque, coinit: DWORD) callconv(.winapi) HRESULT;
 pub extern "ole32" fn CoUninitialize() callconv(.winapi) void;
+/// OLE on the calling thread, which drag and drop needs beyond COM: it
+/// puts the thread in a single-threaded apartment if it is in none, and
+/// each successful call, S_FALSE's too, is undone by OleUninitialize.
+/// https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-oleinitialize
+pub extern "ole32" fn OleInitialize(reserved: ?*anyopaque) callconv(.winapi) HRESULT;
+pub extern "ole32" fn OleUninitialize() callconv(.winapi) void;
+/// Make `target` (an IDropTarget) what a drag over `hwnd` is offered to,
+/// in place of WM_DROPFILES. OLE keeps a reference to it until
+/// RevokeDragDrop. Fails on a thread without OleInitialize.
+/// https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-registerdragdrop
+pub extern "ole32" fn RegisterDragDrop(hwnd: HWND, target: *anyopaque) callconv(.winapi) HRESULT;
+pub extern "ole32" fn RevokeDragDrop(hwnd: HWND) callconv(.winapi) HRESULT;
+/// Free what a STGMEDIUM holds, as its owner asked for it to be freed.
+/// https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-releasestgmedium
+pub extern "ole32" fn ReleaseStgMedium(medium: *anyopaque) callconv(.winapi) void;
 pub const CLSCTX_INPROC_SERVER: DWORD = 0x1;
 /// https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cocreateinstance
 pub extern "ole32" fn CoCreateInstance(

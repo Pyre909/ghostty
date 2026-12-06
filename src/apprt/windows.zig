@@ -278,23 +278,37 @@
 //! sideways, as many columns as a notch, which is one
 //! (`Surface.Mouse.Lines`).
 //!
-//! ## Dropped files
+//! ## Dropped files and text
 //!
-//! Files dropped on a terminal (WM_DROPFILES; its window has
-//! WS_EX_ACCEPTFILES) paste their paths, joined by spaces with no newline
-//! after, as macOS joins them, through the paste protection, as macOS and
-//! GTK paste a drop (`Surface.dropFiles`). Each is quoted for the shell
-//! the terminal starts, as the shell integration names it, in any case
-//! and with or without `.exe` (`drop.shellOf`): left bare for cmd and
-//! PowerShell when it needs nothing, else cmd's double quotes,
-//! PowerShell's or elvish's single quotes, nushell's single quotes or raw
-//! string, and macOS's backslashes for bash, zsh and fish. A shell
-//! Ghostty does not know gets cmd's double quotes, always, and a drop
-//! holding `$`, a backtick or `!`, which a POSIX shell expands in them,
-//! asks first (`drop.asks`). An elevated Ghostty takes no drop from a
-//! program that is not, Explorer included: UIPI blocks WM_DROPFILES from
-//! a lower integrity level unless the window lets it through
-//! (ChangeWindowMessageFilterEx), which this one does not (not tried).
+//! Files and text dragged onto a terminal reach its OLE drop target
+//! (`DropTarget`), which every terminal's window registers; WM_DROPFILES
+//! (the window has WS_EX_ACCEPTFILES), which carries files only and which
+//! Windows sends only to a window with no drop target, is what a terminal
+//! falls back to when its target could not be registered
+//! (`Surface.dropFiles`). The drop only reads what was dropped: the
+//! paste runs from a message the terminal posts to itself
+//! (WM_GHOSTTY_DROP), since the program a drag comes from waits for the
+//! drop to return and a paste may ask first. A drag is taken as a copy,
+//! or a link where its source allows no copy, never a move.
+//!
+//! Text is pasted as it is, through the paste protection, as macOS and
+//! GTK paste a dropped string: what the core finds unsafe asks first.
+//! Files paste their paths, joined by spaces with no newline after, as
+//! macOS joins them, through the same protection; a drag with both
+//! pastes the files, as macOS reads an item's file before its string.
+//! Each path is quoted for the shell the terminal starts, as the shell
+//! integration names it, in any case and with or without `.exe`
+//! (`drop.shellOf`): left bare for cmd and PowerShell when it needs
+//! nothing, else cmd's double quotes, PowerShell's or elvish's single
+//! quotes, nushell's single quotes or raw string, and macOS's backslashes
+//! for bash, zsh and fish. A shell Ghostty does not know gets cmd's
+//! double quotes, always, and a drop holding `$`, a backtick or `!`,
+//! which a POSIX shell expands in them, asks first (`drop.asks`). On the
+//! fallback, an elevated Ghostty takes no drop from a program that is
+//! not, Explorer included: UIPI blocks WM_DROPFILES from a lower
+//! integrity level unless the window lets it through
+//! (ChangeWindowMessageFilterEx), which this one does not (not tried,
+//! and not tried with the drop target either).
 //!
 //! ## Session end
 //!
@@ -318,8 +332,8 @@
 //!
 //! ## What is still missing
 //!
-//! Not implemented: a picture of each tab in the tab overview, dragging
-//! a tab into another window and dropped text (only files are taken).
+//! Not implemented: a picture of each tab in the tab overview and
+//! dragging a tab into another window.
 //! `performAction` returns `false`, the contract's word for "unsupported",
 //! for every action it does not name; this runtime never claims an action
 //! it did not carry out.

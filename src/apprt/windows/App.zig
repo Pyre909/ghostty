@@ -125,6 +125,10 @@ pub const WM_GHOSTTY_HANDOFF: win32.UINT = win32.WM_APP + 9;
 /// by the frame itself as it is activated, in case either was lost; its
 /// handler reads both (`Window.occlusionAsked`).
 pub const WM_GHOSTTY_OCCLUSION: win32.UINT = win32.WM_APP + 10;
+/// Posted by a terminal to itself when something was dropped on it
+/// (`Surface.queueDrop`): it pastes what was dropped once the drop has
+/// returned to the program it came from (`Surface.pasteDropped`).
+pub const WM_GHOSTTY_DROP: win32.UINT = win32.WM_APP + 11;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
 /// window. Any non-zero value works; it only has to be unique per window.
@@ -221,6 +225,10 @@ pub const App = struct {
     /// `init` entered a single-threaded apartment on this thread, for
     /// `terminate` to leave.
     com_initialized: bool,
+
+    /// `init` started OLE on this thread too, for `terminate` to end:
+    /// each terminal then has a drop target (`DropTarget.register`).
+    ole_initialized: bool,
 
     /// Windows' light or dark mode for apps, read when the app starts and
     /// again when a frame hears that it changed (`systemSchemeChanged`).
@@ -1434,6 +1442,11 @@ pub const App = struct {
         const com_hr = win32.CoInitializeEx(null, win32.COINIT_APARTMENTTHREADED | win32.COINIT_DISABLE_OLE1DDE);
         if (com_hr < 0) log.warn("CoInitializeEx failed hr=0x{x}", .{@as(u32, @bitCast(com_hr))});
         errdefer if (com_hr >= 0) win32.CoUninitialize();
+        // Drag and drop needs OLE as well (`DropTarget`). Without it a
+        // terminal still takes files, as WM_DROPFILES.
+        const ole_hr = if (com_hr >= 0) win32.OleInitialize(null) else com_hr;
+        if (com_hr >= 0 and ole_hr < 0) log.warn("OleInitialize failed hr=0x{x}", .{@as(u32, @bitCast(ole_hr))});
+        errdefer if (ole_hr >= 0) win32.OleUninitialize();
         const taskbar_created = win32.RegisterWindowMessageW(L("TaskbarButtonCreated"));
         if (taskbar_created == 0) log.warn("RegisterWindowMessageW failed err={}", .{win32.GetLastError()});
 
@@ -1475,6 +1488,7 @@ pub const App = struct {
             .toast_tag = 0,
             .pending_click = null,
             .com_initialized = com_hr >= 0,
+            .ole_initialized = ole_hr >= 0,
             .system_scheme = systemColorScheme(),
             .reported_scheme = null,
             .window_theme_override = .config,
@@ -1599,6 +1613,7 @@ pub const App = struct {
         }
         // A COM object, released before COM is uninitialized.
         self.bell_audio.deinit(self.core_app.alloc);
+        if (self.ole_initialized) win32.OleUninitialize();
         if (self.com_initialized) win32.CoUninitialize();
     }
 
@@ -5627,6 +5642,10 @@ pub const App = struct {
         // still to come. Clear the back-pointer so wndProc's `v == 0` guard
         // catches it instead of forming a *Surface into freed memory.
         _ = win32.SetWindowLongPtrW(surface.hwnd, win32.GWLP_USERDATA, 0);
+        // Nor does OLE keep a drop target that names it: done already
+        // where the window's WM_DESTROY brought this, and not where the
+        // window could not be destroyed.
+        surface.dropTeardown();
 
         _ = self.surfaces.swapRemove(idx);
         // No close to take back names a freed terminal.
@@ -6743,6 +6762,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.toast_tag = 0;
     app.pending_click = null;
     app.com_initialized = false;
+    app.ole_initialized = false;
     app.system_scheme = .light;
     app.reported_scheme = null;
     app.window_theme_override = .config;
@@ -6983,6 +7003,8 @@ fn testPane(app: *App, window: *Window) !*Surface {
     surface.scroll_bar = .{};
     surface.preedit = .none;
     surface.shell = null;
+    surface.drop_target = null;
+    surface.dropped = .empty;
     surface.inspector = null;
     surface.render_hwnd = null;
     surface.render_alpha = window.transparent;
@@ -7008,6 +7030,7 @@ fn testPane(app: *App, window: *Window) !*Surface {
     };
     // As `Surface.create` makes them.
     ScrollBar.made(surface);
+    surface.drop_target = @import("DropTarget.zig").register(surface);
     surface.render_hwnd = RenderWindow.create(surface);
     Overlays.create(surface);
     ResizeOverlay.start(surface);
@@ -19025,26 +19048,9 @@ test "win32: files dropped on a terminal paste their paths, quoted for its shell
     window.tab().tree = try testRow(alloc, &.{ a, b });
     window.tab().focused = a;
 
-    // What each drop would paste, on which terminal, and whether it asks.
-    const Dropped = struct {
-        var on: ?*Surface = null;
-        var buf: [128]u8 = undefined;
-        var len: usize = 0;
-        var asked = false;
-        var count: usize = 0;
-        fn seen(surface: *Surface, pasted: []const u8, ask: bool) void {
-            on = surface;
-            len = @min(pasted.len, buf.len);
-            @memcpy(buf[0..len], pasted[0..len]);
-            asked = ask;
-            count += 1;
-        }
-        fn text() []const u8 {
-            return buf[0..len];
-        }
-    };
-    Surface.test_dropped = &Dropped.seen;
-    defer Surface.test_dropped = null;
+    const Dropped = TestDropped;
+    Dropped.start();
+    defer Dropped.stop();
     const freed = Surface.test_drops_freed;
     const names: []const []const u16 = &.{ u("C:\\a $b"), u("C:\\c") };
 
@@ -19084,6 +19090,499 @@ test "win32: files dropped on a terminal paste their paths, quoted for its shell
     try std.testing.expectEqual(0, win32.SendMessageW(a.hwnd, win32.WM_DROPFILES, 0, 0));
     try std.testing.expectEqual(freed + 5, Surface.test_drops_freed);
     try std.testing.expectEqual(3, Dropped.count);
+}
+
+/// For tests: what each drop would paste (`Surface.test_dropped`), on
+/// which terminal, and whether it asks.
+const TestDropped = struct {
+    var on: ?*Surface = null;
+    var buf: [128]u8 = undefined;
+    var len: usize = 0;
+    var asked = false;
+    var count: usize = 0;
+
+    fn start() void {
+        count = 0;
+        Surface.test_dropped = &seen;
+    }
+
+    fn stop() void {
+        Surface.test_dropped = null;
+    }
+
+    fn seen(surface: *Surface, pasted: []const u8, ask: bool) void {
+        on = surface;
+        len = @min(pasted.len, buf.len);
+        @memcpy(buf[0..len], pasted[0..len]);
+        asked = ask;
+        count += 1;
+    }
+
+    fn text() []const u8 {
+        return buf[0..len];
+    }
+};
+
+/// For tests: a drag's data, for `DropTarget.Target`: `text` as
+/// CF_UNICODETEXT and `files` as CF_HDROP, each when set, in global blocks
+/// the caller releases (ReleaseStgMedium), as a program's own data object
+/// hands them over. Each block is handed over with an object to release
+/// it through (`pUnkForRelease`), which frees it and counts.
+const TestDragData = struct {
+    const DropTarget = @import("DropTarget.zig");
+    var text: ?[]const u16 = null;
+    var files: ?[]const []const u16 = null;
+    /// The text's block without a terminating zero: exactly the text's
+    /// size, or with `odd` one byte more, and whatever more of it the
+    /// system made (GlobalSize) filled with `X`, `padded` of them.
+    var bare = false;
+    var odd = false;
+    var padded: usize = 0;
+    /// The text handed over as a medium that is not a global block.
+    var not_global = false;
+    /// Called while the data is being fetched, as COM lets other calls
+    /// in while it waits for another process.
+    var during: ?*const fn () void = null;
+    /// How many blocks were handed over, and how many released.
+    var given: usize = 0;
+    var released: usize = 0;
+
+    /// DV_E_FORMATETC (winerror.h): the object has no such format.
+    const no_format: win32.HRESULT = @bitCast(@as(u32, 0x80040064));
+    /// TYMED_GDI (objidl.h): a medium ReleaseStgMedium leaves to the
+    /// object it is released through, as it does a global block.
+    const tymed_gdi: win32.DWORD = 16;
+
+    fn reset() void {
+        text = null;
+        files = null;
+        bare = false;
+        odd = false;
+        not_global = false;
+        during = null;
+    }
+
+    const vtable = vtable: {
+        var v: DropTarget.IDataObject.VTable = undefined;
+        const info = @typeInfo(DropTarget.IDataObject.VTable).@"struct";
+        for (info.field_names, info.field_types) |name, T| {
+            if (T == *const anyopaque) @field(v, name) = @ptrCast(&unused);
+        }
+        v.GetData = getData;
+        v.QueryGetData = queryGetData;
+        break :vtable v;
+    };
+    var object: DropTarget.IDataObject = .{ .vtable = &vtable };
+
+    /// The target keeps nothing of the data object and asks it nothing
+    /// else.
+    fn unused() callconv(.winapi) void {
+        unreachable;
+    }
+
+    /// What a block is released through: an IUnknown of which
+    /// ReleaseStgMedium calls only Release, leaving the block to it.
+    const Releaser = extern struct {
+        vtable: *const VTable = &releaser_vtable,
+        mem: ?win32.HGLOBAL = null,
+
+        const VTable = extern struct {
+            QueryInterface: *const anyopaque,
+            AddRef: *const anyopaque,
+            Release: *const fn (*Releaser) callconv(.winapi) std.os.windows.ULONG,
+        };
+        const releaser_vtable: VTable = .{
+            .QueryInterface = @ptrCast(&unused),
+            .AddRef = @ptrCast(&unused),
+            .Release = release,
+        };
+
+        fn release(self: *Releaser) callconv(.winapi) std.os.windows.ULONG {
+            _ = win32.GlobalFree(self.mem.?);
+            self.mem = null;
+            released += 1;
+            return 0;
+        }
+    };
+    var releasers: [4]Releaser = @splat(.{});
+
+    fn queryGetData(_: *DropTarget.IDataObject, format: *DropTarget.FORMATETC) callconv(.winapi) win32.HRESULT {
+        return switch (format.cfFormat) {
+            win32.CF_HDROP => if (files != null) win32.S_OK else no_format,
+            win32.CF_UNICODETEXT => if (text != null) win32.S_OK else no_format,
+            else => no_format,
+        };
+    }
+
+    fn getData(
+        _: *DropTarget.IDataObject,
+        format: *DropTarget.FORMATETC,
+        medium: *DropTarget.STGMEDIUM,
+    ) callconv(.winapi) win32.HRESULT {
+        if (during) |f| f();
+        var tymed = DropTarget.tymed_hglobal;
+        const mem: win32.HGLOBAL = switch (format.cfFormat) {
+            win32.CF_HDROP => @ptrCast(@import("drop.zig").testDrop(files orelse return no_format) catch return win32.E_FAIL),
+            win32.CF_UNICODETEXT => mem: {
+                const units = text orelse return no_format;
+                if (not_global) tymed = tymed_gdi;
+                const bytes = units.len * @sizeOf(u16) + if (bare) @as(usize, @intFromBool(odd)) else @sizeOf(u16);
+                const block = win32.GlobalAlloc(win32.GMEM_MOVEABLE, bytes) orelse return win32.E_FAIL;
+                const raw: [*]u16 = @ptrCast(@alignCast(win32.GlobalLock(block) orelse return win32.E_FAIL));
+                const all = raw[0 .. win32.GlobalSize(block) / @sizeOf(u16)];
+                @memset(all, if (bare) 'X' else 0);
+                @memcpy(all[0..units.len], units);
+                padded = all.len - units.len;
+                _ = win32.GlobalUnlock(block);
+                break :mem block;
+            },
+            else => return no_format,
+        };
+        const releaser = for (&releasers) |*r| {
+            if (r.mem == null) break r;
+        } else return win32.E_FAIL;
+        releaser.mem = mem;
+        given += 1;
+        medium.* = .{ .tymed = tymed, .hGlobal = mem, .pUnkForRelease = releaser };
+        return win32.S_OK;
+    }
+};
+
+test "win32: text and files dragged onto a terminal are pasted once the drop has returned, copied and never moved" {
+    const alloc = std.testing.allocator;
+    const DropTarget = @import("DropTarget.zig");
+    const u = std.unicode.utf8ToUtf16LeStringLiteral;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{a});
+    window.tab().focused = a;
+
+    const Dropped = TestDropped;
+    Dropped.start();
+    defer Dropped.stop();
+    defer TestDragData.reset();
+
+    const target = try DropTarget.Target.create(a);
+    defer target.release();
+    const data = &TestDragData.object;
+    const vt = target.vtable;
+    const at: DropTarget.POINTL = .{ .x = 0, .y = 0 };
+    const any = DropTarget.effect_copy | DropTarget.effect_move | DropTarget.effect_link;
+    const none = DropTarget.effect_none;
+    const copy = DropTarget.effect_copy;
+    var effect: win32.DWORD = undefined;
+
+    // Text: a copy, as the pointer comes over the terminal and while it
+    // is there, and pasted as it is, lines and all, without asking here
+    // even for what a file's path would ask for (`$`, for a shell
+    // Ghostty does not know): whether text is safe is the core's to say.
+    // Not before the drop has returned to the program the text came from.
+    try std.testing.expect(a.shell == null);
+    TestDragData.text = u("h\u{e9}llo $HOME\r\nthere");
+    effect = any;
+    try std.testing.expectEqual(win32.S_OK, vt.DragEnter(target, data, 0, at, &effect));
+    try std.testing.expectEqual(copy, effect);
+    effect = any;
+    try std.testing.expectEqual(win32.S_OK, vt.DragOver(target, 0, at, &effect));
+    try std.testing.expectEqual(copy, effect);
+    effect = any;
+    try std.testing.expectEqual(win32.S_OK, vt.Drop(target, data, 0, at, &effect));
+    try std.testing.expectEqual(copy, effect);
+    try std.testing.expectEqual(0, Dropped.count);
+    try std.testing.expectEqual(1, a.dropped.items.len);
+    testPump();
+    try std.testing.expectEqual(1, Dropped.count);
+    try std.testing.expect(Dropped.on == a);
+    try std.testing.expectEqualStrings("h\u{e9}llo $HOME\r\nthere", Dropped.text());
+    try std.testing.expect(!Dropped.asked);
+    try std.testing.expectEqual(0, a.dropped.items.len);
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+
+    // Another program wrote the block: its size bounds the text, and no
+    // zero need end it. All of a block with none is taken, to the last
+    // whole unit of one an odd number of bytes long.
+    for ([_]bool{ false, true }) |odd| {
+        TestDragData.bare = true;
+        TestDragData.odd = odd;
+        TestDragData.text = u("ab");
+        const count = Dropped.count;
+        effect = any;
+        _ = vt.Drop(target, data, 0, at, &effect);
+        try std.testing.expectEqual(copy, effect);
+        testPump();
+        try std.testing.expectEqual(count + 1, Dropped.count);
+        var want: [128]u8 = @splat('X');
+        @memcpy(want[0..2], "ab");
+        try std.testing.expectEqualStrings(want[0 .. 2 + TestDragData.padded], Dropped.text());
+        try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+    }
+    TestDragData.bare = false;
+    TestDragData.odd = false;
+    const base = Dropped.count;
+
+    // Files with it: their paths, quoted for the terminal's shell, and
+    // not the text; asking first for a shell Ghostty does not know, as a
+    // WM_DROPFILES drop does.
+    TestDragData.text = u("not this");
+    TestDragData.files = &.{ u("C:\\a $b"), u("C:\\c") };
+    a.shell = .powershell;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(copy, effect);
+    testPump();
+    try std.testing.expectEqual(base + 1, Dropped.count);
+    try std.testing.expectEqualStrings("'C:\\a $b' C:\\c", Dropped.text());
+    try std.testing.expect(!Dropped.asked);
+    a.shell = null;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    testPump();
+    try std.testing.expectEqual(base + 2, Dropped.count);
+    try std.testing.expectEqualStrings("\"C:\\a $b\" \"C:\\c\"", Dropped.text());
+    try std.testing.expect(Dropped.asked);
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+
+    // Files that name nothing to paste leave the text, both blocks
+    // released; with neither, the drop is taken by nothing and says so,
+    // as it is when the text comes as something other than a block.
+    const bad = [_]u16{ 'C', ':', '\\', 0xD800 };
+    TestDragData.files = &.{&bad};
+    TestDragData.text = u("plain");
+    const given_before = TestDragData.given;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(copy, effect);
+    testPump();
+    try std.testing.expectEqual(base + 3, Dropped.count);
+    try std.testing.expectEqualStrings("plain", Dropped.text());
+    try std.testing.expect(!Dropped.asked);
+    try std.testing.expectEqual(given_before + 2, TestDragData.given);
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+    TestDragData.text = null;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    TestDragData.text = u("");
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    TestDragData.files = null;
+    TestDragData.text = u("a bitmap, not a block");
+    TestDragData.not_global = true;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    TestDragData.not_global = false;
+    try std.testing.expectEqual(0, a.dropped.items.len);
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+
+    // Nothing a terminal pastes: refused from the start.
+    TestDragData.files = null;
+    TestDragData.text = null;
+    effect = any;
+    _ = vt.DragEnter(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = any;
+    _ = vt.DragOver(target, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = any;
+    _ = vt.Drop(target, null, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+
+    // Never a move, after which the source would delete its text: a link
+    // where no copy is offered, else nothing.
+    TestDragData.text = u("kept");
+    effect = DropTarget.effect_move;
+    _ = vt.DragEnter(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = DropTarget.effect_move;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = DropTarget.effect_move | DropTarget.effect_link;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(DropTarget.effect_link, effect);
+    testPump();
+    try std.testing.expectEqual(base + 4, Dropped.count);
+    try std.testing.expectEqualStrings("kept", Dropped.text());
+
+    // Two drops before either is pasted: each on its own, the first
+    // first.
+    TestDragData.text = u("first");
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    TestDragData.text = u("second");
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(2, a.dropped.items.len);
+    try std.testing.expectEqualStrings("first", a.dropped.items[0].text);
+    testPump();
+    try std.testing.expectEqual(base + 6, Dropped.count);
+    try std.testing.expectEqualStrings("second", Dropped.text());
+    try std.testing.expectEqual(0, a.dropped.items.len);
+
+    // What the pointer left is offered no longer.
+    effect = any;
+    _ = vt.DragEnter(target, data, 0, at, &effect);
+    try std.testing.expectEqual(copy, effect);
+    try std.testing.expectEqual(win32.S_OK, vt.DragLeave(target));
+    effect = any;
+    _ = vt.DragOver(target, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+
+    // Not while a prompt is open: refused, and nothing read. One that
+    // opens after a drop was taken finds it dropped, and freed.
+    const given = TestDragData.given;
+    app.prompt_depth = 1;
+    effect = any;
+    _ = vt.DragEnter(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    try std.testing.expectEqual(given, TestDragData.given);
+    app.prompt_depth = 0;
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(copy, effect);
+    app.prompt_depth = 1;
+    testPump();
+    app.prompt_depth = 0;
+    try std.testing.expectEqual(0, a.dropped.items.len);
+    try std.testing.expectEqual(base + 6, Dropped.count);
+
+    // A drop taken and not yet pasted goes with the terminal's window;
+    // and a target that something still holds finds no terminal then.
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(copy, effect);
+    try std.testing.expectEqual(1, a.dropped.items.len);
+    target.surface = null;
+    effect = any;
+    _ = vt.DragEnter(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    effect = any;
+    _ = vt.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(none, effect);
+    try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
+    testPump();
+    try std.testing.expectEqual(base + 6, Dropped.count);
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+}
+
+test "win32: a terminal whose drop target cannot be registered has none" {
+    // The app's thread is taken to have OLE, and this one has not: the
+    // registration fails, and files come as WM_DROPFILES.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    app.ole_initialized = true;
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{a});
+    try std.testing.expect(a.drop_target == null);
+}
+
+test "win32: a terminal's window is a drop target of OLE's from its making to its end, with its window or without" {
+    // On a desktop of its own, without input methods, as other tests
+    // that have COM call into the thread (testHandoffWindow).
+    try testOnOwnDesktop(testDropRegistered, .{});
+}
+
+/// For `testDropRegistered`: the terminal to free while a drop reads its
+/// data.
+var test_drop_frees: ?*Surface = null;
+
+fn testDropRegistered() !void {
+    try std.testing.expect(win32.ImmDisableIME(0).toBool());
+    const alloc = std.testing.allocator;
+    const DropTarget = @import("DropTarget.zig");
+    const u = std.unicode.utf8ToUtf16LeStringLiteral;
+    // OLE outlives every window, as in `App.terminate`.
+    try std.testing.expect(win32.OleInitialize(null) >= 0);
+    defer win32.OleUninitialize();
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    app.ole_initialized = true;
+
+    // DRAGDROP_E_NOTREGISTERED and DRAGDROP_E_ALREADYREGISTERED (winerror.h).
+    const not_registered: win32.HRESULT = @bitCast(@as(u32, 0x80040100));
+    const already_registered: win32.HRESULT = @bitCast(@as(u32, 0x80040101));
+
+    // Each terminal is given one as it is made (`testPane`, as
+    // `Surface.create`, whose own call the txd scenario shows).
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    const target = a.drop_target orelse return error.TestUnexpectedResult;
+    try std.testing.expect(target.surface == a);
+    try std.testing.expect(b.drop_target != null and b.drop_target != target);
+    // OLE holds it, with the terminal: the window takes no second one.
+    try std.testing.expect(target.refs.load(.monotonic) >= 2);
+    try std.testing.expectEqual(already_registered, win32.RegisterDragDrop(a.hwnd, target));
+
+    // A terminal freed while its window stays, as when a frame cannot be
+    // destroyed (`destroyWindows`), takes its target back from OLE too,
+    // with what was dropped and not pasted; and one freed while a drop is
+    // reading its data, which COM lets happen, is not given the drop.
+    _ = target.vtable.AddRef(target);
+    defer target.release();
+    defer TestDragData.reset();
+    const data = &TestDragData.object;
+    const at: DropTarget.POINTL = .{ .x = 0, .y = 0 };
+    var effect: win32.DWORD = DropTarget.effect_copy;
+    TestDragData.text = u("kept, never pasted");
+    _ = target.vtable.Drop(target, data, 0, at, &effect);
+    try std.testing.expectEqual(DropTarget.effect_copy, effect);
+    try std.testing.expectEqual(1, a.dropped.items.len);
+
+    const a_hwnd = a.hwnd;
+    test_drop_frees = a;
+    TestDragData.during = struct {
+        fn f() void {
+            const surface = test_drop_frees orelse return;
+            test_drop_frees = null;
+            surface.app.surfaceDestroyed(surface);
+        }
+    }.f;
+    effect = DropTarget.effect_copy;
+    try std.testing.expectEqual(win32.S_OK, target.vtable.Drop(target, data, 0, at, &effect));
+    try std.testing.expectEqual(DropTarget.effect_none, effect);
+    try std.testing.expect(test_drop_frees == null);
+    try std.testing.expect(target.surface == null);
+    try std.testing.expectEqual(1, target.refs.load(.monotonic));
+    try std.testing.expect(win32.IsWindow(a_hwnd).toBool());
+    try std.testing.expectEqual(not_registered, win32.RevokeDragDrop(a_hwnd));
+    try std.testing.expectEqual(TestDragData.given, TestDragData.released);
+
+    // The window's end takes it back from OLE, and from the terminal.
+    const other = b.drop_target.?;
+    _ = other.vtable.AddRef(other);
+    defer other.release();
+    try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
+    try std.testing.expect(other.surface == null);
+    try std.testing.expectEqual(1, other.refs.load(.monotonic));
 }
 
 test "win32: a paste event lists the types the clipboard holds, and an empty or held clipboard is none" {

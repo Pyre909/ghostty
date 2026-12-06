@@ -79,6 +79,13 @@ pub fn readClipboardText(alloc: Allocator, hwnd: win32.HWND) !?[]u8 {
     // The handle belongs to the clipboard, not to us: it must not be freed,
     // and it is only valid until CloseClipboard.
     const mem = win32.GetClipboardData(win32.CF_UNICODETEXT) orelse return null;
+    return try utf8FromGlobal(alloc, mem);
+}
+
+/// UTF-8 for the CF_UNICODETEXT in the global block `mem`, which stays the
+/// caller's or the clipboard's: null when the block cannot be locked. The
+/// caller owns the result.
+pub fn utf8FromGlobal(alloc: Allocator, mem: win32.HGLOBAL) Allocator.Error!?[]u8 {
     const raw = win32.GlobalLock(mem) orelse return null;
     defer _ = win32.GlobalUnlock(mem);
 
