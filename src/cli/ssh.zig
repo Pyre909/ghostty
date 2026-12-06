@@ -287,14 +287,25 @@ pub fn run(alloc_gpa: Allocator) !u8 {
     const result = runInner(alloc_gpa, &opts, stderr);
 
     stderr.flush() catch {};
-    return result;
+    const code = try result;
+
+    // A Windows exit code is 32 bits, and the action's result that the
+    // caller exits with is 8, so a code past 255 would reach the shell cut
+    // down: 256 as 0, a success. Exit with it here instead. Nothing is
+    // left to do after this but the caller's exit.
+    if (comptime builtin.target.os.tag == .windows) {
+        if (code > std.math.maxInt(u8)) {
+            std.os.windows.ntdll.RtlExitUserProcess(code);
+        }
+    }
+    return @intCast(code);
 }
 
 fn runInner(
     gpa: Allocator,
     opts: *const Options,
     stderr: *std.Io.Writer,
-) !u8 {
+) !u32 {
     var arena = ArenaAllocator.init(gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -876,11 +887,11 @@ fn installRemoteTerminfo(
 /// environment. Otherwise, it replaces the environment entirely.
 ///
 /// Returns the child's exit code, or `128 + signum` if a signal killed it,
-/// matching shell convention.
+/// matching shell convention. On Windows the code is the whole 32 bits.
 fn childExec(
     argv: []const []const u8,
     environ_map: ?*const std.process.Environ.Map,
-) !u8 {
+) !u32 {
     var child = try std.process.spawn(global.io(), .{
         .argv = argv,
         .environ_map = environ_map,
@@ -888,8 +899,29 @@ fn childExec(
         .stdout = .inherit,
         .stderr = .inherit,
     });
+    return try childExitCode(global.io(), &child);
+}
 
-    const term = try child.wait(global.io());
+/// Wait for `child` to exit and return its exit code as `childExec`
+/// documents.
+fn childExitCode(io: std.Io, child: *std.process.Child) !u32 {
+    // The standard library's wait keeps the low 8 bits of a Windows exit
+    // code, so read the code from the process ourselves before its wait
+    // closes the handle. The wait then only cleans up.
+    const full: ?u32 = if (comptime builtin.target.os.tag == .windows) full: {
+        const k32 = internal_os.windows.exp.kernel32;
+        const process = child.id orelse break :full null;
+        if (k32.WaitForSingleObject(
+            process,
+            internal_os.windows.INFINITE,
+        ) != internal_os.windows.WAIT_OBJECT_0) break :full null;
+        var code: internal_os.windows.DWORD = 0;
+        if (k32.GetExitCodeProcess(process, &code) == internal_os.windows.FALSE) break :full null;
+        break :full code;
+    } else null;
+
+    const term = try child.wait(io);
+    if (full) |code| return code;
     return switch (term) {
         .exited => |rc| rc,
         .signal => |sig| @as(u8, 128) + @as(u8, @intCast(@min(@backingInt(sig), 127))),
@@ -901,6 +933,22 @@ fn parseTestArgs(alloc: Allocator, opts: *Options, line: []const u8) !void {
     var iter = try std.process.Args.IteratorGeneral(.{}).init(alloc, line);
     defer iter.deinit();
     try cli_args.parse(Options, alloc, opts, &iter);
+}
+
+test "childExitCode: a Windows exit code past 255 is whole" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const io = testing.io;
+
+    inline for (.{ 0, 7, 256, 3010, 65536 }) |want| {
+        var child = try std.process.spawn(io, .{
+            .argv = &.{ "cmd.exe", "/d", "/c", std.fmt.comptimePrint("exit {d}", .{want}) },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+        });
+        try testing.expectEqual(@as(u32, want), try childExitCode(io, &child));
+    }
 }
 
 test "findOnPath: PATH's directories only, never the current one" {
