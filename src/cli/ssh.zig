@@ -613,7 +613,9 @@ const Configuration = struct {
         var host: []const u8 = "";
         var port: []const u8 = "";
         var it = std.mem.tokenizeScalar(u8, stdout, '\n');
-        while (it.next()) |line| {
+        while (it.next()) |raw| {
+            // OpenSSH for Windows ends each line with CR LF.
+            const line = std.mem.trimEnd(u8, raw, "\r");
             const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
             const key = line[0..space];
             const value = line[space + 1 ..];
@@ -946,6 +948,21 @@ test "Configuration.parse: typical ssh -G output" {
     ;
     const result = Configuration.parse(arena.allocator(), stdout);
     try testing.expectEqualStrings("alice@example.com", result.?.destination);
+}
+
+test "Configuration.parse: CR LF line endings" {
+    // As OpenSSH for Windows prints them.
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const config = Configuration.parse(
+        arena.allocator(),
+        "host example\r\nuser alice\r\nhostname example.com\r\nport 22\r\n" ++
+            "requesttty auto\r\nsessiontype default\r\nstdinnull yes\r\n",
+    ).?;
+    try testing.expectEqualStrings("alice@example.com", config.destination);
+    try testing.expect(config.stdin_null);
+    try testing.expect(config.opensTerminal(false, true));
 }
 
 test "Configuration.parse: hostname before user" {
