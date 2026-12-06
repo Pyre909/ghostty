@@ -1315,7 +1315,9 @@ test "parseIntoField: tagged union missing tag" {
 /// to track the current CLI arg index.
 ///
 /// This also ignores any argument that starts with `+`. It assumes that
-/// actions were parsed out before this iterator was created.
+/// actions were parsed out before this iterator was created. Arguments
+/// after `--` are another program's, and none of them is ignored:
+/// `ghostty +ssh -- host chmod +x file` keeps its `+x`.
 pub fn ArgsIterator(comptime Iterator: type) type {
     return struct {
         const Self = @This();
@@ -1327,6 +1329,9 @@ pub fn ArgsIterator(comptime Iterator: type) type {
         /// The 0 value is used to indicate that we haven't read any
         /// values yet.
         index: usize = 0,
+
+        /// Whether `--` has been read.
+        after_separator: bool = false,
 
         pub fn deinit(self: *Self) void {
             if (@hasDecl(Iterator, "deinit")) {
@@ -1340,7 +1345,13 @@ pub fn ArgsIterator(comptime Iterator: type) type {
 
             // We ignore any argument that starts with "+". This is used
             // to indicate actions and are expected to be parsed out before
-            // this iterator is created.
+            // this iterator is created. Action detection stops at "--",
+            // so nothing after it is one.
+            if (self.after_separator) return value;
+            if (std.mem.eql(u8, value, "--")) {
+                self.after_separator = true;
+                return value;
+            }
             if (value.len > 0 and value[0] == '+') return self.next();
 
             return value;
@@ -1378,6 +1389,23 @@ test "ArgsIterator" {
     try testing.expectEqualStrings("--what", iter.next().?);
     try testing.expectEqualStrings("--a=42", iter.next().?);
     try testing.expectEqual(@as(?[]const u8, null), iter.next());
+    try testing.expectEqual(@as(?[]const u8, null), iter.next());
+}
+
+test "ArgsIterator keeps + arguments after --" {
+    const testing = std.testing;
+
+    const child = try std.process.Args.IteratorGeneral(.{}).init(
+        testing.allocator,
+        "+ssh --a=1 -- host chmod +x -- +y",
+    );
+    const Iter = ArgsIterator(@TypeOf(child));
+    var iter: Iter = .{ .iterator = child };
+    defer iter.deinit();
+
+    for ([_][]const u8{ "--a=1", "--", "host", "chmod", "+x", "--", "+y" }) |want| {
+        try testing.expectEqualStrings(want, iter.next().?);
+    }
     try testing.expectEqual(@as(?[]const u8, null), iter.next());
 }
 
