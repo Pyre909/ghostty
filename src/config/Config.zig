@@ -403,7 +403,8 @@ language: ?[:0]const u8 = null,
 /// Valid values:
 ///
 /// * `native` - Perform alpha blending in the native color space for the OS.
-///   On macOS this corresponds to Display P3, and on Linux it's sRGB.
+///   On macOS this corresponds to Display P3, and on Linux and Windows
+///   it's sRGB.
 ///
 /// * `linear` - Perform alpha blending in linear space. This will eliminate
 ///   the darkening artifacts around the edges of text that are very visible
@@ -575,14 +576,16 @@ language: ?[:0]const u8 = null,
 ///
 /// The first directory is the `themes` subdirectory of your Ghostty
 /// configuration directory. This is `$XDG_CONFIG_HOME/ghostty/themes` or
-/// `~/.config/ghostty/themes`.
+/// `~/.config/ghostty/themes`. On Windows, it is
+/// `%LOCALAPPDATA%\ghostty\themes` unless `XDG_CONFIG_HOME` is set.
 ///
 /// The second directory is the `themes` subdirectory of the Ghostty resources
 /// directory. Ghostty ships with a multitude of themes that will be installed
 /// into this directory. On macOS, this list is in the
 /// `Ghostty.app/Contents/Resources/ghostty/themes` directory. On Linux, this
 /// list is in the `share/ghostty/themes` directory (wherever you installed the
-/// Ghostty "share" directory.
+/// Ghostty "share" directory). On Windows, it is the `share\ghostty\themes`
+/// directory beside the `bin` directory that holds `ghostty.exe`.
 ///
 /// To see a list of available themes, run `ghostty +list-themes`.
 ///
@@ -1183,6 +1186,19 @@ palette: Palette = .{},
 /// command in a shell. This can be used to ensure our heuristics to choose the
 /// right mode are not used in case they are wrong. (Available since: 1.2.0)
 ///
+/// On Windows, the default is cmd.exe, as the `COMSPEC` environment
+/// variable names it; `SHELL` is not read. A command with arguments is not
+/// run by a shell there: Ghostty starts the program itself, and splits the
+/// value into arguments as a Windows program's command line is split, so
+/// double quotes keep spaces together, as in
+/// `"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo`. The `shell:` prefix
+/// does not change that. For what cmd.exe does with a command line (`%VAR%`,
+/// pipes, redirection), run it: `cmd.exe /c ...`. A name with no directory
+/// is looked up as Windows looks one up: Ghostty's own folder, the system
+/// folder and the Windows folder come before `PATH`. So `bash` is the one
+/// in the system folder, which starts WSL: give Git's or MSYS2's bash by
+/// its full path.
+///
 /// This command will be used for all new terminal surfaces, i.e. new windows,
 /// tabs, etc. If you want to run a command only for the first terminal surface
 /// created when Ghostty starts, use the `initial-command` configuration.
@@ -1396,9 +1412,9 @@ input: RepeatableReadableIO = .{},
 /// to be abnormal. This is used to show an error message when the process exits
 /// too quickly.
 ///
-/// On Linux, this must be paired with a non-zero exit code. On macOS, we allow
-/// any exit code because of the way shell processes are launched via the login
-/// command.
+/// On Linux and Windows, this must be paired with a non-zero exit code. On
+/// macOS, we allow any exit code because of the way shell processes are
+/// launched via the login command.
 @"abnormal-command-exit-runtime": u32 = 250,
 
 /// The size of the scrollback buffer in bytes. This also includes the active
@@ -1483,7 +1499,10 @@ input: RepeatableReadableIO = .{},
 ///   * `system` - Respect the system settings for when to show scrollbars.
 ///     On macOS, we only show scrollbars while actively scrolling or hovering
 ///     the gutter. If the system setting is set to "Always", the scrollbar
-///     will be shown when the mouse is over the gutter area.
+///     will be shown when the mouse is over the gutter area. On Windows,
+///     each terminal has a standard scroll bar at its side, which takes
+///     its width from the terminal. It is always shown, and disabled while
+///     there is nothing to scroll.
 ///
 ///   * `never` - Never show a scrollbar. You can still scroll using the mouse,
 ///     keybind actions, etc. but you will not have a visual UI widget showing
@@ -1504,9 +1523,9 @@ scrollbar: Scrollbar = .system,
 /// TODO: This can't currently be set!
 link: RepeatableLink = .{},
 
-/// Enable URL matching. URLs are matched on hover with control (Linux) or
-/// command (macOS) pressed and open using the default system application for
-/// the linked URL.
+/// Enable URL matching. URLs are matched on hover with control (Linux and
+/// Windows) or command (macOS) pressed and open using the default system
+/// application for the linked URL.
 ///
 /// The URL matcher is always lowest priority of any configured links (see
 /// `link`). If you want to customize URL matching, use `link` and disable this.
@@ -1625,7 +1644,8 @@ class: ?[:0]const u8 = null,
 /// The default is `inherit` except in special scenarios listed next. On macOS,
 /// if Ghostty can detect it is launched from launchd (double-clicked) or
 /// `open`, then it defaults to `home`. On Linux with GTK, if Ghostty can detect
-/// it was launched from a desktop launcher, then it defaults to `home`.
+/// it was launched from a desktop launcher, then it defaults to `home`. On
+/// Windows, it always defaults to `home`, the user's profile folder.
 ///
 /// The value of this must be an absolute path, a path prefixed with `~/`
 /// (the tilde will be expanded to the user's home directory), or
@@ -1892,6 +1912,17 @@ class: ?[:0]const u8 = null,
 /// do not support global shortcuts, like wlroots-based compositors e.g. Sway
 /// (see [upstream issue](https://github.com/emersion/xdg-desktop-portal-wlr/issues/240))
 /// and COSMIC.
+///
+/// On Windows, a global keybind is a system hotkey, which needs no
+/// permission. While Ghostty runs, it takes its keys from every program,
+/// Ghostty's own terminals included. Some keybinds cannot be one, among
+/// them: one whose keys another program has already registered, F12, a
+/// modifier on its own, Ctrl+Alt with a key that AltGr makes type a
+/// character on the keyboard layout, a character the layout types only
+/// with a modifier the keybind does not name, and one whose actions
+/// Ghostty does not perform on Windows. The log says which and why, and
+/// is written only to the standard error of `ghostty.exe`: to read it,
+/// start that program from a command prompt as `ghostty.exe 2> ghostty.log`.
 ///
 /// ## Chained Actions
 ///
@@ -2619,7 +2650,10 @@ keybind: Keybinds = .{},
 ///   primary selection that middle-click pastes. On macOS this is a separate
 ///   pasteboard private to Ghostty that the `paste_from_selection` action
 ///   (Paste Selection in the Edit menu) reads, so selecting text does not
-///   replace the contents of the system clipboard. (Available since: 1.4.0)
+///   replace the contents of the system clipboard. On Windows, which has
+///   no selection clipboard of its own, Ghostty keeps one in memory while
+///   it runs: `paste_from_selection` and a middle click read it, and no
+///   other program sees it. (Available since: 1.4.0)
 ///
 /// * `clipboard` - Copy text to the system clipboard only. Before 1.4.0 this
 ///   value copied to the selection clipboard as well; use `both` for that.
@@ -2654,7 +2688,10 @@ keybind: Keybinds = .{},
 ///
 /// Valid values:
 ///   * `primary-paste` - Paste from the selection clipboard on Linux.
-///      Does nothing on macOS.
+///      Does nothing on macOS. On Windows, pastes from the selection
+///      clipboard Ghostty keeps in memory. It holds what `copy-on-select`
+///      set to `primary` or `both` copied, or what a program wrote there
+///      with OSC 52 (see `clipboard-write`).
 ///   * `clipboard-paste` - Paste from the system clipboard.
 ///   * `ignore` - Do nothing, ignore the middle click.
 ///
@@ -2698,7 +2735,9 @@ keybind: Keybinds = .{},
 
 /// When this is true, the default configuration file paths will be loaded.
 /// The default configuration file paths are currently only the XDG
-/// config path ($XDG_CONFIG_HOME/ghostty/config.ghostty).
+/// config path ($XDG_CONFIG_HOME/ghostty/config.ghostty). On Windows, that
+/// is `%LOCALAPPDATA%\ghostty\config.ghostty` unless `XDG_CONFIG_HOME` is
+/// set.
 ///
 /// If this is false, the default configuration paths will not be loaded.
 /// This is targeted directly at using Ghostty from the CLI in a way
@@ -2726,6 +2765,12 @@ keybind: Keybinds = .{},
 /// On Linux, if this is `true`, Ghostty can delay quitting fully until a
 /// configurable amount of time has passed after the last window is closed.
 /// See the documentation of `quit-after-last-window-closed-delay`.
+///
+/// On Windows, this defaults to `false`, but Ghostty quits after its last
+/// window is closed all the same, unless a `global:` keybind for
+/// `new_window` or `toggle_quick_terminal` is in effect: without one,
+/// nothing could open a window again, and Ghostty has no icon in the
+/// notification area to quit it by. The delay applies there in both cases.
 @"quit-after-last-window-closed": bool = builtin.target.os.tag == .linux,
 
 /// Controls how long Ghostty will stay running after the last open surface has
@@ -2766,14 +2811,19 @@ keybind: Keybinds = .{},
 /// Ghostty will quit immediately after the last window is closed if
 /// `quit-after-last-window-closed` is `true`.
 ///
-/// Only implemented on Linux.
+/// Only implemented on Linux and Windows. On Windows, it also applies
+/// when Ghostty quits with `quit-after-last-window-closed` set to `false`
+/// (see that option).
 @"quit-after-last-window-closed-delay": ?Duration = null,
 
 /// This controls whether an initial window is created when Ghostty
 /// is run. Note that if `quit-after-last-window-closed` is `true` and
 /// `quit-after-last-window-closed-delay` is set, setting `initial-window` to
 /// `false` will mean that Ghostty will quit after the configured delay if no
-/// window is ever created. Only implemented on Linux and macOS.
+/// window is ever created. Only implemented on Linux, macOS and Windows.
+/// On Windows, windows saved by `window-save-state` are still opened, and
+/// with no window Ghostty quits as `quit-after-last-window-closed`
+/// describes.
 @"initial-window": bool = true,
 
 /// The duration that undo operations remain available. After this
@@ -3029,7 +3079,11 @@ keybind: Keybinds = .{},
 ///   * `none` - Do not do any automatic injection. You can still manually
 ///     configure your shell to enable the integration.
 ///
-///   * `detect` - Detect the shell based on the filename.
+///   * `detect` - Detect the shell based on the filename. On Windows, a
+///     name is matched in any case and with or without `.exe` for bash,
+///     nushell (`nu`), PowerShell (`pwsh`, `powershell`) and cmd; `fish`,
+///     `zsh` and `elvish` are matched only as written here. The `bash.exe`
+///     of the Windows system directory, which starts WSL, is left alone.
 ///
 ///   * `bash`, `cmd`, `elvish`, `fish`, `nushell`, `powershell`, `zsh` -
 ///     Use this specific shell injection scheme.
@@ -3413,7 +3467,8 @@ keybind: Keybinds = .{},
 ///    - On other systems this may have no effect at all.
 ///
 ///    On Windows, the window's taskbar button flashes until the window
-///    comes to the foreground.
+///    comes to the foreground, and shows a bell badge while a terminal
+///    in the window rings.
 ///
 ///  * `title` *(enabled by default)*
 ///
@@ -3441,8 +3496,7 @@ keybind: Keybinds = .{},
 /// On Windows, the file is played with Media Foundation: WAV, MP3, FLAC
 /// and AAC (`.m4a`) files play on a standard installation; Ogg Vorbis
 /// does not, and nothing plays on an N or KN edition without the Media
-/// Feature Pack. `~/` is not expanded on Windows: use a full path, or one
-/// relative to the configuration file.
+/// Feature Pack.
 ///
 /// Available since: 1.2.0 on GTK, 1.3.0 on macOS.
 @"bell-audio-path": ?Path = null,
@@ -4087,7 +4141,8 @@ term: []const u8 = "xterm-ghostty",
 /// Changing this value requires a full application restart to take effect.
 ///
 /// This is only supported on Linux, since this is the only platform
-/// where we have multiple options. On macOS, we always use `kqueue`.
+/// where we have multiple options. On macOS, we always use `kqueue`, and
+/// on Windows, I/O completion ports.
 ///
 /// Available since: 1.2.0
 @"async-backend": AsyncBackend = .auto,
@@ -7204,10 +7259,11 @@ pub const Keybinds = struct {
             );
 
             // Selection clipboard paste. On Windows the selection
-            // clipboard is the app's own and stays empty unless
-            // `copy-on-select` is set, whose default there is `none`,
-            // so there the key keeps the clipboard paste it was given
-            // above rather than pasting nothing.
+            // clipboard is the app's own and holds only what
+            // `copy-on-select`, whose default there is `none`, or a
+            // program's OSC 52 write put there, so there the key keeps
+            // the clipboard paste it was given above rather than, most
+            // often, pasting nothing.
             if (comptime builtin.target.os.tag != .windows) {
                 try self.set.put(
                     alloc,
@@ -9018,8 +9074,9 @@ pub const CopyOnSelect = enum {
     none,
 
     /// Copy on select is enabled, but goes to the selection clipboard: the
-    /// primary selection on Linux, or Ghostty's private selection pasteboard
-    /// on macOS. Nothing is copied if the runtime has no selection
+    /// primary selection on Linux, Ghostty's private selection pasteboard
+    /// on macOS, or the selection clipboard Ghostty keeps in memory on
+    /// Windows. Nothing is copied if the runtime has no selection
     /// clipboard. This is the default on Linux and macOS.
     primary,
 
