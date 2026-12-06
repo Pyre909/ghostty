@@ -661,6 +661,10 @@ pub fn park(self: *Window) void {
     TitleDialog.close(self);
     CommandPalette.close(self);
     TabOverview.close(self);
+    // The mark of a tab held over its bar too: out of the app's windows,
+    // the drag no longer finds this bar to take it off
+    // (`TabBar.Bar.clearMark`), and `undo` would show it again.
+    self.bar.drop_mark = null;
     for (self.tabs.items) |t| parkTerminals(t);
     _ = win32.ShowWindow(self.hwnd, win32.SW_HIDE);
     const index = std.mem.indexOfScalar(*Window, app.windows.items, self).?;
@@ -765,6 +769,59 @@ pub fn moveTabTo(self: *Window, index: usize, to: *Window) !Moved {
     }
     const result: Moved = if (kept > 0) .split else moved;
     return result;
+}
+
+/// Move the tab at `index`, whole, into `to`, another window that is
+/// shown and has tabs of its own, as its tab `at`, which it then shows:
+/// a tab dragged from this window's bar and dropped on that one's
+/// (`dropTabInto`), as on GTK a page dragged to another window's tab
+/// view is detached from one window and attached to the other
+/// (`tabViewPageDetached` and `tabViewPageAttached` in
+/// src/apprt/gtk/class/window.zig). What moves, what can fail and how a
+/// failure ends are `moveTabTo`'s.
+///
+/// The window's only tab may go, and its window then closes, as GTK's
+/// does once its tab view has no page (`tabViewNPages`): an empty tab is
+/// left in its place, as a window has before its first terminal
+/// (`createBare`), and the caller closes the window
+/// (`App.moveTabBetween`). It is made first, with the room `to` needs,
+/// and freed again if the tab stays; and if a terminal had to stay
+/// behind in a tab of its own (`keepLeftOut`), the window is not empty,
+/// and the empty tab goes instead.
+pub fn moveTabInto(self: *Window, index: usize, to: *Window, at: usize) !Moved {
+    assert(self != to and at <= to.tabs.items.len);
+    const alloc = self.app.core_app.alloc;
+    try to.tabs.ensureUnusedCapacity(alloc, 1);
+    const alone = self.tabs.items.len == 1;
+    if (alone) _ = try self.appendTab(alloc);
+    errdefer if (alone) freeTab(alloc, self.tabs.pop().?);
+    const t = self.tabs.items[index];
+    const from_dpi = dpiOf(self.app, self.hwnd);
+    const moved = try reparentTab(t, to.hwnd, self.hwnd);
+    errdefer comptime unreachable;
+    const kept = if (moved == .after_failure) self.keepLeftOut(t, index, to.hwnd) else 0;
+    if (alone and kept > 0) freeTab(alloc, self.tabs.pop().?);
+    to.linkTab(self.takeTab(index), at, from_dpi);
+    for (self.tabs.items[index..][0..kept]) |own| {
+        if (own != self.tab()) hideTab(own);
+    }
+    const result: Moved = if (kept > 0) .split else moved;
+    return result;
+}
+
+/// Put `t`, which another window gave up with its terminals already in
+/// this frame (`moveTabInto`), among this window's tabs at `index`, and
+/// show it: its terminals point back here and take this frame's scale if
+/// it is not `from_dpi`, the old frame's, before the layout sizes them,
+/// as in `adoptTab`. Room for it was made.
+fn linkTab(self: *Window, t: *Tab, index: usize, from_dpi: u32) void {
+    const dpi = dpiOf(self.app, self.hwnd);
+    var it = t.tree.iterator();
+    while (it.next()) |entry| {
+        entry.view.window = self;
+        if (dpi != from_dpi) entry.view.scaleChanged(std.math.lossyCast(u16, dpi));
+    }
+    self.relinkTab(t, index);
 }
 
 /// How `moveTabTo` moved a tab.
@@ -1050,8 +1107,9 @@ pub const Drop = struct {
 /// The tab at `index`, dragged out of the bar and dropped outside the
 /// window, moves to a new window as `move_tab_to_new_window` moves it, as
 /// GTK's tab bar lets a tab be dragged out; the new frame placed so that
-/// the label is where it was dropped (`placeForDrop`). Nothing for the
-/// window's only tab, nor for a window being torn down. At once whenever
+/// the label is where it was dropped (`placeForDrop`). The window's only
+/// tab takes its window there instead (`dropAlone`). Nothing for a window
+/// being torn down. At once whenever
 /// the core may be re-entered, whichever loop dispatched the release:
 /// `run`'s, a system modal loop, or the pump inside a terminal's teardown
 /// (`App.moveTabOut`); else, under a prompt or a core frame, recorded for
@@ -1059,7 +1117,8 @@ pub const Drop = struct {
 /// `clickTab` records a click (`App.requests`).
 pub fn dropTabOut(self: *Window, index: usize, drop: Drop) void {
     if (self.closing or self.app.terminating) return;
-    if (index >= self.tabs.items.len or self.tabs.items.len <= 1) return;
+    if (index >= self.tabs.items.len) return;
+    if (self.tabs.items.len <= 1) return self.dropAlone(drop);
     const t = self.tabs.items[index];
     if (self.app.canReenterCore()) return self.app.moveTabOut(self, index, drop);
     const from = t.focused orelse return;
@@ -1075,8 +1134,46 @@ pub fn dropTabOut(self: *Window, index: usize, drop: Drop) void {
     self.app.wakeup();
 }
 
-/// Move the frame, which `createBare` made and nobody has shown yet, for
-/// a tab dropped at `drop` (`dropTabOut`): the point of its client area
+/// The window's only tab, dragged out of the bar, which shows for one
+/// tab only with `window-show-tab-bar = always`, and dropped outside the
+/// window at `drop`: a window of its own is what it has, so the window
+/// goes there, its label under the pointer (`placeForDrop`), in place
+/// of a new window made for the tab and this one closed, which would
+/// look the same. Not a window that is
+/// maximized, which stays so, nor the quick terminal, placed by its own
+/// rule (`placeQuick`); and only where the core may be re-entered, as a
+/// move to a monitor of another DPI scales its terminals.
+fn dropAlone(self: *Window, drop: Drop) void {
+    if (!self.movesAlone()) return;
+    self.placeForDrop(drop);
+}
+
+/// Whether the window may be moved by its only tab now (`dropAlone`).
+pub fn movesAlone(self: *const Window) bool {
+    if (self.quick or win32.IsZoomed(self.hwnd).toBool()) return false;
+    return self.app.canReenterCore();
+}
+
+/// The tab at `index`, dragged out of the bar and dropped on the bar of
+/// `to`, another window, moves there as its tab `at`
+/// (`App.moveTabAcross`). Nothing for a window being torn down, nor
+/// while the core may not be re-entered, as under a prompt: the tab then
+/// stays where it is, as a press there stays a click
+/// (`TabBar.Bar.dragTo`). Unlike a move to a new window, it is not
+/// recorded for later: by then `to` may be gone, or its tabs others.
+pub fn dropTabInto(self: *Window, index: usize, to: *Window, at: usize) void {
+    if (self.closing or self.app.terminating) return;
+    if (index >= self.tabs.items.len) return;
+    if (!self.app.canReenterCore()) {
+        log.info("the tab is not moved to the other window: the core may not be re-entered now", .{});
+        return;
+    }
+    self.app.moveTabAcross(self, index, to, at);
+}
+
+/// Move the frame, which `createBare` made and nobody has shown yet, or
+/// which its only tab was dragged with (`dropAlone`), for a tab dropped
+/// at `drop` (`dropTabOut`): the point of its client area
 /// where the label was grabbed goes under the pointer, where the tab's
 /// label is when the bar shows (`dropRect`), on the monitor the pointer
 /// is on. Logged, and left where it is, if it cannot be.

@@ -12,8 +12,11 @@
 //! Windows Terminal and in Edge: once the pointer has moved past the
 //! system's drag threshold (`pastDragThreshold`), the tab follows it and
 //! the others make room (`Layout.dropIndex`), the tabs scrolling while it
-//! is held near either end (`Layout.autoScrollStep`); dropped outside the
-//! window, it moves to a new one (`Window.dropTabOut`). See `Drag`.
+//! is held near either end (`Layout.autoScrollStep`); dropped on another
+//! window's bar, it moves to that window (`Window.dropTabInto`), as a tab
+//! dropped on another window's AdwTabBar does; dropped anywhere else
+//! outside the window, it moves to a new one (`Window.dropTabOut`). See
+//! `Drag`.
 
 const std = @import("std");
 
@@ -24,6 +27,7 @@ const FrameColors = @import("FrameColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
 const ContextMenu = @import("ContextMenu.zig");
+const DragHandle = @import("DragHandle.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
 
@@ -61,6 +65,12 @@ pub const Bar = struct {
     /// pointer moves far enough with the button down; null without one.
     /// Ended by the release, and cancelled as `pressed` is.
     drag: ?Drag = null,
+    /// While a tab dragged from another window's bar is held over this
+    /// one: the place it would take among these tabs if dropped now, from
+    /// 0 to their count (`Layout.insertIndex`), where a mark is drawn
+    /// (`Layout.markRect`). Set and cleared by that drag (`markDrop`), and
+    /// cleared when these tabs change, which moves what it names.
+    drop_mark: ?usize = null,
     /// Whether the last left press was on the bar's empty part. A double
     /// click opens a tab only if both of its presses were there: its first
     /// press may have closed the last tab, leaving empty space under the
@@ -136,7 +146,8 @@ pub const Bar = struct {
         self.pressed = .none;
         self.middle = null;
         self.right = null;
-        self.endDrag();
+        self.endDrag(window);
+        self.drop_mark = null;
         self.rehover(window);
         self.placeEditor(window);
         self.invalidate();
@@ -158,7 +169,7 @@ pub const Bar = struct {
     /// label was grabbed is read after that, as showing the tab may have
     /// scrolled it, and kept within it.
     fn pressTab(self: *Bar, window: *Window, hwnd: win32.HWND, index: usize, at: win32.POINT) void {
-        self.endDrag();
+        self.endDrag(window);
         if (window.closing or window.app.terminating) return;
         if (index >= window.tabs.items.len) return;
         const l = layoutOf(window, hwnd);
@@ -204,15 +215,55 @@ pub const Bar = struct {
             window.reorderTab(d.index, to);
             d.index = to;
         }
+        self.markDrop(window, hwnd);
         self.invalidate();
+    }
+
+    /// Show, in the bar of another window that the dragged tab is held
+    /// over, where it would go if dropped now (`drop_mark`), as `drop`
+    /// would place it; and take the mark off the bar it has left. No bar
+    /// is marked while the core may not be re-entered: a drop then moves
+    /// nothing (`Window.dropTabInto`).
+    fn markDrop(self: *Bar, window: *Window, hwnd: win32.HWND) void {
+        const d = if (self.drag) |*d| d else return;
+        var screen = d.pointer;
+        const to: ?*Window = to: {
+            if (!d.active or !window.app.canReenterCore()) break :to null;
+            if (!win32.ClientToScreen(hwnd, &screen).toBool()) break :to null;
+            const w = barAt(window.app, screen) orelse break :to null;
+            break :to if (w == window) null else w;
+        };
+        const over: ?win32.HWND = if (to) |w| w.bar.hwnd else null;
+        if (d.over != over) clearMark(window.app, d.over);
+        d.over = over;
+        if (to) |w| w.bar.setMark(insertAt(w, screen));
+    }
+
+    /// Mark the place `mark` (`drop_mark`), or none, drawn again if it
+    /// changed.
+    fn setMark(self: *Bar, mark: ?usize) void {
+        if (self.drop_mark == mark) return;
+        self.drop_mark = mark;
+        self.invalidate();
+    }
+
+    /// Take the mark off the bar `over`, if it is still a window's: found
+    /// among the app's windows by its handle, which is never followed, as
+    /// that window may have closed since the mark was set.
+    fn clearMark(app: *App, over: ?win32.HWND) void {
+        const hwnd = over orelse return;
+        for (app.windows.items) |w| {
+            if (w.bar.hwnd == hwnd) w.bar.setMark(null);
+        }
     }
 
     /// The drag's timer: with the pointer held near either end of tabs
     /// that do not all fit, they scroll (`Layout.autoScrollStep`), and the
     /// dragged tab finds its place among those that come into view.
     fn autoScroll(self: *Bar, window: *Window, hwnd: win32.HWND) void {
-        const d = self.drag orelse return self.endDrag();
-        if (!d.active) return self.endDrag();
+        const d = self.drag orelse return self.endDrag(window);
+        if (!d.active) return self.endDrag(window);
+        if (d.over) |over| return self.scrollOver(window, hwnd, over);
         const l = layoutOf(window, hwnd);
         const scroll = std.math.clamp(l.scroll + l.autoScrollStep(d.pointer.x, d.pointer.y), 0, l.max_scroll);
         if (scroll == l.scroll) return;
@@ -223,15 +274,67 @@ pub const Bar = struct {
         self.rehover(window);
     }
 
+    /// A tick of the drag's timer with the tab held over `over`, another
+    /// window's bar: that bar's tabs scroll, as this one's do under a
+    /// drag of its own (`autoScroll`), so that a place among tabs that do
+    /// not all fit can be reached, and the mark follows them. `over` is
+    /// looked for among the bars there are, as `clearMark` looks for it.
+    fn scrollOver(self: *Bar, window: *Window, hwnd: win32.HWND, over: win32.HWND) void {
+        const d = self.drag orelse return;
+        const to: *Window = for (window.app.windows.items) |w| {
+            if (w.bar.hwnd == over) break w;
+        } else return;
+        var at = d.pointer;
+        if (!win32.ClientToScreen(hwnd, &at).toBool() or !win32.ScreenToClient(over, &at).toBool()) return;
+        const l = layoutOf(to, over);
+        const scroll = std.math.clamp(l.scroll + l.autoScrollStep(at.x, at.y), 0, l.max_scroll);
+        if (scroll == l.scroll) return;
+        to.bar.scroll = scroll;
+        to.bar.wheel_rem = 0;
+        to.bar.rehover(to);
+        to.bar.invalidate();
+        self.markDrop(window, hwnd);
+    }
+
     /// The left button came up at `at`, ending a drag that began: in
-    /// place, or, released outside the window, with its tab moved to a
-    /// new one (`Window.dropTabOut`), the label where it was grabbed.
+    /// place; or, released over another window's bar, with its tab moved
+    /// to that window, where it was dropped among its tabs
+    /// (`Window.dropTabInto`); or, released anywhere else outside the
+    /// window, with its tab moved to a new one (`Window.dropTabOut`), the
+    /// label where it was grabbed. Another window's bar comes first: that
+    /// window may lie over this one, and its bar is then what the pointer
+    /// is over, though the point is inside this frame.
     fn drop(window: *Window, hwnd: win32.HWND, d: Drag, at: win32.POINT) void {
         var screen = at;
         if (!win32.ClientToScreen(hwnd, &screen).toBool()) return;
+        if (barAt(window.app, screen)) |to| if (to != window) {
+            return window.dropTabInto(d.index, to, insertAt(to, screen));
+        };
         const frame = visibleBounds(window.hwnd) orelse return;
         if (contains(frame, screen.x, screen.y)) return;
         window.dropTabOut(d.index, .{ .at = screen, .grab = d.grab });
+    }
+
+    /// The window of `app` whose bar is what shows at `at`, on the
+    /// screen: none where another window, of this program or any other,
+    /// covers the bar, nor for a window being closed.
+    fn barAt(app: *App, at: win32.POINT) ?*Window {
+        const under = DragHandle.windowAt(at) orelse return null;
+        for (app.windows.items) |w| {
+            if (w.bar.hwnd != under) continue;
+            if (w.closing or !w.barShown()) return null;
+            return w;
+        }
+        return null;
+    }
+
+    /// Where among `to`'s tabs a tab dropped at `at`, on the screen, goes
+    /// (`Layout.insertIndex`); at the end if the bar cannot be measured.
+    fn insertAt(to: *Window, at: win32.POINT) usize {
+        const hwnd = to.bar.hwnd orelse return to.tabs.items.len;
+        var client = at;
+        if (!win32.ScreenToClient(hwnd, &client).toBool()) return to.tabs.items.len;
+        return layoutOf(to, hwnd).insertIndex(client.x);
     }
 
     /// The capture was taken away: the button will come up unseen, so a
@@ -241,16 +344,18 @@ pub const Bar = struct {
     /// the drag then ends where it is.
     fn cancelDrag(self: *Bar, window: *Window) void {
         const d = self.drag orelse return;
-        self.endDrag();
+        self.endDrag(window);
         if (!d.active or !window.app.canReenterCore()) return;
         if (d.index >= window.tabs.items.len or d.from >= window.tabs.items.len) return;
         window.reorderTab(d.index, d.from);
     }
 
-    /// End a press or a drag where it is, and stop the drag's timer.
-    fn endDrag(self: *Bar) void {
+    /// End a press or a drag where it is, stop the drag's timer, and take
+    /// its mark off another window's bar (`markDrop`).
+    fn endDrag(self: *Bar, window: *Window) void {
         const d = self.drag orelse return;
         self.drag = null;
+        clearMark(window.app, d.over);
         if (!d.active) return;
         if (self.hwnd) |hwnd| _ = win32.KillTimer(hwnd, drag_timer);
         // Drawn again without the tab under the pointer.
@@ -337,8 +442,9 @@ pub const Bar = struct {
 /// (`Bar.dragTo`): the tab is drawn under the pointer, held where it was
 /// grabbed, and the others make room as it passes them. The bar holds the
 /// mouse capture throughout, as for any press. Released inside the window
-/// the tab stays where it is; outside, it moves to a new window
-/// (`Bar.drop`). A capture taken away puts it back (`Bar.cancelDrag`).
+/// the tab stays where it is; over another window's bar, it moves to that
+/// window; elsewhere outside, to a new window (`Bar.drop`). A capture
+/// taken away puts it back (`Bar.cancelDrag`).
 pub const Drag = struct {
     /// The tab's index now: the drag moves it (`Window.reorderTab`).
     index: usize,
@@ -355,6 +461,10 @@ pub const Drag = struct {
     pointer: win32.POINT,
     /// Whether the pointer went past the threshold: the tab follows it.
     active: bool = false,
+    /// The bar of another window that the tab is held over, which shows
+    /// where it would go (`Bar.markDrop`); only compared with the bars
+    /// there are, as its window may close under the drag.
+    over: ?win32.HWND = null,
 };
 
 /// The frame `hwnd` as it shows on the screen, for whether a drop is
@@ -646,7 +756,7 @@ pub fn wndProc(
             if (wparam & win32.MK_LBUTTON != 0) {
                 bar.dragTo(window, hwnd, pointAt(lparam));
             } else {
-                bar.endDrag();
+                bar.endDrag(window);
             }
             return 0;
         },
@@ -691,7 +801,7 @@ pub fn wndProc(
             if (msg == win32.WM_LBUTTONDBLCLK and label != null and label == first_on_label) {
                 const index = tabAt(at).?;
                 bar.pressed = .none;
-                bar.endDrag();
+                bar.endDrag(window);
                 const l = layoutOf(window, hwnd);
                 TabTitleEditor.begin(window, index, labelIn(l.m, l.tabRect(index)));
                 return 0;
@@ -705,7 +815,7 @@ pub fn wndProc(
                     window.clickTab(index);
                     bar.pressTab(window, hwnd, index, pointAt(lparam));
                 },
-                else => bar.endDrag(),
+                else => bar.endDrag(window),
             }
             return 0;
         },
@@ -718,7 +828,7 @@ pub fn wndProc(
             const pressed = bar.pressed;
             const drag = bar.drag;
             bar.pressed = .none;
-            bar.endDrag();
+            bar.endDrag(window);
             if (win32.GetCapture() == hwnd and bar.middle == null and bar.right == null) _ = win32.ReleaseCapture();
             // A drag is no click: its press already showed the tab.
             if (drag) |d| if (d.active) {
@@ -824,7 +934,7 @@ pub fn wndProc(
         },
 
         win32.WM_DESTROY => {
-            bar.endDrag();
+            bar.endDrag(window);
             bar.release();
             // Nothing draws into, or places, a destroyed window.
             bar.hwnd = null;
@@ -980,6 +1090,9 @@ fn draw(window: *Window, hwnd: win32.HWND, mem: win32.HDC, client: RECT, colors:
         drawTab(window, mem, l, window.tabs.items[d.index], r, d.index == window.selected, .tab, colors);
     }
 
+    // Where a tab held over this bar from another window's would go.
+    if (window.bar.drop_mark) |index| fill(mem, l.markRect(index), colors.text);
+
     // Over any tab scrolled under it.
     var plus = l.plusRect();
     fill(mem, plus, if (window.bar.hover == .plus) colors.hover else colors.bar);
@@ -1048,6 +1161,9 @@ pub const Metrics = struct {
     /// How near either end of the tabs a dragged tab's pointer scrolls
     /// them (`Layout.autoScrollStep`).
     edge: i32,
+    /// How wide the mark is that shows where a tab from another window
+    /// would go (`Layout.markRect`).
+    mark: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -1058,6 +1174,7 @@ pub const Metrics = struct {
             .close = scale(16, dpi),
             .pad = scale(8, dpi),
             .edge = scale(32, dpi),
+            .mark = scale(2, dpi),
         };
     }
 
@@ -1160,6 +1277,33 @@ pub const Layout = struct {
         const left = self.dragLeft(grab, x) + self.scroll;
         const place: i64 = @divFloor(left + @divTrunc(tab, 2), tab);
         return @intCast(std.math.clamp(place, 0, @as(i64, @intCast(self.count - 1))));
+    }
+
+    /// The index a tab from another window, dropped with the pointer at
+    /// `x`, takes among the `count` tabs here, from 0 to `count`, the
+    /// end: before the tab whose left half the pointer is over, after the
+    /// one whose right half it is over, and at the end from the "+"
+    /// button on. By the pointer alone: where the tab was grabbed is a
+    /// distance in its own bar, whose tabs may be wider or narrower than
+    /// these, so that it would put the tab to one side of the pointer,
+    /// and out of reach of an end of this bar.
+    pub fn insertIndex(self: Layout, x: i32) usize {
+        if (x >= self.tabsEnd()) return self.count;
+        const tab = @max(1, self.tab);
+        const at: i64 = @as(i64, x) + self.scroll;
+        const place = @divFloor(at + @divTrunc(tab, 2), tab);
+        return @intCast(std.math.clamp(place, 0, @as(i64, @intCast(self.count))));
+    }
+
+    /// The mark for a tab from another window held over the bar, to go
+    /// in at `index` (`insertIndex`): a line the bar's height, centred on
+    /// the left edge of the tab now there, or on the end of the last, and
+    /// kept whole within the part of the bar the tabs show in.
+    pub fn markRect(self: Layout, index: usize) RECT {
+        const at = @as(i32, @intCast(@min(index, self.count))) * self.tab - self.scroll;
+        const last = @max(0, self.tabsEnd() - self.m.mark);
+        const left = std.math.clamp(at - @divTrunc(self.m.mark, 2), 0, last);
+        return .{ .left = left, .top = 0, .right = left + self.m.mark, .bottom = self.m.height };
     }
 
     /// How far, at each tick of a drag's timer, the tabs scroll with the
@@ -1424,6 +1568,61 @@ test "win32: a dragged tab goes to the place it covers the most of" {
     try testing.expectEqual(0, Layout.init(m, 3, 0, 0).dropIndex(10, 500));
     try testing.expectEqual(0, Layout.init(m, 3, 0, 0).dragLeft(10, 500));
     try testing.expectEqual(0, Layout.init(m, 0, 500, 0).dropIndex(10, 500));
+}
+
+test "win32: a tab from another window goes in where the pointer is dropped" {
+    // Among tabs it is not one of: any place from the first to after the
+    // last, before a tab from over its left half and after it from over
+    // its right half, whatever the width of the tabs it came from.
+    const testing = std.testing;
+    const l: Layout = .init(.init(96), 3, 800, 0);
+    try testing.expectEqual(220, l.tab);
+    try testing.expectEqual(0, l.insertIndex(0));
+    try testing.expectEqual(0, l.insertIndex(109));
+    try testing.expectEqual(1, l.insertIndex(110));
+    try testing.expectEqual(1, l.insertIndex(220 + 109));
+    try testing.expectEqual(2, l.insertIndex(220 + 110));
+    try testing.expectEqual(2, l.insertIndex(440 + 109));
+    try testing.expectEqual(3, l.insertIndex(440 + 110));
+    // No further than the end, nor before the first.
+    try testing.expectEqual(3, l.insertIndex(5000));
+    try testing.expectEqual(0, l.insertIndex(-3000));
+    // Narrow tabs, as in a window with many: the end is reached from
+    // the "+" button on, and the first place at the left edge.
+    const narrow: Layout = .init(.init(96), 10, 800, 0);
+    try testing.expectEqual(76, narrow.tab);
+    try testing.expectEqual(10, narrow.insertIndex(799));
+    try testing.expectEqual(10, narrow.insertIndex(760));
+    try testing.expectEqual(0, narrow.insertIndex(37));
+    try testing.expectEqual(1, narrow.insertIndex(38));
+    // Tabs that fill the bar: the last one's left half is still before
+    // it, and the "+" after it.
+    const full: Layout = .init(.init(96), 12, 800, 0);
+    try testing.expectEqual(72, full.tab);
+    try testing.expectEqual(766, full.plusRect().left);
+    try testing.expectEqual(11, full.insertIndex(765));
+    try testing.expectEqual(12, full.insertIndex(766));
+    // Scrolled tabs count from where they are.
+    const scrolled: Layout = .init(.init(96), 12, 800, 90);
+    try testing.expectEqual(72, scrolled.tab);
+    try testing.expectEqual(90, scrolled.scroll);
+    try testing.expectEqual(1, scrolled.insertIndex(0));
+    try testing.expectEqual(2, scrolled.insertIndex(30));
+    try testing.expectEqual(12, scrolled.insertIndex(5000));
+    // No tab yet, as in a bar with nothing to measure: the first place.
+    const none: Layout = .init(.init(96), 0, 800, 0);
+    try testing.expectEqual(0, none.insertIndex(400));
+
+    // The mark for a place: 2 px at 96 DPI, centred on that tab's left
+    // edge, and whole inside the tabs' part of the bar at either end.
+    try testing.expectEqual(RECT{ .left = 0, .top = 0, .right = 2, .bottom = 34 }, l.markRect(0));
+    try testing.expectEqual(RECT{ .left = 219, .top = 0, .right = 221, .bottom = 34 }, l.markRect(1));
+    try testing.expectEqual(RECT{ .left = 658, .top = 0, .right = 660, .bottom = 34 }, l.markRect(3));
+    try testing.expectEqual(l.markRect(3), l.markRect(9));
+    // Scrolled: where that tab is now; and at the end, short of the "+".
+    try testing.expectEqual(RECT{ .left = 53, .top = 0, .right = 55, .bottom = 34 }, scrolled.markRect(2));
+    try testing.expectEqual(RECT{ .left = 764, .top = 0, .right = 766, .bottom = 34 }, scrolled.markRect(12));
+    try testing.expectEqual(3, Metrics.init(144).mark);
 }
 
 test "win32: a dragged tab held near an end of the bar scrolls the tabs" {

@@ -397,8 +397,8 @@ pub var test_window_at: if (builtin.is_test) ?*const fn (POINT) ?win32.HWND else
     if (builtin.is_test) null else {};
 
 /// The window at `at`, on the screen: WindowFromPoint's, or the tests'
-/// (`test_window_at`).
-fn windowAt(at: POINT) ?win32.HWND {
+/// (`test_window_at`). For a dragged tab's drop too (`TabBar.Bar.drop`).
+pub fn windowAt(at: POINT) ?win32.HWND {
     if (builtin.is_test) if (test_window_at) |answer| return answer(at);
     return win32.WindowFromPoint(at);
 }

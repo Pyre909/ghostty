@@ -5499,33 +5499,81 @@ pub const App = struct {
         _ = self.reportMove(focused.hwnd, self.moveTabAt(old, index, drop));
     }
 
+    /// A tab dragged out of `old`'s bar, the one at `index`, dropped on
+    /// the bar of `to`, another window, at its place `at`
+    /// (`Window.dropTabInto`), where the core may be re-entered. Moved at
+    /// once, its failure told as `moveTabOut` tells one. Nothing while the
+    /// tab's focused terminal is closing, as there.
+    pub fn moveTabAcross(self: *App, old: *Window, index: usize, to: *Window, at: usize) void {
+        const focused = old.tabs.items[index].focused orelse return;
+        if (focused.closing) {
+            log.info("the tab is not moved to the other window: its terminal is closing", .{});
+            return;
+        }
+        _ = self.reportMove(focused.hwnd, self.moveTabBetween(old, index, to, at));
+    }
+
+    /// Move the tab at `index` in `old` into `to`, another window, as its
+    /// tab `at`, or its last if `to` has fewer; `to` shows it and comes
+    /// forward, as the window a pane is dropped in does (`movePane`). If
+    /// it was `old`'s only tab, `old` closes, as a window closes whose
+    /// last pane moved away (`closeEmptied`), and as GTK closes a window
+    /// whose tab view has no page left (`tabViewNPages` in
+    /// src/apprt/gtk/class/window.zig).
+    ///
+    /// Refused, logged, for a window that is closing, and between a frame
+    /// that is transparent and one that is not, whose terminals present
+    /// as their frame does (`Surface.renderTarget`), as a pane moves only
+    /// between frames of one kind (`movePane`). On an error nothing has
+    /// changed (`Window.moveTabInto`). Null when nothing was moved and
+    /// nothing failed.
+    fn moveTabBetween(self: *App, old: *Window, index: usize, to: *Window, at: usize) !?Window.Moved {
+        _ = self;
+        if (old == to) return null;
+        if (old.closing or to.closing) {
+            log.info("the tab is not moved to the other window: a window is closing", .{});
+            return null;
+        }
+        if (old.transparent != to.transparent) {
+            log.info("the tab is not moved to the other window: one window is transparent, the other is not", .{});
+            return null;
+        }
+        const moved = try old.moveTabInto(index, to, @min(at, to.tabs.items.len));
+        errdefer comptime unreachable;
+        // A title prompt over `old` for a terminal of the tab closes.
+        TitleDialog.followMove(old);
+        if (old.tab().tree.isEmpty()) closeEmptied(old);
+        _ = to.present();
+        return moved;
+    }
+
     /// Tell the user, in a notice owned by the window of `owner`, the moved
-    /// tab's terminal, if moving a tab to a new window failed (`result`),
-    /// or failed partway and was finished instead (`Window.Moved`); whether
-    /// the tab moved.
+    /// tab's terminal, if moving a tab to a new window, or to another one
+    /// (`moveTabAcross`), failed (`result`), or failed partway and was
+    /// finished instead (`Window.Moved`); whether the tab moved.
     fn reportMove(self: *App, owner: win32.HWND, result: anyerror!?Window.Moved) bool {
         const maybe = result catch |err| {
-            log.err("failed to move a tab to a new window err={}", .{err});
-            notice(self, owner, L("Ghostty could not move the tab to a new window."));
+            log.err("failed to move a tab to another window err={}", .{err});
+            notice(self, owner, L("Ghostty could not move the tab to another window."));
             return false;
         };
         const moved = maybe orelse return false;
         switch (moved) {
             .whole => {},
             .after_failure => {
-                log.err("a tab was moved to a new window after its move failed and could not be undone", .{});
+                log.err("a tab was moved to another window after its move failed and could not be undone", .{});
                 notice(
                     self,
                     owner,
-                    L("Moving the tab to a new window failed partway and could not be undone, so the tab was moved anyway."),
+                    L("Moving the tab to another window failed partway and could not be undone, so the tab was moved anyway."),
                 );
             },
             .split => {
-                log.err("a tab was moved to a new window after its move failed, but a terminal stayed behind", .{});
+                log.err("a tab was moved to another window after its move failed, but a terminal stayed behind", .{});
                 notice(
                     self,
                     owner,
-                    L("Moving the tab to a new window failed partway: the tab was moved, but a terminal that could not move stays in the window it was in, in a tab of its own."),
+                    L("Moving the tab to another window failed partway: the tab was moved, but a terminal that could not move stays in the window it was in, in a tab of its own."),
                 );
             },
         }
@@ -14897,7 +14945,8 @@ test "win32: a tab dropped outside its window moves to a new one" {
     // point where its label was grabbed is under the pointer, as far as
     // the work area allows. Under a prompt the move is recorded, naming
     // the tab's focused terminal, and made by `run`; a press there stays
-    // a click, which drops nothing. A window's only tab stays.
+    // a click, which drops nothing. A window's only tab takes its window
+    // to the drop.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -15017,26 +15066,78 @@ test "win32: a tab dropped outside its window moves to a new one" {
     try std.testing.expectEqual(3, app.windows.items.len);
     try testTabOrder(window, &.{ a, d });
 
-    // A window's only tab, with its bar shown, dragged out: it stays, at
-    // once and under a prompt alike.
+    // A window's only tab, with its bar shown, dragged out: it has a
+    // window of its own already, which goes where it was dropped, placed
+    // as a new one is; under a prompt it stays where it is. No window is
+    // made either way, and nothing is recorded.
     app.config.@"window-show-tab-bar" = .always;
     try std.testing.expect(d.destroy());
     window.relayout();
     try std.testing.expect(shown(bar));
-    a.core_state = .live;
-    defer a.core_state = .none;
-    for ([_]u32{ 0, 1 }) |prompt| {
+    for ([_]u32{ 1, 0 }) |prompt| {
+        var before: win32.RECT = undefined;
+        try std.testing.expect(win32.GetWindowRect(window.hwnd, &before).toBool());
         _ = win32.SendMessageW(bar, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(40, 10));
         testDragTo(bar, 40, below);
         try std.testing.expect(window.bar.drag.?.active);
+        var to: win32.POINT = .{ .x = 40, .y = below };
+        try std.testing.expect(win32.ClientToScreen(bar, &to).toBool());
         app.prompt_depth = prompt;
+        // Under the prompt its core counts as live, so that a move to a
+        // new window could be recorded for it, as c's was: none is.
+        // Not at once, where the window moves and its layout would
+        // reach the core this test has not made.
+        if (prompt != 0) a.core_state = .live;
         _ = win32.SendMessageW(bar, win32.WM_LBUTTONUP, 0, testPoint(40, below));
+        a.core_state = .none;
         app.prompt_depth = 0;
         try std.testing.expectEqual(0, app.requests.items.len);
         try std.testing.expectEqual(3, app.windows.items.len);
         try testTabOrder(window, &.{a});
         try std.testing.expect(a.window == window);
+        var after: win32.RECT = undefined;
+        try std.testing.expect(win32.GetWindowRect(window.hwnd, &after).toBool());
+        if (prompt != 0) {
+            try std.testing.expectEqual(before, after);
+            continue;
+        }
+        var client: win32.POINT = .{ .x = 0, .y = 0 };
+        try std.testing.expect(win32.ClientToScreen(window.hwnd, &client).toBool());
+        const work = (Window.monitorInfo(win32.MonitorFromPoint(to, win32.MONITOR_DEFAULTTONEAREST)) orelse
+            return error.TestUnexpectedResult).rcWork;
+        // Where the drop puts a frame of this size, which is not where
+        // it was: and it is there, so placing it again moves nothing.
+        const want = Window.dropRect(before, .{
+            .x = before.left + (client.x - after.left),
+            .y = before.top + (client.y - after.top),
+        }, .{ .at = to, .grab = .{ .x = 40, .y = 10 } }, work);
+        try std.testing.expect(!std.meta.eql(want, before));
+        try std.testing.expectEqual(want, after);
     }
+
+    // Maximized, it stays so, where it is: a frame kept inside the work
+    // area may be put where it is already, so what is asked is whether
+    // it may move at all, as well as that it did not.
+    try std.testing.expect(window.movesAlone());
+    app.prompt_depth = 1;
+    try std.testing.expect(!window.movesAlone());
+    app.prompt_depth = 0;
+    // Nor the quick terminal, which has its own place.
+    window.quick = true;
+    try std.testing.expect(!window.movesAlone());
+    window.quick = false;
+    try std.testing.expect(window.movesAlone());
+    _ = win32.ShowWindow(window.hwnd, win32.SW_MAXIMIZE);
+    try std.testing.expect(!window.movesAlone());
+    var zoomed: win32.RECT = undefined;
+    try std.testing.expect(win32.GetWindowRect(window.hwnd, &zoomed).toBool());
+    _ = win32.SendMessageW(bar, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(40, 10));
+    testDragTo(bar, 40, 5000);
+    _ = win32.SendMessageW(bar, win32.WM_LBUTTONUP, 0, testPoint(40, 5000));
+    var still: win32.RECT = undefined;
+    try std.testing.expect(win32.GetWindowRect(window.hwnd, &still).toBool());
+    try std.testing.expectEqual(zoomed, still);
+    try std.testing.expect(win32.IsZoomed(window.hwnd).toBool());
 }
 
 test "win32: a tab dropped just past its window's visible edge moves out" {
@@ -15108,6 +15209,641 @@ test "win32: a tab dropped just past its window's visible edge moves out" {
     try std.testing.expectEqual(2, app.windows.items.len);
     try std.testing.expect(b.window == app.windows.items[1]);
     try testTabOrder(window, &.{a});
+}
+
+test "win32: a tab dropped on another window's bar moves to that window, where it was dropped" {
+    // Released over another window's bar, a dragged tab leaves its window
+    // for that one, among its tabs where it was dropped, shown there with
+    // the focus, and no window is made. A window's only tab goes the same
+    // way, and its window closes. Under a prompt, into a window that is
+    // closing or of the other kind, or with its terminal closing, it
+    // stays; and if its terminals cannot change frames, everything is as
+    // it was.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    // one: a, b, c. two: x, y.
+    const one = try testFrame(&app);
+    testResize(one, 800, 300);
+    const a = try testPane(&app, one);
+    one.tab().tree = try .init(alloc, a);
+    one.tab().focused = a;
+    const c = try testTab(&app, one);
+    const b = try testTab(&app, one);
+    _ = win32.ShowWindow(one.hwnd, win32.SW_SHOWNOACTIVATE);
+    one.relayout();
+    const two = try testFrame(&app);
+    testResize(two, 800, 300);
+    const x = try testPane(&app, two);
+    two.tab().tree = try .init(alloc, x);
+    two.tab().focused = x;
+    const y = try testTab(&app, two);
+    _ = win32.ShowWindow(two.hwnd, win32.SW_SHOWNOACTIVATE);
+    two.relayout();
+    try testTabOrder(one, &.{ a, b, c });
+    try testTabOrder(two, &.{ x, y });
+    const bar2 = two.bar.hwnd.?;
+    const tab = testBarLayout(two).tab;
+
+    // The window under the pointer, in place of WindowFromPoint's.
+    const Under = struct {
+        var hwnd: ?win32.HWND = null;
+        fn at(_: win32.POINT) ?win32.HWND {
+            return hwnd;
+        }
+    };
+    DragHandle.test_window_at = &Under.at;
+    defer DragHandle.test_window_at = null;
+    Under.hwnd = bar2;
+    defer _ = win32.ReleaseCapture();
+    // What would be brought to the foreground, in place of doing it.
+    Window.test_foreground = &ForegroundSeen.seen;
+    defer Window.test_foreground = null;
+    ForegroundSeen.last = null;
+
+    // The tab at `index` of `from`, pressed 40 px in, dragged, and
+    // released over the client point `at`, 10 of the bar `over`, with
+    // `prompt` prompts open by then.
+    const Drag = struct {
+        fn drop(from: *Window, index: usize, over: win32.HWND, at: i32, prompt: u32) !void {
+            const bar = from.bar.hwnd.?;
+            const press: i32 = @as(i32, @intCast(index)) * testBarLayout(from).tab + 40;
+            var p: win32.POINT = .{ .x = at, .y = 10 };
+            try std.testing.expect(win32.ClientToScreen(over, &p).toBool());
+            try std.testing.expect(win32.ScreenToClient(bar, &p).toBool());
+            _ = win32.SendMessageW(bar, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(press, 10));
+            testDragTo(bar, press, 200);
+            try std.testing.expect(from.bar.drag.?.active);
+            testDragTo(bar, p.x, p.y);
+            from.app.prompt_depth = prompt;
+            _ = win32.SendMessageW(bar, win32.WM_LBUTTONUP, 0, testPoint(p.x, p.y));
+            from.app.prompt_depth = 0;
+            try std.testing.expect(win32.GetCapture() == null);
+        }
+    };
+
+    // Held over two's bar, b shows there where it would go; the mark
+    // follows it, goes when it leaves that bar or a prompt opens, and
+    // with the drag's end: here a lost capture, which moves nothing.
+    {
+        const bar1 = one.bar.hwnd.?;
+        const press = testBarLayout(one).tab + 40;
+        const Over = struct {
+            fn at(bar: win32.HWND, over: win32.HWND, x_: i32) !void {
+                var p: win32.POINT = .{ .x = x_, .y = 10 };
+                try std.testing.expect(win32.ClientToScreen(over, &p).toBool());
+                try std.testing.expect(win32.ScreenToClient(bar, &p).toBool());
+                testDragTo(bar, p.x, p.y);
+            }
+        };
+        _ = win32.SendMessageW(bar1, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(press, 10));
+        // Past the drag threshold first, wherever the two frames are,
+        // and over no bar.
+        Under.hwnd = null;
+        testDragTo(bar1, press, 200);
+        try std.testing.expect(one.bar.drag.?.active);
+        try std.testing.expect(two.bar.drop_mark == null);
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expect(two.bar.drop_mark == null);
+        Under.hwnd = bar2;
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expectEqual(1, two.bar.drop_mark);
+        try std.testing.expect(one.bar.drop_mark == null);
+        try Over.at(bar1, bar2, 790);
+        try std.testing.expectEqual(2, two.bar.drop_mark);
+        app.prompt_depth = 1;
+        try Over.at(bar1, bar2, 790);
+        app.prompt_depth = 0;
+        try std.testing.expect(two.bar.drop_mark == null);
+        try Over.at(bar1, bar2, 0);
+        try std.testing.expectEqual(0, two.bar.drop_mark);
+        Under.hwnd = null;
+        try Over.at(bar1, bar2, 0);
+        try std.testing.expect(two.bar.drop_mark == null);
+        // The bar of a window being closed is no bar: nothing is marked
+        // there.
+        Under.hwnd = bar2;
+        two.closing = true;
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expect(two.bar.drop_mark == null);
+        try std.testing.expect(one.bar.drag.?.over == null);
+        two.closing = false;
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expectEqual(1, two.bar.drop_mark);
+        // Its own bar is never marked: there the tab itself moves.
+        Under.hwnd = bar1;
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expect(one.bar.drop_mark == null and two.bar.drop_mark == null);
+        Under.hwnd = bar2;
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expectEqual(1, two.bar.drop_mark);
+        // Two's tabs change under it: the mark, which named a place
+        // among them, goes until the next move.
+        try std.testing.expect(two.moveTab(x, 1));
+        try std.testing.expect(two.bar.drop_mark == null);
+        try std.testing.expect(two.moveTab(x, 1));
+        try testTabOrder(two, &.{ x, y });
+        try Over.at(bar1, bar2, tab + 40);
+        try std.testing.expectEqual(1, two.bar.drop_mark);
+        // A lost capture ends the drag, and the mark with it.
+        _ = win32.ReleaseCapture();
+        try std.testing.expect(one.bar.drag == null);
+        try std.testing.expect(two.bar.drop_mark == null);
+        try std.testing.expectEqual(3, one.tabs.items.len);
+        try std.testing.expectEqual(2, two.tabs.items.len);
+        try std.testing.expect(b.window == one);
+        // A drag cancelled so puts its tab back where it began.
+        try testTabOrder(one, &.{ a, b, c });
+        one.selectTab(1);
+    }
+
+    // b, its left edge dropped at the start of two's second place: it
+    // goes between x and y, shown, with the focus; one shows c, the tab
+    // after it.
+    try Drag.drop(one, 1, bar2, tab + 40, 0);
+    // Two, which took the tab, comes forward.
+    try std.testing.expectEqual(two.hwnd, ForegroundSeen.last.?);
+    ForegroundSeen.last = null;
+    try std.testing.expectEqual(2, app.windows.items.len);
+    try std.testing.expectEqual(0, app.requests.items.len);
+    try testTabOrder(one, &.{ a, c });
+    try testTabOrder(two, &.{ x, b, y });
+    try std.testing.expect(b.window == two);
+    try std.testing.expect(win32.GetAncestor(b.hwnd, win32.GA_PARENT) == two.hwnd);
+    try std.testing.expect(two.tab().focused == b);
+    try std.testing.expect(shown(b.hwnd) and !shown(x.hwnd) and !shown(y.hwnd));
+    try std.testing.expect(one.tab().focused == c);
+    try std.testing.expect(shown(c.hwnd) and !shown(a.hwnd));
+    try std.testing.expect(two.bar.drop_mark == null);
+    try std.testing.expectEqual(try paneRect(two, b), blk: {
+        var r = try clientRect(two.hwnd);
+        r.top = two.barHeight();
+        break :blk r;
+    });
+
+    // c, dropped past the last tab: it goes to the end. One tab is left
+    // in one, whose bar goes.
+    try Drag.drop(one, 1, bar2, 790, 0);
+    try testTabOrder(one, &.{a});
+    try testTabOrder(two, &.{ x, b, y, c });
+    try std.testing.expect(two.tab().focused == c);
+    ForegroundSeen.last = null;
+    try std.testing.expect(!shown(one.bar.hwnd.?));
+
+    // The only tab, its bar shown, is refused: under a prompt; into a
+    // window being closed; into one of the other kind; and while its
+    // terminal is closing.
+    app.config.@"window-show-tab-bar" = .always;
+    one.relayout();
+    try std.testing.expect(shown(one.bar.hwnd.?));
+    const Refused = struct {
+        fn check(app_: *App, one_: *Window, two_: *Window, a_: *Surface) !void {
+            try std.testing.expectEqual(2, app_.windows.items.len);
+            try std.testing.expectEqual(0, app_.requests.items.len);
+            try std.testing.expectEqual(1, one_.tabs.items.len);
+            try std.testing.expectEqual(4, two_.tabs.items.len);
+            try std.testing.expect(a_.window == one_ and one_.tab().focused == a_);
+            try std.testing.expect(win32.GetAncestor(a_.hwnd, win32.GA_PARENT) == one_.hwnd);
+            try std.testing.expect(!one_.closing and shown(a_.hwnd));
+            try std.testing.expect(ForegroundSeen.last == null);
+        }
+    };
+    try Drag.drop(one, 0, bar2, 40, 1);
+    try Refused.check(&app, one, two, a);
+    two.closing = true;
+    try Drag.drop(one, 0, bar2, 40, 0);
+    // Asked for directly too, as by a caller that found the window
+    // before it began to close.
+    try std.testing.expect(try app.moveTabBetween(one, 0, two, 0) == null);
+    two.closing = false;
+    try Refused.check(&app, one, two, a);
+    one.closing = true;
+    try std.testing.expect(try app.moveTabBetween(one, 0, two, 0) == null);
+    one.closing = false;
+    try Refused.check(&app, one, two, a);
+    two.transparent = !two.transparent;
+    try Drag.drop(one, 0, bar2, 40, 0);
+    two.transparent = !two.transparent;
+    try Refused.check(&app, one, two, a);
+    a.closing = true;
+    try Drag.drop(one, 0, bar2, 40, 0);
+    a.closing = false;
+    try Refused.check(&app, one, two, a);
+    // A bar its window does not show takes nothing, whatever window is
+    // found under the pointer.
+    app.config.@"window-show-tab-bar" = .never;
+    try std.testing.expect(!two.barShown());
+    Under.hwnd = bar2;
+    _ = win32.SendMessageW(one.bar.hwnd.?, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(40, 10));
+    testDragTo(one.bar.hwnd.?, 40, 200);
+    testDragTo(one.bar.hwnd.?, 60, 12);
+    _ = win32.SendMessageW(one.bar.hwnd.?, win32.WM_LBUTTONUP, 0, testPoint(60, 12));
+    app.config.@"window-show-tab-bar" = .always;
+    try std.testing.expectEqual(1, one.tabs.items.len);
+    try std.testing.expectEqual(4, two.tabs.items.len);
+    try std.testing.expect(a.window == one);
+
+    // Its terminal cannot change frames: the error is returned, and the
+    // empty tab made to stay behind in one is gone again.
+    const Fail = struct {
+        var to: ?win32.HWND = null;
+        fn setParent(child: win32.HWND, parent: ?win32.HWND) callconv(.winapi) ?win32.HWND {
+            if (parent == to) return null;
+            return win32.SetParent(child, parent);
+        }
+    };
+    Fail.to = two.hwnd;
+    {
+        Window.test_set_parent = &Fail.setParent;
+        defer Window.test_set_parent = &win32.SetParent;
+        try std.testing.expectError(App.Error.Win32CallFailed, app.moveTabBetween(one, 0, two, 0));
+    }
+    try Refused.check(&app, one, two, a);
+    try std.testing.expect(!one.tab().tree.isEmpty());
+
+    // Moved: first among two's tabs, and one, left empty, is closed, off
+    // the screen at once and torn down from the message loop.
+    const gone = one.hwnd;
+    try Drag.drop(one, 0, bar2, 0, 0);
+    try testTabOrder(two, &.{ a, x, b, y, c });
+    try std.testing.expect(a.window == two);
+    try std.testing.expect(win32.GetAncestor(a.hwnd, win32.GA_PARENT) == two.hwnd);
+    try std.testing.expect(two.tab().focused == a and shown(a.hwnd));
+    try std.testing.expect(one.closing);
+    try std.testing.expect(!win32.IsWindowVisible(gone).toBool());
+    testPump();
+    try std.testing.expect(!win32.IsWindow(gone).toBool());
+    try std.testing.expectEqualSlices(*Window, &.{two}, app.windows.items);
+    try std.testing.expectEqual(5, two.tabs.items.len);
+}
+
+/// For tests: the bar's WM_MOUSEMOVE, with the left button down, to the
+/// point that is `x`, 10 in the client area of `over`, another bar.
+fn testDragOver(bar: win32.HWND, over: win32.HWND, x: i32) !void {
+    var p: win32.POINT = .{ .x = x, .y = 10 };
+    try std.testing.expect(win32.ClientToScreen(over, &p).toBool());
+    try std.testing.expect(win32.ScreenToClient(bar, &p).toBool());
+    testDragTo(bar, p.x, p.y);
+}
+
+/// For tests: the window under any point, in place of WindowFromPoint's
+/// (`DragHandle.test_window_at`).
+const TestUnder = struct {
+    var hwnd: ?win32.HWND = null;
+    fn at(_: win32.POINT) ?win32.HWND {
+        return hwnd;
+    }
+};
+
+test "win32: a tab dropped on another window that cannot move whole is finished, or leaves a terminal behind" {
+    // The move is the one a new window gets (`Window.moveTabTo`), and
+    // ends the same way when a terminal cannot change frames and the
+    // rest cannot go back: it is finished. A terminal that never goes
+    // stays in its old window in a tab of its own, which is then not
+    // empty: it keeps no empty tab and does not close. With every
+    // terminal gone in the end, the old window, left empty, closes.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Fail = struct {
+        /// The old frame.
+        var home: ?win32.HWND = null;
+        /// Never leaves the old frame.
+        var stuck: ?win32.HWND = null;
+        /// Fails once to leave it.
+        var once: ?win32.HWND = null;
+        /// Cannot go back to it.
+        var back: ?win32.HWND = null;
+        fn setParent(child: win32.HWND, parent: ?win32.HWND) callconv(.winapi) ?win32.HWND {
+            if (parent == home and child == back) return null;
+            if (parent != home and child == stuck) return null;
+            if (parent != home and child == once) {
+                once = null;
+                return null;
+            }
+            return win32.SetParent(child, parent);
+        }
+    };
+    Window.test_set_parent = &Fail.setParent;
+    defer Window.test_set_parent = &win32.SetParent;
+
+    // one: a single tab of b | b2. two: x.
+    const one = try testFrame(&app);
+    const b = try testPane(&app, one);
+    const b2 = try testPane(&app, one);
+    one.tab().tree = try testRow(alloc, &.{ b, b2 });
+    one.tab().focused = b;
+    _ = win32.ShowWindow(one.hwnd, win32.SW_SHOWNOACTIVATE);
+    one.relayout();
+    const two = try testFrame(&app);
+    const x = try testPane(&app, two);
+    two.tab().tree = try .init(alloc, x);
+    two.tab().focused = x;
+    _ = win32.ShowWindow(two.hwnd, win32.SW_SHOWNOACTIVATE);
+    two.relayout();
+
+    // b2 never changes frames, and b, moved, cannot go back: b goes to
+    // two alone, and b2 keeps one, in a tab of its own.
+    Fail.home = one.hwnd;
+    Fail.stuck = b2.hwnd;
+    Fail.back = b.hwnd;
+    try std.testing.expect((try app.moveTabBetween(one, 0, two, 1)).? == .split);
+    try testTabOrder(two, &.{ x, b });
+    try std.testing.expect(two.tab().focused == b);
+    try std.testing.expect(b.window == two);
+    try std.testing.expect(win32.GetAncestor(b.hwnd, win32.GA_PARENT) == two.hwnd);
+    try std.testing.expect(two.tabOf(b2) == null);
+    try testTabOrder(one, &.{b2});
+    try std.testing.expect(!one.tab().tree.isEmpty());
+    try std.testing.expect(b2.window == one);
+    try std.testing.expect(win32.GetAncestor(b2.hwnd, win32.GA_PARENT) == one.hwnd);
+    try std.testing.expect(!one.closing and shown(one.hwnd) and shown(b2.hwnd));
+    try std.testing.expectEqualSlices(*Window, &.{ one, two }, app.windows.items);
+
+    // three: a single tab of p | q. q fails once, and p cannot go back:
+    // the move is finished whole, and three, left empty, closes.
+    const three = try testFrame(&app);
+    const p = try testPane(&app, three);
+    const q = try testPane(&app, three);
+    three.tab().tree = try testRow(alloc, &.{ p, q });
+    three.tab().focused = q;
+    _ = win32.ShowWindow(three.hwnd, win32.SW_SHOWNOACTIVATE);
+    three.relayout();
+    Fail.home = three.hwnd;
+    Fail.stuck = null;
+    Fail.once = q.hwnd;
+    Fail.back = p.hwnd;
+    const gone = three.hwnd;
+    try std.testing.expect((try app.moveTabBetween(three, 0, two, 0)).? == .after_failure);
+    try std.testing.expect(Fail.once == null);
+    try testTabOrder(two, &.{ q, x, b });
+    for ([_]*Surface{ p, q }) |pane| {
+        try std.testing.expect(pane.window == two);
+        try std.testing.expect(win32.GetAncestor(pane.hwnd, win32.GA_PARENT) == two.hwnd);
+        try std.testing.expect(two.tabOf(pane) == two.tab());
+    }
+    try std.testing.expect(three.closing);
+    testPump();
+    try std.testing.expect(!win32.IsWindow(gone).toBool());
+    try std.testing.expectEqualSlices(*Window, &.{ one, two }, app.windows.items);
+}
+
+test "win32: a tab dropped on another window's bar takes that window's DPI" {
+    // Its terminals are told the new frame's DPI once, where the frames
+    // differ, before they are laid out there; not between frames of one
+    // DPI.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var low: ?win32.HWND = null;
+        var dpi: ?u16 = null;
+        var scaled: usize = 0;
+        fn of(hwnd: win32.HWND) callconv(.winapi) win32.UINT {
+            return if (win32.GetAncestor(hwnd, win32.GA_ROOT) == low) 96 else 144;
+        }
+        fn scale(_: *Surface, to: u16) void {
+            dpi = to;
+            scaled += 1;
+        }
+    };
+    Seen.low = null;
+    Seen.dpi = null;
+    Seen.scaled = 0;
+    app.get_dpi_for_window = &Seen.of;
+    Surface.test_scale_changed = &Seen.scale;
+    defer Surface.test_scale_changed = null;
+
+    // one, at 96: a, b. two, at 144: x.
+    const one = try testFrame(&app);
+    Seen.low = one.hwnd;
+    const a = try testPane(&app, one);
+    one.tab().tree = try .init(alloc, a);
+    one.tab().focused = a;
+    const b = try testTab(&app, one);
+    _ = win32.ShowWindow(one.hwnd, win32.SW_SHOWNOACTIVATE);
+    one.relayout();
+    const two = try testFrame(&app);
+    const x = try testPane(&app, two);
+    two.tab().tree = try .init(alloc, x);
+    two.tab().focused = x;
+    _ = win32.ShowWindow(two.hwnd, win32.SW_SHOWNOACTIVATE);
+    two.relayout();
+    try testTabOrder(one, &.{ a, b });
+    Seen.scaled = 0;
+    Seen.dpi = null;
+
+    try std.testing.expect((try app.moveTabBetween(one, 1, two, 0)).? == .whole);
+    try testTabOrder(two, &.{ b, x });
+    try std.testing.expectEqual(1, Seen.scaled);
+    try std.testing.expectEqual(144, Seen.dpi);
+    // Back, to the lower one.
+    try std.testing.expect((try app.moveTabBetween(two, 0, one, 0)).? == .whole);
+    try testTabOrder(one, &.{ b, a });
+    try std.testing.expectEqual(2, Seen.scaled);
+    try std.testing.expectEqual(96, Seen.dpi);
+    // Both frames at one DPI: nothing is told.
+    Seen.low = null;
+    try std.testing.expect((try app.moveTabBetween(one, 0, two, 1)).? == .whole);
+    try testTabOrder(two, &.{ x, b });
+    try std.testing.expectEqual(2, Seen.scaled);
+}
+
+test "win32: a tab held over a bar whose window goes is dropped nowhere, and undo brings back no mark" {
+    // The drag knows the other bar only by its handle, which it compares
+    // with the bars there are: a window destroyed under the held tab is
+    // not touched again, by a move or by the drag's timer. A window
+    // closed there and kept for `undo` leaves the app's windows, where
+    // the drag would look for it, so its mark goes as it is parked, and
+    // is not there when `undo` shows it again.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    DragHandle.test_window_at = &TestUnder.at;
+    defer DragHandle.test_window_at = null;
+    TestUnder.hwnd = null;
+    defer _ = win32.ReleaseCapture();
+
+    // one: a, b. four: w, w2, so that its bar shows.
+    const one = try testFrame(&app);
+    testResize(one, 800, 300);
+    const a = try testPane(&app, one);
+    one.tab().tree = try .init(alloc, a);
+    one.tab().focused = a;
+    const b = try testTab(&app, one);
+    _ = win32.ShowWindow(one.hwnd, win32.SW_SHOWNOACTIVATE);
+    one.relayout();
+    try testTabOrder(one, &.{ a, b });
+    const four = try testFrame(&app);
+    testResize(four, 800, 300);
+    const w = try testPane(&app, four);
+    four.tab().tree = try .init(alloc, w);
+    four.tab().focused = w;
+    const w2 = try testTab(&app, four);
+    _ = win32.ShowWindow(four.hwnd, win32.SW_SHOWNOACTIVATE);
+    four.relayout();
+    const bar1 = one.bar.hwnd.?;
+    const bar4 = four.bar.hwnd.?;
+    const press = testBarLayout(one).tab + 40;
+
+    _ = win32.SendMessageW(bar1, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(press, 10));
+    testDragTo(bar1, press, 200);
+    try std.testing.expect(one.bar.drag.?.active);
+    TestUnder.hwnd = bar4;
+    try testDragOver(bar1, bar4, 10);
+    try std.testing.expectEqual(0, four.bar.drop_mark);
+    try std.testing.expect(one.bar.drag.?.over == bar4);
+
+    // Both of four's terminals close: the window is destroyed.
+    for ([_]*Surface{ w2, w }) |pane| {
+        _ = Surface.wndProc(pane.hwnd, win32.WM_CLOSE, 0, 0);
+        testPump();
+    }
+    try std.testing.expectEqualSlices(*Window, &.{one}, app.windows.items);
+    try std.testing.expect(!win32.IsWindow(bar4).toBool());
+    // The drag goes on: its timer and its next move find no such bar.
+    try std.testing.expect(one.bar.drag.?.active);
+    _ = win32.SendMessageW(bar1, win32.WM_TIMER, TabBar.drag_timer, 0);
+    TestUnder.hwnd = null;
+    testDragTo(bar1, press, 200);
+    try std.testing.expect(one.bar.drag.?.over == null);
+    _ = win32.ReleaseCapture();
+    try std.testing.expect(one.bar.drag == null);
+
+    // With `undo`: five, one tab and its bar shown, is closed under the
+    // held tab and kept; its mark goes with it.
+    try TestUndo.enable(&app);
+    defer Undo.test_now = null;
+    app.config.@"window-show-tab-bar" = .always;
+    const five = try testFrame(&app);
+    testResize(five, 800, 300);
+    const z = try testPane(&app, five);
+    five.tab().tree = try .init(alloc, z);
+    five.tab().focused = z;
+    _ = win32.ShowWindow(five.hwnd, win32.SW_SHOWNOACTIVATE);
+    five.relayout();
+    one.relayout();
+    const bar5 = five.bar.hwnd.?;
+    try std.testing.expect(five.barShown());
+
+    const again = testBarLayout(one).tab + 40;
+    _ = win32.SendMessageW(bar1, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(again, 10));
+    testDragTo(bar1, again, 200);
+    try std.testing.expect(one.bar.drag.?.active);
+    TestUnder.hwnd = bar5;
+    try testDragOver(bar1, bar5, 10);
+    try std.testing.expectEqual(0, five.bar.drop_mark);
+    TestUndo.close(z);
+    try std.testing.expect(TestUndo.has(&app, z));
+    try std.testing.expectEqualSlices(*Window, &.{one}, app.windows.items);
+    try std.testing.expect(five.bar.drop_mark == null);
+    TestUnder.hwnd = null;
+    testDragTo(bar1, again, 200);
+    try std.testing.expect(one.bar.drag.?.over == null);
+}
+
+test "win32: a tab held at an end of another window's bar scrolls it, and is dropped among tabs out of sight" {
+    // The other bar's tabs do not all fit. Held near either end of it,
+    // the tab scrolls that bar, not its own, a little each tick of the
+    // drag's timer, and the mark follows: every place can be reached.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    DragHandle.test_window_at = &TestUnder.at;
+    defer DragHandle.test_window_at = null;
+    TestUnder.hwnd = null;
+    defer _ = win32.ReleaseCapture();
+    Window.test_foreground = &ForegroundSeen.seen;
+    defer Window.test_foreground = null;
+
+    // one: a, b. many: 14 tabs in 800 px, the last shown.
+    const one = try testFrame(&app);
+    testResize(one, 800, 300);
+    const a = try testPane(&app, one);
+    one.tab().tree = try .init(alloc, a);
+    one.tab().focused = a;
+    const b = try testTab(&app, one);
+    _ = win32.ShowWindow(one.hwnd, win32.SW_SHOWNOACTIVATE);
+    one.relayout();
+    const many = try testFrame(&app);
+    testResize(many, 800, 300);
+    const first = try testPane(&app, many);
+    many.tab().tree = try .init(alloc, first);
+    many.tab().focused = first;
+    for (0..13) |_| _ = try testTab(&app, many);
+    _ = win32.ShowWindow(many.hwnd, win32.SW_SHOWNOACTIVATE);
+    many.relayout();
+    many.selectTab(13);
+    const bar1 = one.bar.hwnd.?;
+    const bar_many = many.bar.hwnd.?;
+    const l = testBarLayout(many);
+    try std.testing.expect(l.max_scroll > 0);
+    try std.testing.expectEqual(l.max_scroll, many.bar.scroll);
+    const end = l.plusRect().left;
+
+    const press = testBarLayout(one).tab + 40;
+    _ = win32.SendMessageW(bar1, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(press, 10));
+    testDragTo(bar1, press, 200);
+    try std.testing.expect(one.bar.drag.?.active);
+    TestUnder.hwnd = bar_many;
+
+    // At its left end: the first place is out of sight.
+    try testDragOver(bar1, bar_many, 0);
+    try std.testing.expect(many.bar.drop_mark.? > 0);
+    for (0..1000) |_| _ = win32.SendMessageW(bar1, win32.WM_TIMER, TabBar.drag_timer, 0);
+    try std.testing.expectEqual(0, many.bar.scroll);
+    try std.testing.expectEqual(0, many.bar.drop_mark);
+    try std.testing.expectEqual(0, one.bar.scroll);
+    // In the middle nothing scrolls.
+    try testDragOver(bar1, bar_many, @divTrunc(end, 2));
+    const mid = many.bar.drop_mark.?;
+    for (0..50) |_| _ = win32.SendMessageW(bar1, win32.WM_TIMER, TabBar.drag_timer, 0);
+    try std.testing.expectEqual(0, many.bar.scroll);
+    try std.testing.expectEqual(mid, many.bar.drop_mark);
+    // At its right end, short of the "+": to the last tabs.
+    try testDragOver(bar1, bar_many, end - 1);
+    for (0..1000) |_| _ = win32.SendMessageW(bar1, win32.WM_TIMER, TabBar.drag_timer, 0);
+    try std.testing.expectEqual(l.max_scroll, many.bar.scroll);
+    try std.testing.expectEqual(14, many.bar.drop_mark);
+    // Back to the start, and dropped there: first of many's tabs.
+    try testDragOver(bar1, bar_many, 0);
+    for (0..1000) |_| _ = win32.SendMessageW(bar1, win32.WM_TIMER, TabBar.drag_timer, 0);
+    try std.testing.expectEqual(0, many.bar.drop_mark);
+    var up: win32.POINT = .{ .x = 0, .y = 10 };
+    try std.testing.expect(win32.ClientToScreen(bar_many, &up).toBool());
+    try std.testing.expect(win32.ScreenToClient(bar1, &up).toBool());
+    _ = win32.SendMessageW(bar1, win32.WM_LBUTTONUP, 0, testPoint(up.x, up.y));
+    try std.testing.expectEqual(15, many.tabs.items.len);
+    try std.testing.expect(many.tabs.items[0].focused == b);
+    try std.testing.expect(b.window == many and many.tab().focused == b);
+    try std.testing.expect(many.bar.drop_mark == null);
+    try testTabOrder(one, &.{a});
 }
 
 test "win32: a tab dropped on a monitor of another DPI is placed again there" {
