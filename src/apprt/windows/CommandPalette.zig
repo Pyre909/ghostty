@@ -43,6 +43,7 @@ pub fn supported(key: Binding.Action.Key) bool {
         .copy_to_clipboard,
         .copy_url_to_clipboard,
         .paste_from_clipboard,
+        .paste_from_selection,
         .increase_font_size,
         .decrease_font_size,
         .reset_font_size,
@@ -127,8 +128,6 @@ pub fn supported(key: Binding.Action.Key) bool {
         // Nothing to do.
         .ignore,
         .unbind,
-        // Windows has no selection clipboard (`Surface.supportsClipboard`).
-        .paste_from_selection,
         // What these become, `App.performAction` does not handle: there is
         // no GTK inspector or secure input here.
         .close_all_windows,

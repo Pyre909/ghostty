@@ -73,6 +73,7 @@ const notice = @import("dialog.zig").notice;
 const retry = @import("dialog.zig").retry;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const writeClipboard = @import("clipboard.zig").writeClipboard;
+const ClipboardSelection = @import("clipboard.zig").Selection;
 
 const log = std.log.scoped(.win32);
 
@@ -206,6 +207,9 @@ pub const App = struct {
     /// The bell's sound (`bell`), its engine made at the first bell that
     /// plays one.
     bell_audio: media.Bell,
+
+    /// The selection clipboard, one for the app (`clipboard.Selection`).
+    selection: ClipboardSelection,
 
     /// The tag of the last toast shown (`toast.Toast.tag`).
     toast_tag: u64,
@@ -1467,6 +1471,7 @@ pub const App = struct {
             .notifier = null,
             .toasts_failed = false,
             .bell_audio = .{},
+            .selection = .init(core_app.alloc),
             .toast_tag = 0,
             .pending_click = null,
             .com_initialized = com_hr >= 0,
@@ -1566,6 +1571,7 @@ pub const App = struct {
         // nor any close to take back.
         self.surfaces.deinit(self.core_app.alloc);
         self.undo.deinit(self);
+        self.selection.deinit();
 
         // Windows asked for and never created: the process is quitting.
         self.freeRequests();
@@ -6685,6 +6691,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.notifier = null;
     app.toasts_failed = false;
     app.bell_audio = .{};
+    app.selection = .init(core_app.alloc);
     app.toast_tag = 0;
     app.pending_click = null;
     app.com_initialized = false;
@@ -6976,6 +6983,7 @@ pub fn testCleanup(app: *App) void {
     Undo.test_now = null;
     app.freeRequests();
     app.bell_audio.deinit(alloc);
+    app.selection.deinit();
     app.hotkeys.deinit(alloc, app.msg_hwnd);
     app.updater.testDrop();
     app.config.deinit();
@@ -18198,8 +18206,8 @@ test "win32: a terminal's copy writes its HTML and its text, the HTML alone, the
 
     // Nothing this runtime can hold fails the write and leaves the
     // clipboard as it was: a type with no format, and data that is not what
-    // its type says. A write to the selection clipboard, which Windows has
-    // not, leaves it too.
+    // its type says. A write to the selection clipboard, which is the
+    // app's own, leaves it too.
     try std.testing.expectError(
         error.NothingWritable,
         pane.setClipboard(.standard, &.{.{ .mime = "application/x-unknown", .data = "x" }}, false),
@@ -18411,6 +18419,209 @@ test "win32: a paste event lists the types the clipboard holds, and an empty or 
         try std.testing.expectEqual(.unavailable, try pane.clipboardRequest(.standard, .{ .list = .standard }));
     }
     try std.testing.expectEqual(2, Listed.count);
+}
+
+test "win32: the selection clipboard is the app's own: every terminal reads what one wrote, and the system clipboard is left alone" {
+    const alloc = std.testing.allocator;
+    const clipboard = @import("clipboard.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b });
+    window.tab().focused = a;
+    const saved = try clipboard.TestSaved.save(a.hwnd);
+    defer saved.restore(a.hwnd);
+    try writeClipboard(alloc, a.hwnd, .text("system"));
+
+    // What each request completes with, and for which terminal, where a
+    // test's terminal has no core to complete it.
+    const Core = struct {
+        var buf: [256]u8 = undefined;
+        var len: usize = 0;
+        var count: usize = 0;
+        var last: ?*Surface = null;
+        var unsafe = false;
+        var confirmed = false;
+        var denied: usize = 0;
+        fn complete(surface: *Surface, state: apprt.ClipboardRequest, done: CoreSurface.CompleteClipboard) Surface.TestClipboardError!void {
+            if (unsafe and !done.confirmed) return error.UnsafePaste;
+            confirmed = done.confirmed;
+            count += 1;
+            last = surface;
+            len = 0;
+            for (done.contents) |c| {
+                add(c.mime);
+                add("=");
+                add(c.data);
+                add(" ");
+            }
+            for (done.available) |mime| {
+                add(mime);
+                add(" ");
+            }
+            switch (state) {
+                .kitty_read => |kitty| kitty.destroy(),
+                else => {},
+            }
+        }
+        fn deny(_: *Surface, _: apprt.ClipboardRequest) void {
+            denied += 1;
+        }
+        fn add(s: []const u8) void {
+            @memcpy(buf[len..][0..s.len], s);
+            len += s.len;
+        }
+        fn text() []const u8 {
+            return buf[0..len];
+        }
+    };
+    Surface.test_clipboard_core = &Core.complete;
+    defer Surface.test_clipboard_core = null;
+    Surface.test_clipboard_deny = &Core.deny;
+    defer Surface.test_clipboard_deny = null;
+
+    // The palette lists the paste, which a global keybind may so name
+    // (`Hotkeys.performsNone`).
+    try std.testing.expect(CommandPalette.supported(.paste_from_selection));
+    try std.testing.expect(a.supportsClipboard(.selection));
+    try std.testing.expect(!a.supportsClipboard(.primary));
+
+    // Nothing selected yet: no paste, and no paste event.
+    try std.testing.expectEqual(.unavailable, try a.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqual(.unavailable, try a.clipboardRequest(.selection, .{ .list = .selection }));
+    try std.testing.expectEqual(0, Core.count);
+
+    // A selection copied in one terminal (`copy-on-select = primary` gives
+    // the core's text, then its HTML) is pasted in the other, listed, and
+    // read by a program there.
+    try a.setClipboard(.selection, &.{
+        .{ .mime = "text/plain", .data = "picked" },
+        .{ .mime = "text/html", .data = "<b>picked</b>" },
+    }, false);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqual(1, Core.count);
+    try std.testing.expectEqual(b, Core.last.?);
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=picked ", Core.text());
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .list = .selection }));
+    try std.testing.expectEqualStrings("text/plain text/html ", Core.text());
+    {
+        const req = try testKittyRead(alloc, .selection, &.{ "text/html", "text/plain" }, true);
+        try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .kitty_read = req }));
+    }
+    try std.testing.expectEqualStrings(
+        "text/html=<b>picked</b> text/plain=picked text/plain text/html ",
+        Core.text(),
+    );
+    try std.testing.expectEqual(3, Core.count);
+
+    // None of it touched the system clipboard, which a paste still reads.
+    try clipboard.expectClipboard(a.hwnd, "system", null);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.standard, .{ .paste = .standard }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=system ", Core.text());
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.standard, .{ .list = .standard }));
+    try std.testing.expectEqualStrings("text/plain ", Core.text());
+
+    // A copy to the system clipboard leaves the selection as it was.
+    try a.setClipboard(.standard, &.{.{ .mime = "text/plain", .data = "copied" }}, false);
+    try std.testing.expectEqual(.started, try a.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=picked ", Core.text());
+
+    // A paste the core finds unsafe asks first, and pastes what was held
+    // when it asked: a selection made in another window while the prompt
+    // is up does not change it. Refused, the request is denied.
+    const message_box = &@import("dialog.zig").test_message_box;
+    defer message_box.* = null;
+    const Asked = struct {
+        var boxes: usize = 0;
+        var answer: c_int = win32.IDOK;
+        var selects: ?*Surface = null;
+        fn box(_: ?win32.HWND, _: win32.LPCWSTR, _: win32.UINT) c_int {
+            boxes += 1;
+            if (selects) |pane| pane.setClipboard(
+                .selection,
+                &.{.{ .mime = "text/plain", .data = "later" }},
+                false,
+            ) catch unreachable;
+            return answer;
+        }
+    };
+    message_box.* = &Asked.box;
+    Core.unsafe = true;
+    Asked.selects = a;
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqual(1, Asked.boxes);
+    try std.testing.expect(Core.confirmed);
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=picked ", Core.text());
+    Asked.selects = null;
+    Asked.answer = win32.IDCANCEL;
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqual(2, Asked.boxes);
+    try std.testing.expectEqual(1, Core.denied);
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=picked ", Core.text());
+    Core.unsafe = false;
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=later ", Core.text());
+    try a.setClipboard(.selection, &.{
+        .{ .mime = "text/plain", .data = "picked" },
+        .{ .mime = "text/html", .data = "<b>picked</b>" },
+    }, false);
+
+    // A write with nothing to hold fails and keeps what was held. One
+    // that asks first asks once and holds the text alone; with no text,
+    // it fails without asking.
+    try std.testing.expectError(error.NothingWritable, a.setClipboard(.selection, &.{}, false));
+    const Prompt = struct {
+        var boxes: usize = 0;
+        var answer: c_int = win32.IDOK;
+        fn box(_: ?win32.HWND, _: win32.LPCWSTR, _: win32.UINT) c_int {
+            boxes += 1;
+            return answer;
+        }
+    };
+    message_box.* = &Prompt.box;
+    try std.testing.expectError(
+        error.NothingWritable,
+        a.setClipboard(.selection, &.{.{ .mime = "text/html", .data = "<i>asked</i>" }}, true),
+    );
+    try std.testing.expectEqual(0, Prompt.boxes);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .list = .selection }));
+    try std.testing.expectEqualStrings("text/plain text/html ", Core.text());
+
+    // Refused, it holds what it held.
+    Prompt.answer = win32.IDCANCEL;
+    try a.setClipboard(.selection, &.{.{ .mime = "text/plain", .data = "refused" }}, true);
+    try std.testing.expectEqual(1, Prompt.boxes);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=picked ", Core.text());
+
+    Prompt.answer = win32.IDOK;
+    try a.setClipboard(.selection, &.{
+        .{ .mime = "text/plain", .data = "asked" },
+        .{ .mime = "text/html", .data = "<i>asked</i>" },
+    }, true);
+    try std.testing.expectEqual(2, Prompt.boxes);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .list = .selection }));
+    try std.testing.expectEqualStrings("text/plain ", Core.text());
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=asked ", Core.text());
+
+    // The primary selection is still not Windows': a read is unsupported,
+    // and a write changes neither clipboard.
+    const completed = Core.count;
+    try std.testing.expectEqual(.unsupported, try a.clipboardRequest(.primary, .{ .paste = .selection }));
+    try a.setClipboard(.primary, &.{.{ .mime = "text/plain", .data = "primary" }}, false);
+    try std.testing.expectEqual(completed, Core.count);
+    try std.testing.expectEqual(.started, try b.clipboardRequest(.selection, .{ .paste = .selection }));
+    try std.testing.expectEqualStrings(clipboard.text_mime ++ "=asked ", Core.text());
+    try clipboard.expectClipboard(a.hwnd, "copied", null);
 }
 
 /// For tests: a Kitty clipboard read as the stream handler makes one
@@ -36163,7 +36374,6 @@ test "win32: a global keybind that cannot be a hotkey registers nothing, logged"
         // palette leaves out, alone or chained.
         "global:ctrl+c=toggle_secure_input",
         "global:ctrl+e=close_all_windows",
-        "global:ctrl+g=paste_from_selection",
         "global:ctrl+h=show_gtk_inspector",
         "chain=toggle_secure_input",
     });
@@ -36175,7 +36385,7 @@ test "win32: a global keybind that cannot be a hotkey registers nothing, logged"
     try std.testing.expectEqual(3, TestHotkeys.refused(&app, error.NeedsShift));
     try std.testing.expectEqual(2, TestHotkeys.refused(&app, error.AltGr));
     try std.testing.expectEqual(3, TestHotkeys.refused(&app, error.NoKey));
-    try std.testing.expectEqual(4, TestHotkeys.refused(&app, error.Unsupported));
+    try std.testing.expectEqual(3, TestHotkeys.refused(&app, error.Unsupported));
 
     // Ctrl+Alt+Q with Shift types nothing on that layout, and registers,
     // as does an action this runtime does not perform chained to one it
@@ -36191,8 +36401,9 @@ test "win32: a global keybind that cannot be a hotkey registers nothing, logged"
         "global:ctrl+d=set_window_theme:dark",
         "global:ctrl+a=ignore",
         "global:ctrl+f=check_for_updates",
+        "global:ctrl+g=paste_from_selection",
     });
-    try std.testing.expectEqual(7, TestHotkeys.take().len);
+    try std.testing.expectEqual(8, TestHotkeys.take().len);
 }
 
 test "win32: two global keybinds on the same keys register once, for the physical key" {

@@ -7203,10 +7203,11 @@ pub const Keybinds = struct {
                 .{ .select_all = {} },
             );
 
-            // Selection clipboard paste. Windows has no selection
-            // clipboard, so there the key keeps the clipboard paste it
-            // was given above: pasting from a selection clipboard does
-            // nothing on Windows and would leave shift+insert dead.
+            // Selection clipboard paste. On Windows the selection
+            // clipboard is the app's own and stays empty unless
+            // `copy-on-select` is set, whose default there is `none`,
+            // so there the key keeps the clipboard paste it was given
+            // above rather than pasting nothing.
             if (comptime builtin.target.os.tag != .windows) {
                 try self.set.put(
                     alloc,
@@ -11531,8 +11532,8 @@ test "shift+insert pastes from a clipboard the platform has" {
         return;
     }
 
-    // Windows has no selection clipboard, so the key must not be bound
-    // to a paste from one.
+    // On Windows the key keeps the clipboard paste, since the selection
+    // clipboard is empty by default.
     const want: inputpkg.Binding.Action.Key = switch (builtin.target.os.tag) {
         .windows => .paste_from_clipboard,
         else => .paste_from_selection,

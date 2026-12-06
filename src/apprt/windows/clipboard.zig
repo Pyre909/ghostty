@@ -1083,6 +1083,232 @@ pub const Found = struct {
 const max_read_mimes = terminal.kitty.clipboard.max_read_mimes;
 const max_listing_mimes = terminal.kitty.clipboard.max_listing_mimes;
 
+/// The selection clipboard: what `copy-on-select = primary` copies to, and
+/// what `paste_from_selection` and a middle click (`middle-click-action =
+/// primary-paste`, the default) read. Windows has none, so the app holds
+/// one in memory, as the macOS app holds its own in a pasteboard private to
+/// Ghostty (`NSPasteboard.ghosttySelection`). It ends with the process, and
+/// no other program reads it; selecting text so leaves the system clipboard
+/// as it was.
+///
+/// What fills it is the user's selection and a program's OSC 52 write to
+/// `s`, the latter under the `clipboard-write` setting and its prompt, as
+/// a write to the system clipboard (`Surface.setClipboard`). What reads it
+/// is the user: the core sends every OSC 52 read to the system clipboard
+/// (the `.clipboard_read` message in the core's `Surface.handleMessage`),
+/// and a Kitty clipboard request names the system clipboard or the
+/// primary selection, never this one. `Surface.clipboardRequest` serves
+/// every kind of request from it all the same, as it does for the system
+/// clipboard, so that nothing depends on which kinds the core sends.
+pub const Selection = struct {
+    /// Owns `held`: the list and every name and datum in it.
+    arena: std.heap.ArenaAllocator,
+    held: []const terminal.clipboard.Content = &.{},
+
+    /// The name the text is held and listed under, as a read of the system
+    /// clipboard lists its text (`offered`).
+    const text_name = "text/plain";
+
+    pub fn init(alloc: Allocator) Selection {
+        return .{ .arena = .init(alloc) };
+    }
+
+    pub fn deinit(self: *Selection) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    /// Whether `set` with the same arguments would hold anything.
+    pub fn holds(contents: []const apprt.ClipboardContent, text_only: bool) bool {
+        for (contents) |c| {
+            if (!text_only or terminal.clipboard.isTextMime(c.mime)) return true;
+        }
+        return false;
+    }
+
+    /// Replace what is held with a copy of `contents`: the first of each
+    /// type, the text under one name whichever of the core's names for it
+    /// a program used. `text_only` keeps the text alone, as a write to the
+    /// system clipboard does after its prompt (`Reps.of`). Unlike that
+    /// write it keeps every type, since no format has to exist for one.
+    /// If memory runs out, what was held stays.
+    pub fn set(
+        self: *Selection,
+        contents: []const apprt.ClipboardContent,
+        text_only: bool,
+    ) Allocator.Error!void {
+        var arena: std.heap.ArenaAllocator = .init(self.arena.child_allocator);
+        errdefer arena.deinit();
+        const alloc = arena.allocator();
+
+        var held: std.ArrayList(terminal.clipboard.Content) = .empty;
+        next: for (contents) |c| {
+            const is_text = terminal.clipboard.isTextMime(c.mime);
+            if (text_only and !is_text) continue;
+            const name: []const u8 = if (is_text) text_name else c.mime;
+            for (held.items) |h| if (std.mem.eql(u8, h.mime, name)) continue :next;
+            try held.append(alloc, .{
+                .mime = if (is_text) text_name else try alloc.dupe(u8, c.mime),
+                .data = try alloc.dupe(u8, c.data),
+            });
+        }
+
+        self.arena.deinit();
+        self.arena = arena;
+        self.held = held.items;
+    }
+
+    /// The text held, for a paste; null if there is none or it is empty,
+    /// as an empty system clipboard has no text to paste. It is the
+    /// selection's own memory, which the next `set` frees.
+    pub fn text(self: *const Selection) ?[]const u8 {
+        const held = self.textHeld() orelse return null;
+        return if (held.len == 0) null else held;
+    }
+
+    fn textHeld(self: *const Selection) ?[]const u8 {
+        for (self.held) |h| if (std.mem.eql(u8, h.mime, text_name)) return h.data;
+        return null;
+    }
+
+    /// What `readClipboard` gives for the system clipboard, for this one:
+    /// the types of `mimes` it holds, the first `max_read_mimes` of them,
+    /// each once, the text for any name the core treats as text; and its
+    /// listing if `list`, the text first. All of it is copied into `alloc`,
+    /// an arena the caller frees: a prompt may be shown over what was read,
+    /// and a selection in another window can replace what is held
+    /// meanwhile.
+    pub fn read(
+        self: *const Selection,
+        alloc: Allocator,
+        mimes: []const []const u8,
+        list: bool,
+    ) Allocator.Error!Found {
+        var found: Found = .{};
+        if (list) {
+            if (self.textHeld() != null) found.addListed(text_name);
+            for (self.held) |h| {
+                if (!std.mem.eql(u8, h.mime, text_name)) found.addListed(try alloc.dupe(u8, h.mime));
+            }
+        }
+
+        const asked = mimes[0..@min(mimes.len, max_read_mimes)];
+        var taken: [max_read_mimes]?usize = @splat(null);
+        next: for (asked, 0..) |mime, i| {
+            const want: []const u8 = if (terminal.clipboard.isTextMime(mime)) text_name else mime;
+            const at = for (self.held, 0..) |h, n| {
+                if (std.mem.eql(u8, h.mime, want)) break n;
+            } else continue;
+            for (taken[0..i]) |before| if (before == at) continue :next;
+            taken[i] = at;
+            found.contents_buf[found.contents_len] = .{
+                .mime = try alloc.dupe(u8, self.held[at].mime),
+                .data = try alloc.dupe(u8, self.held[at].data),
+            };
+            found.contents_len += 1;
+        }
+        return found;
+    }
+};
+
+test "win32: the selection clipboard holds the first of each type, and reads as the system clipboard does" {
+    const testing = std.testing;
+    var sel: Selection = .init(testing.allocator);
+    defer sel.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // Nothing held: no text, nothing read, nothing listed.
+    try testing.expectEqual(null, sel.text());
+    {
+        const found = try sel.read(alloc, &.{"text/plain"}, true);
+        try testing.expectEqual(0, found.contents().len);
+        try testing.expectEqual(0, found.available().len);
+    }
+
+    // A copy as the core makes one (`copy_to_clipboard:mixed`), given from
+    // memory that does not outlive the call; a later text and a later
+    // HTML are not kept.
+    {
+        const plain = try testing.allocator.dupeSentinel(u8, "red", 0);
+        defer testing.allocator.free(plain);
+        try sel.set(&.{
+            .{ .mime = "text/html", .data = "<b>red</b>" },
+            .{ .mime = "text/plain;charset=utf-8", .data = plain },
+            .{ .mime = "UTF8_STRING", .data = "other" },
+            .{ .mime = "text/html", .data = "<i>other</i>" },
+            .{ .mime = "application/x-own", .data = "\x00\x01" },
+        }, false);
+        @memset(plain, 'x');
+    }
+    try testing.expectEqualStrings("red", sel.text().?);
+    try testing.expectEqual(3, sel.held.len);
+    {
+        // Any of the core's names for text reads the text, once; a type
+        // not held is left out; the listing has the text first.
+        const found = try sel.read(alloc, &.{ "STRING", "image/png", "text/plain", "application/x-own" }, true);
+        try testing.expectEqual(2, found.contents().len);
+        try testing.expectEqualStrings("text/plain", found.contents()[0].mime);
+        try testing.expectEqualStrings("red", found.contents()[0].data);
+        try testing.expectEqualStrings("application/x-own", found.contents()[1].mime);
+        try testing.expectEqualStrings("\x00\x01", found.contents()[1].data);
+        const html = try sel.read(alloc, &.{"text/html"}, false);
+        try testing.expectEqualStrings("<b>red</b>", html.contents()[0].data);
+        try testing.expectEqual(0, html.available().len);
+        try testing.expectEqual(3, found.available().len);
+        try testing.expectEqualStrings("text/plain", found.available()[0]);
+        try testing.expectEqualStrings("text/html", found.available()[1]);
+        try testing.expectEqualStrings("application/x-own", found.available()[2]);
+
+        // What was read is a copy: the next write does not change it.
+        try sel.set(&.{.{ .mime = "text/plain", .data = "blue" }}, false);
+        try testing.expectEqualStrings("red", found.contents()[0].data);
+        try testing.expectEqualStrings("application/x-own", found.available()[2]);
+    }
+    try testing.expectEqualStrings("blue", sel.text().?);
+
+    // A write replaces all that was held. After a prompt, the text alone.
+    try testing.expect(Selection.holds(&.{.{ .mime = "text/html", .data = "h" }}, false));
+    try testing.expect(!Selection.holds(&.{.{ .mime = "text/html", .data = "h" }}, true));
+    try testing.expect(!Selection.holds(&.{}, false));
+    try sel.set(&.{
+        .{ .mime = "text/html", .data = "<b>h</b>" },
+        .{ .mime = "TEXT", .data = "t" },
+    }, true);
+    {
+        const found = try sel.read(alloc, &.{ "text/html", "text/plain" }, true);
+        try testing.expectEqual(1, found.contents().len);
+        try testing.expectEqualStrings("t", found.contents()[0].data);
+        try testing.expectEqual(1, found.available().len);
+    }
+
+    // An empty text is held and listed, and is no text to paste.
+    try sel.set(&.{.{ .mime = "text/plain", .data = "" }}, false);
+    try testing.expectEqual(null, sel.text());
+    try testing.expectEqual(1, (try sel.read(alloc, &.{}, true)).available().len);
+
+    // No more types are read than the protocol allows in one request.
+    try sel.set(&.{.{ .mime = "text/plain", .data = "t" }}, false);
+    var asked: [max_read_mimes + 1][]const u8 = @splat("image/png");
+    asked[max_read_mimes] = "text/plain";
+    try testing.expectEqual(0, (try sel.read(alloc, &asked, false)).contents().len);
+    asked[max_read_mimes - 1] = "text/plain";
+    try testing.expectEqual(1, (try sel.read(alloc, &asked, false)).contents().len);
+}
+
+test "win32: a selection clipboard write that runs out of memory keeps what was held" {
+    const testing = std.testing;
+    var fails: testing.FailingAllocator = .init(testing.allocator, .{});
+    var sel: Selection = .init(fails.allocator());
+    defer sel.deinit();
+    try sel.set(&.{.{ .mime = "text/plain", .data = "kept" }}, false);
+
+    fails.fail_index = fails.alloc_index;
+    try testing.expectError(error.OutOfMemory, sel.set(&.{.{ .mime = "text/plain", .data = "lost" }}, false));
+    try testing.expectEqualStrings("kept", sel.text().?);
+}
+
 /// Read the clipboard's representations of `mimes`, the first
 /// `max_read_mimes` of them, and its listing if `list`, in one opening of
 /// the clipboard, which is closed before this returns: it is a lock for

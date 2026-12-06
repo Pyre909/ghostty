@@ -57,6 +57,7 @@ const readClipboardText = @import("clipboard.zig").readClipboardText;
 const readClipboard = @import("clipboard.zig").readClipboard;
 const writeClipboard = @import("clipboard.zig").writeClipboard;
 const ClipboardReps = @import("clipboard.zig").Reps;
+const ClipboardSelection = @import("clipboard.zig").Selection;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 const clipboardPrompt = @import("clipboard.zig").clipboardPrompt;
 const ClipboardDialog = @import("ClipboardDialog.zig");
@@ -1764,16 +1765,17 @@ pub const Surface = struct {
         return self.title_override orelse self.title;
     }
 
-    /// Windows has exactly one system clipboard. There is no X11-style
-    /// primary selection and no separate selection clipboard.
+    /// Windows has exactly one system clipboard, and no X11-style primary
+    /// selection. The selection clipboard is the app's own, held in memory
+    /// (`clipboard.Selection`), as the macOS app has one private to it.
     pub fn supportsClipboard(
         self: *const Surface,
         clipboard_type: apprt.Clipboard,
     ) bool {
         _ = self;
         return switch (clipboard_type) {
-            .standard => true,
-            .selection, .primary => false,
+            .standard, .selection => true,
+            .primary => false,
         };
     }
 
@@ -1806,7 +1808,7 @@ pub const Surface = struct {
         if (!self.supportsClipboard(clipboard_type)) return .unsupported;
 
         switch (state) {
-            .kitty_read => |kitty| return self.kittyRead(state, kitty),
+            .kitty_read => |kitty| return self.kittyRead(clipboard_type, state, kitty),
 
             // A write carries what it writes, which the core gives to
             // `setClipboard` once it is allowed, as GTK's
@@ -1831,16 +1833,24 @@ pub const Surface = struct {
             // binding passes its key on, as when there is no text to paste;
             // so is a clipboard another program holds open (logged), as for
             // a paste (`readClipboardText`).
-            const found = readClipboard(arena.allocator(), self.hwnd, &.{}, true) catch |err| switch (err) {
-                error.Win32CallFailed => return .unavailable,
-                else => |e| return e,
-            };
+            const found = if (clipboard_type == .selection)
+                try self.app.selection.read(arena.allocator(), &.{}, true)
+            else
+                readClipboard(arena.allocator(), self.hwnd, &.{}, true) catch |err| switch (err) {
+                    error.Win32CallFailed => return .unavailable,
+                    else => |e| return e,
+                };
             if (found.available().len == 0) return .unavailable;
             try self.completeClipboard(state, .{ .available = found.available() });
             return .started;
         }
 
-        const text = (try readClipboardText(alloc, self.hwnd)) orelse return .unavailable;
+        // A copy of the selection's text: `completePaste` may ask first,
+        // and a selection in another window would replace it meanwhile.
+        const text = if (clipboard_type == .selection)
+            try alloc.dupe(u8, self.app.selection.text() orelse return .unavailable)
+        else
+            (try readClipboardText(alloc, self.hwnd)) orelse return .unavailable;
         defer alloc.free(text);
 
         try self.completePaste(state, text, false);
@@ -1860,6 +1870,7 @@ pub const Surface = struct {
     /// arena on this frame, which the modal prompt keeps alive.
     fn kittyRead(
         self: *Surface,
+        clipboard_type: apprt.Clipboard,
         state: apprt.ClipboardRequest,
         kitty: *apprt.ClipboardRequest.KittyRead,
     ) !apprt.ClipboardReadResult {
@@ -1869,7 +1880,10 @@ pub const Surface = struct {
 
         const mimes = try alloc.alloc([]const u8, kitty.mimes.len);
         for (kitty.mimes, mimes) |mime, *m| m.* = mime;
-        const found = try readClipboard(alloc, self.hwnd, mimes, kitty.list);
+        const found = if (clipboard_type == .selection)
+            try self.app.selection.read(alloc, mimes, kitty.list)
+        else
+            try readClipboard(alloc, self.hwnd, mimes, kitty.list);
         if (found.contents().len == 0 and found.available().len == 0) return .unavailable;
         self.completeKitty(state, .{
             .contents = found.contents(),
@@ -1918,7 +1932,7 @@ pub const Surface = struct {
 
     /// For tests: the errors `test_clipboard_core` may return, which the
     /// core's `completeClipboardRequest` can.
-    pub const TestClipboardError = std.mem.Allocator.Error || error{UnauthorizedPaste};
+    pub const TestClipboardError = std.mem.Allocator.Error || error{ UnsafePaste, UnauthorizedPaste };
 
     /// For tests: what stands in for the core's `completeClipboardRequest`
     /// in `completeClipboard`, where a test's terminal has no core.
@@ -1956,7 +1970,7 @@ pub const Surface = struct {
         }};
 
         if (ask) return self.confirmPaste(state, contents);
-        self.core_surface.completeClipboardRequest(state, .{
+        self.completeClipboard(state, .{
             .contents = contents,
         }) catch |err| switch (err) {
             // The request is still alive in this case and the apprt owns the
@@ -1981,7 +1995,7 @@ pub const Surface = struct {
         // That is deliberate: a clipboard request runs inside a tick, and
         // the prompt defers any surface teardown dispatched meanwhile
         // (`App.canTearDown`), for a drop too, so `self` is still valid
-        // for the completeClipboardRequest calls below. The stall goes
+        // for `completeClipboard` and `denyClipboard` below. The stall goes
         // away when this becomes an in-window prompt driven from the
         // core's own confirmation UI.
         if (confirm(
@@ -1990,12 +2004,12 @@ pub const Surface = struct {
             clipboardPrompt(state, &question),
             .cancel,
         )) {
-            try self.core_surface.completeClipboardRequest(state, .{
+            try self.completeClipboard(state, .{
                 .contents = contents,
                 .confirmed = true,
             });
         } else {
-            self.core_surface.denyClipboardRequest(state);
+            self.denyClipboard(state);
         }
     }
 
@@ -2069,6 +2083,23 @@ pub const Surface = struct {
         if (!self.supportsClipboard(clipboard_type)) return;
         // As for a read (`clipboardRequest`).
         if (self.parked) return;
+
+        // The app's own (`clipboard.Selection`), under the same rules: a
+        // write with nothing to hold fails without asking, and after a
+        // prompt the text alone is held.
+        if (clipboard_type == .selection) {
+            if (!ClipboardSelection.holds(contents, confirm_write)) {
+                log.info("selection clipboard write had nothing to hold", .{});
+                return error.NothingWritable;
+            }
+            if (confirm_write and !confirm(
+                self.app,
+                self.hwnd,
+                clipboardPrompt(.osc_52_write, &question),
+                .cancel,
+            )) return;
+            return self.app.selection.set(contents, confirm_write);
+        }
 
         // After a prompt, the text alone, as GTK and macOS write it.
         const reps: ClipboardReps = .of(contents, confirm_write);
