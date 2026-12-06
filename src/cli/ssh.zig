@@ -45,6 +45,8 @@ pub const Options = struct {
 
     /// The wrapped `ssh` binary.
     /// `/`-containing values are treated as paths; otherwise resolved via PATH.
+    /// On Windows a bare name is looked for in PATH's directories only,
+    /// never in the current directory (`findOnPath`).
     ssh: []const u8 = "ssh",
 
     /// When true, print verbose output to stderr.
@@ -256,6 +258,32 @@ pub fn run(alloc_gpa: Allocator) !u8 {
         return 2;
     }
 
+    // On Windows, starting a program by a bare name looks in the current
+    // directory before PATH. ssh is started up to three times with the
+    // user's arguments, from whatever directory the shell is in, so a
+    // file named ssh there (ssh.cmd in a cloned repository) would run in
+    // its place. Find it on PATH ourselves and start it by its full path.
+    var ssh_found: ?[]u8 = null;
+    defer if (ssh_found) |v| alloc_gpa.free(v);
+    if (comptime builtin.target.os.tag == .windows) {
+        if (isBareName(opts.ssh)) {
+            var env = try global.environMap();
+            defer env.deinit();
+            ssh_found = try findOnPath(
+                alloc_gpa,
+                global.io(),
+                opts.ssh,
+                env.get("PATH") orelse "",
+                env.get("PATHEXT"),
+            );
+            opts.ssh = ssh_found orelse {
+                stderr.print("Error: `{s}` was not found on PATH.\n", .{opts.ssh}) catch {};
+                stderr.flush() catch {};
+                return 127;
+            };
+        }
+    }
+
     const result = runInner(alloc_gpa, &opts, stderr);
 
     stderr.flush() catch {};
@@ -421,6 +449,61 @@ fn runInner(
     };
 
     return exit_code;
+}
+
+/// Whether `name` names a program to look for, rather than a path to it.
+fn isBareName(name: []const u8) bool {
+    return std.mem.indexOfAny(u8, name, "/\\:") == null;
+}
+
+/// The full path of the program `name`, a bare name, in the first of the
+/// directories of `path` (Windows' PATH, `;` between them) that has it:
+/// as it is if it has an extension, else with each extension of `pathext`
+/// (PATHEXT) in turn. Directories that aren't absolute are passed over,
+/// the current directory among them. Null if there is none. The caller
+/// owns the result.
+fn findOnPath(
+    alloc: Allocator,
+    io: std.Io,
+    name: []const u8,
+    path: []const u8,
+    pathext: ?[]const u8,
+) Allocator.Error!?[]u8 {
+    const exts: []const u8 = if (std.fs.path.extension(name).len > 0)
+        "."
+    else
+        pathext orelse ".COM;.EXE;.BAT;.CMD";
+
+    var dirs = std.mem.tokenizeScalar(u8, path, ';');
+    while (dirs.next()) |raw| {
+        const dir = std.mem.trim(u8, raw, " \"");
+        if (!std.fs.path.isAbsoluteWindows(dir)) continue;
+
+        var ext_it = std.mem.tokenizeScalar(u8, exts, ';');
+        while (ext_it.next()) |ext| {
+            // "." stands for the name as it is.
+            const full = try std.fmt.allocPrint(alloc, "{s}\\{s}{s}", .{
+                std.mem.trimEnd(u8, dir, "\\/"),
+                name,
+                if (ext.len == 1) "" else ext,
+            });
+            const file = std.Io.Dir.cwd().openFile(io, full, .{}) catch {
+                alloc.free(full);
+                continue;
+            };
+            defer file.close(io);
+            const stat = file.stat(io) catch {
+                alloc.free(full);
+                continue;
+            };
+            if (stat.kind == .directory) {
+                alloc.free(full);
+                continue;
+            }
+            return full;
+        }
+    }
+    return null;
 }
 
 /// Log to `.ssh` and, if `--verbose`, also print to stderr.
@@ -818,6 +901,60 @@ fn parseTestArgs(alloc: Allocator, opts: *Options, line: []const u8) !void {
     var iter = try std.process.Args.IteratorGeneral(.{}).init(alloc, line);
     defer iter.deinit();
     try cli_args.parse(Options, alloc, opts, &iter);
+}
+
+test "findOnPath: PATH's directories only, never the current one" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "cwd");
+    try tmp.dir.createDirPath(io, "first");
+    try tmp.dir.createDirPath(io, "second/ssh.exe");
+    try tmp.dir.writeFile(io, .{ .sub_path = "cwd/ssh.cmd", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "first/other.exe", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "first/ssh.CMD", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "first/ssh.exe", .data = "" });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(root);
+
+    // A relative entry, an empty one and "." name the current directory
+    // at best; a directory of the program's name is not the program.
+    const path = try std.fmt.allocPrint(
+        alloc,
+        "cwd;.;;{s}\\missing;\"{s}\\second\";{s}\\first\\;{s}\\cwd",
+        .{ root, root, root, root },
+    );
+    defer alloc.free(path);
+
+    {
+        const got = (try findOnPath(alloc, io, "ssh", path, ".COM;.EXE;.CMD")).?;
+        defer alloc.free(got);
+        const want = try std.fmt.allocPrint(alloc, "{s}\\first\\ssh.EXE", .{root});
+        defer alloc.free(want);
+        try testing.expectEqualStrings(want, got);
+    }
+    {
+        const got = (try findOnPath(alloc, io, "ssh", path, ".CMD;.EXE")).?;
+        defer alloc.free(got);
+        try testing.expect(std.mem.endsWith(u8, got, "\\first\\ssh.CMD"));
+    }
+    {
+        const got = (try findOnPath(alloc, io, "other.exe", path, null)).?;
+        defer alloc.free(got);
+        try testing.expect(std.mem.endsWith(u8, got, "\\first\\other.exe"));
+    }
+    try testing.expect(try findOnPath(alloc, io, "absent", path, null) == null);
+    try testing.expect(try findOnPath(alloc, io, "ssh", "cwd;.;", null) == null);
+
+    try testing.expect(isBareName("ssh"));
+    try testing.expect(isBareName("ssh.exe"));
+    try testing.expect(!isBareName("C:\\tools\\ssh.exe"));
+    try testing.expect(!isBareName("./ssh"));
+    try testing.expect(!isBareName("bin\\ssh"));
 }
 
 test "parseManuallyHook: bare destination starts ssh args" {
