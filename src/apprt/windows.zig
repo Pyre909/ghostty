@@ -332,8 +332,7 @@
 //!
 //! ## What is still missing
 //!
-//! Not implemented: a picture of each tab in the tab overview and
-//! dragging a tab into another window.
+//! Not implemented: a picture of each tab in the tab overview.
 //! `performAction` returns `false`, the contract's word for "unsupported",
 //! for every action it does not name; this runtime never claims an action
 //! it did not carry out.
