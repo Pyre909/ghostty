@@ -47,6 +47,112 @@ installs or removes around the open Ghostty, which goes on as the
 version it was until it is closed.
 
 
+Configuration
+-------------
+
+Ghostty reads its settings from one text file,
+
+    %LOCALAPPDATA%\ghostty\config.ghostty
+
+or ghostty\config.ghostty under XDG_CONFIG_HOME when that variable is
+set. When there is none, Ghostty writes one on its first start, with
+every line commented out. Ctrl+, opens the file in the program that
+opens its type, or the one that opens text files, and Ctrl+Shift+,
+reads it again. ghostty +edit-config does not work on Windows.
+
+    ghostty +show-config --default --docs   every setting, explained
+    ghostty +list-keybinds --default        the default keys
+    ghostty +list-themes                    the themes that come with it
+
+(From the zip's folder, bin\ghostty.) A theme of one's own goes in a
+themes folder beside config.ghostty: %LOCALAPPDATA%\ghostty\themes, or
+ghostty\themes under XDG_CONFIG_HOME when that is set. Those that come
+with Ghostty are in share\ghostty\themes, beside bin.
+
+
+Shell
+-----
+
+A new terminal runs cmd.exe in the user's profile folder. The command
+setting names another program, and working-directory another folder:
+
+    command = pwsh.exe -NoLogo
+    command = "C:\Program Files\Git\bin\bash.exe" --login -i
+    command = wsl.exe ~
+
+Ghostty starts the program itself, not through a shell, and splits the
+line as Windows splits a command line: double quotes keep a path with
+spaces together.
+
+Shell integration (marks for each prompt, the working directory for
+new tabs and splits) is set up without any change to the shell's own
+files for cmd.exe, PowerShell (pwsh and powershell), and Git's and
+MSYS2's bash. Name bash by its full path: plain bash is the one in the
+Windows system folder, which starts WSL, and a shell inside WSL gets
+none. nushell reports its prompts and folder itself, by its own
+shell_integration settings, and Ghostty adds only its ssh and sudo
+wrappers to it.
+
+
+Keys, and quitting
+------------------
+
+A keybind line binds keys to an action, and the global: prefix makes
+one work from any program, as a hotkey of the whole system:
+
+    keybind = global:ctrl+shift+f9=new_window
+    keybind = global:ctrl+alt+f9=toggle_quick_terminal
+
+The quick terminal, a terminal that slides in from an edge of the
+screen, has no default key: bind toggle_quick_terminal as above. A
+global keybind takes its keys from every program while Ghostty runs.
+Keys another program has registered cannot be taken, nor F12, and the
+log says so. The log goes only to the standard error of ghostty.exe:
+to read it, start Ghostty from a command prompt as
+
+    bin\ghostty.exe 2> ghostty.log
+
+(plain ghostty starts it through ghostty.com, which passes no output
+on).
+
+Ghostty quits when its last window is closed, as it has no icon in the
+notification area to open another from. It stays, with no window,
+only when quit-after-last-window-closed is false, as it is unless set,
+and a global keybind for new_window or toggle_quick_terminal is in
+effect.
+
+
+Command line
+------------
+
+These reach the Ghostty that is running, from a command prompt, a
+script or a shortcut:
+
+    ghostty +new-window               a new window
+    ghostty +new-tab                  a new tab
+    ghostty +toggle-quick-terminal    shows or hides the quick terminal
+
+The first two start Ghostty when none is running, start in the folder
+they are run from, and take --working-directory, --title and -e
+followed by a command. ghostty +help lists the other commands.
+
+
+Updates
+-------
+
+Ghostty does not look for updates unless asked to. With
+
+    auto-update = check
+
+it looks shortly after it starts and then daily, and says when there
+is a newer version; with download it also fetches the installer first.
+It never installs by itself. The installer is offered only to a
+Ghostty that was installed by one and was built with the key its
+releases are signed with: any other, such as one from the zip, is
+shown the release page instead, and downloads nothing. The
+check_for_updates action, in the command palette, looks at once.
+
+
 Default terminal
 ----------------
 
