@@ -154,8 +154,23 @@ input ends at the end of its line. Unless the user has set their own,
 the script sets PSReadLine's `PromptText` to the last visible characters of
 the prompt: with our marks in the prompt string, PSReadLine finds none
 itself, and the prompt no longer turns red while the input does not parse.
-Of the features, `cursor`, `path` and `title` are supported; `sudo`,
-`ssh-env` and `ssh-terminfo` are not.
+Of the features, `cursor`, `path`, `title`, `ssh-env` and `ssh-terminfo`
+are supported; `sudo` is not.
+
+With either ssh feature, `ssh` is a function that runs `ghostty +ssh`, as
+in the other shells. A PowerShell function differs from the program in
+three ways:
+
+- `$?` is true after it whatever ssh's exit code was, so `&&` and `||` do
+  not see a failure. `$LASTEXITCODE` is ssh's exit code, and the command's
+  status that Ghostty is told is too.
+- Input piped to it is passed to ssh as lines of text, and ssh's output
+  then comes back through PowerShell, so neither is the bytes it was.
+- PowerShell takes the first `--` out of a function's arguments before the
+  function sees them, so `ssh -- host` reaches ssh as `ssh host`.
+
+Where one of these matters, `& (Get-Command ssh -CommandType Application)`
+runs ssh itself, as does `ssh.exe` on Windows.
 
 With `-Command`, PowerShell prints no startup banner. A prompt function
 defined after the script has loaded, such as one from `oh-my-posh init pwsh`

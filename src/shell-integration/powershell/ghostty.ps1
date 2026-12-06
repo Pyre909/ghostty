@@ -33,7 +33,7 @@ if ($Host.Name -ne 'ConsoleHost' -or
 
 # The setup runs in a child scope so that its variables and strict mode
 # stay out of the user's global scope; what it keeps is the global state
-# below and the two global functions.
+# below and the global functions.
 & {
   Set-StrictMode -Off
   $features = @("$env:GHOSTTY_SHELL_FEATURES" -split ',')
@@ -55,6 +55,9 @@ if ($Host.Name -ne 'ConsoleHost' -or
     # started, to tell a native program's exit code from a cmdlet's error.
     ExitCode = $null
     Error = $null
+    # The exit code of the last `ssh` the function below ran since the
+    # last prompt, or $null.
+    Ssh = $null
     # The last directory reported.
     Cwd = $null
     # The PromptText we last gave PSReadLine: '' before the first, $null
@@ -109,6 +112,60 @@ if ($Host.Name -ne 'ConsoleHost' -or
     }
   }
 
+  # Wrap `ssh` with `ghostty +ssh`, translating the shell-integration
+  # feature flags into command options, as the other shells' scripts do.
+  # A function comes before a program of the same name; `& (Get-Command
+  # ssh -CommandType Application)` still reaches ssh itself, as does
+  # `ssh.exe` on Windows.
+  #
+  # What a function cannot do as the program does:
+  #   - PowerShell takes the first `--` out of the arguments before a
+  #     function sees them: `ssh -- host` reaches ssh as `ssh host`.
+  #   - A function's caller sees `$?` true whatever the program's exit
+  #     code was, so `&&` and `||` do not see a failure. $LASTEXITCODE
+  #     is ssh's, and the prompt's 133;D reports it (see Ssh above).
+  #   - Input piped to the function arrives as PowerShell's objects and
+  #     is written to ssh as lines of text, and ssh's output then comes
+  #     back through PowerShell too, so bytes are not kept as they were.
+  #     It is passed on when PowerShell would pass it to the program:
+  #     as it arrives in PowerShell 7, at its end in Windows PowerShell.
+  # It is not an advanced function ([CmdletBinding()]): that would take
+  # ssh's options, -v among them, for PowerShell's own.
+  if (($features -contains 'ssh-env' -or $features -contains 'ssh-terminfo') -and
+      $env:GHOSTTY_BIN_DIR) {
+    function global:ssh {
+      begin {
+        $ghostty = Join-Path $env:GHOSTTY_BIN_DIR 'ghostty'
+        $features = @("$env:GHOSTTY_SHELL_FEATURES" -split ',')
+        $flags = @()
+        if ($features -notcontains 'ssh-env') { $flags += '--forward-env=false' }
+        if ($features -notcontains 'ssh-terminfo') { $flags += '--terminfo=false' }
+        # Inside the script block below, $args would be that block's own.
+        $rest = $args
+        $piped = $null
+        if ($MyInvocation.ExpectingInput) {
+          $piped = { & $ghostty +ssh @flags -- @rest }.GetSteppablePipeline()
+          $piped.Begin($true)
+        }
+      }
+      process {
+        if ($piped) { $piped.Process($_) }
+      }
+      end {
+        if ($piped) {
+          $piped.End()
+        } else {
+          # Not through a pipeline, so that ssh has the console.
+          & $ghostty +ssh @flags -- @rest
+        }
+        $state = Get-Variable -Name __GhosttyState -Scope Global -ValueOnly -ErrorAction Ignore
+        if ($state) {
+          $state.Ssh = Get-Variable -Name LASTEXITCODE -Scope Global -ValueOnly -ErrorAction Ignore
+        }
+      }
+    }
+  }
+
   # Read-only, so that a profile's clean-up with Remove-Variable * leaves
   # it; what the hashtable holds still changes.
   Set-Variable -Name __GhosttyState -Value $s -Scope Global -Option ReadOnly
@@ -137,6 +194,8 @@ if ($Host.Name -ne 'ConsoleHost' -or
         $s.HistoryId = $id
       }
       $s.Running = $false
+      $ssh = $s.Ssh
+      $s.Ssh = $null
       if ($ran) {
         # $? is false after a failed cmdlet, a throw, or a native program
         # that exited non-zero. The last also sets $LASTEXITCODE, so that
@@ -155,6 +214,24 @@ if ($Host.Name -ne 'ConsoleHost' -or
             $err.Exception.GetType().FullName -eq 'System.Management.Automation.NativeCommandExitException')
           if ($code -is [int] -and $code -ne 0 -and ($code -ne $s.ExitCode -or -not $new)) {
             $status = $code
+          }
+        } elseif ($ssh -is [int] -and $ssh -ne 0) {
+          # The ssh function leaves $? true after an ssh that failed. Its
+          # code is the command's when it was the last thing the command
+          # line ran, as it would be for the program: `ssh host false`,
+          # not `ssh host false; echo done`.
+          $h = Get-History -Count 1
+          if ($h) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+              $h.CommandLine, [ref]$null, [ref]$null)
+            $last = @($ast.EndBlock.Statements)[-1]
+            if ($last -is [System.Management.Automation.Language.PipelineAst]) {
+              $cmd = @($last.PipelineElements)[-1]
+              if ($cmd -is [System.Management.Automation.Language.CommandAst] -and
+                  $cmd.GetCommandName() -eq 'ssh') {
+                $status = $ssh
+              }
+            }
           }
         }
         $pre += "$e]133;D;$status$bel"
