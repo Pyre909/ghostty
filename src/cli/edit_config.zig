@@ -89,9 +89,10 @@ fn runInner(alloc: Allocator, stderr: *std.Io.Writer) !u8 {
             \\The `ghostty +edit-config` command is not supported on Windows.
             \\Please edit the configuration file manually at the following path:
             \\
+            \\{s}
             \\
         ,
-            .{},
+            .{path},
         );
         return 1;
     }
