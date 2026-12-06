@@ -680,9 +680,11 @@ const Configuration = struct {
     }
 };
 
-/// Install Ghostty's terminfo on the remote host over a short-lived SSH
-/// ControlMaster connection. The master tears down with the client
-/// (`ControlPersist=no`) so no socket lingers.
+/// Install Ghostty's terminfo on the remote host. Outside Windows this
+/// runs over a private, short-lived SSH ControlMaster connection; the
+/// master tears down with the client (`ControlPersist=no`) so no socket
+/// lingers. OpenSSH for Windows can't be a master, so there the install
+/// shares no connection.
 fn installRemoteTerminfo(
     alloc: Allocator,
     opts: *const Options,
@@ -695,15 +697,35 @@ fn installRemoteTerminfo(
     try terminfopkg.ghostty.encode(&buf.writer);
     const terminfo = buf.written();
 
+    // Set up an SSH ControlMaster scoped to this single install:
+    //   - ControlMaster=yes makes our client also act as the master.
+    //   - ControlPersist=no tears the master down when our client
+    //     exits; no socket lingers on the remote side.
+    //
     // ControlPath is in TMPDIR with a short, random basename. ssh uses
     // ControlPath as the bind address for a Unix domain socket; macOS
     // limits sockaddr_un.sun_path to ~104 bytes, so keeping the path
     // short leaves margin.
-    const control_path = try internal_os.randomTmpPath(alloc, "ghostty-ssh-");
-    const control_path_opt = try alloc.print(
-        "ControlPath={s}",
-        .{control_path},
-    );
+    //
+    // OpenSSH for Windows can't be a master: with ControlMaster=yes it
+    // fails before it runs anything ("getsockname failed: Not a socket").
+    // There the install is told to share no connection, which keeps it
+    // apart from any master in the user's configuration all the same.
+    const control_opts: []const []const u8 = if (comptime builtin.target.os.tag == .windows) &.{
+        "-o", "ControlMaster=no",
+        "-o", "ControlPath=none",
+    } else control: {
+        const control_path = try internal_os.randomTmpPath(alloc, "ghostty-ssh-");
+        const control_path_opt = try alloc.print(
+            "ControlPath={s}",
+            .{control_path},
+        );
+        break :control &.{
+            "-o", "ControlMaster=yes",
+            "-o", "ControlPersist=no",
+            "-o", control_path_opt,
+        };
+    };
 
     // Keep SSH authentication messages visible, including keyboard-interactive
     // instructions while stdin carries terminfo. Only remote installer stderr
@@ -716,11 +738,6 @@ fn installRemoteTerminfo(
     else
         "sh -c 'tic -x -o ~/.terminfo - 2>/dev/null && infocmp -x xterm-ghostty >/dev/null 2>&1'";
 
-    // Set up an SSH ControlMaster scoped to this single install:
-    //   - ControlMaster=yes makes our client also act as the master.
-    //   - ControlPersist=no tears the master down when our client
-    //     exits; no socket lingers on the remote side.
-    //
     // ClearAllForwardings=yes leaves the user's -L/-R/-D forwards to the
     // real session.
     //
@@ -738,12 +755,8 @@ fn installRemoteTerminfo(
     const options_end = connection_args.options_end orelse args.len;
     const argv = try std.mem.concat(alloc, []const u8, &.{
         &.{opts.ssh},
-        &.{
-            "-o", "ControlMaster=yes",
-            "-o", "ControlPersist=no",
-            "-o", control_path_opt,
-            "-o", "ClearAllForwardings=yes",
-        },
+        control_opts,
+        &.{ "-o", "ClearAllForwardings=yes" },
         remote_command_opts,
         args[0..options_end],
         &.{"-T"},
