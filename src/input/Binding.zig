@@ -532,7 +532,9 @@ pub const Action = union(enum) {
     ///     Open the file in the default OS editor for text files.
     ///
     ///     The default OS editor is determined by using `open` on macOS
-    ///     and `xdg-open` on Linux.
+    ///     and `xdg-open` on Linux. On Windows, it is the program that
+    ///     opens the file's type, or the one that opens text files when
+    ///     the type has none.
     ///
     write_scrollback_file: WriteScreen,
 
@@ -609,7 +611,7 @@ pub const Action = union(enum) {
     /// title set via this prompt overrides any title set by the terminal
     /// and persists across focus changes within the tab.
     ///
-    /// Only implemented on Linux.
+    /// Only implemented on Linux and Windows.
     prompt_window_title,
 
     /// Set the title for the current focused surface.
@@ -626,7 +628,7 @@ pub const Action = union(enum) {
     ///
     /// If the title is empty, the tab title override is cleared.
     ///
-    /// Only implement on Linux.
+    /// Only implemented on Linux and Windows.
     set_window_title: []const u8,
 
     /// Create a new split in the specified direction.
@@ -692,7 +694,7 @@ pub const Action = union(enum) {
 
     /// Show the GTK inspector.
     ///
-    /// Has no effect on macOS.
+    /// Has no effect on macOS or Windows.
     show_gtk_inspector,
 
     /// Show the on-screen keyboard if one is present.
@@ -920,7 +922,7 @@ pub const Action = union(enum) {
 
     /// Check for updates.
     ///
-    /// Only implemented on macOS.
+    /// Only implemented on macOS and Windows.
     check_for_updates,
 
     /// Undo the last undoable action for the focused surface or terminal,
