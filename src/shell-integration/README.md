@@ -163,7 +163,8 @@ three ways:
 
 - `$?` is true after it whatever ssh's exit code was, so `&&` and `||` do
   not see a failure. `$LASTEXITCODE` is ssh's exit code, and the command's
-  status that Ghostty is told is too.
+  status that Ghostty is told is too when ssh ran in the last statement of
+  the command line.
 - Input piped to it is passed to ssh as lines of text, and ssh's output
   then comes back through PowerShell, so neither is the bytes it was.
 - PowerShell takes the first `--` out of a function's arguments before the

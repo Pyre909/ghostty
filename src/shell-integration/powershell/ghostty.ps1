@@ -217,21 +217,25 @@ if ($Host.Name -ne 'ConsoleHost' -or
           }
         } elseif ($ssh -is [int] -and $ssh -ne 0) {
           # The ssh function leaves $? true after an ssh that failed. Its
-          # code is the command's when it was the last thing the command
-          # line ran, as it would be for the program: `ssh host false`,
-          # not `ssh host false; echo done`.
+          # code is the command's when ssh ran in the last statement of
+          # the command line, where the program would have left $? false:
+          # `ssh host false`, `$out = ssh host false`, `ssh host false |
+          # Out-String`, not `ssh host false; echo done`. A script block
+          # in that statement is not looked into: `& { ssh host false;
+          # echo done }` is 0 for the program too.
           $h = Get-History -Count 1
+          $statements = @()
           if ($h) {
             $ast = [System.Management.Automation.Language.Parser]::ParseInput(
               $h.CommandLine, [ref]$null, [ref]$null)
-            $last = @($ast.EndBlock.Statements)[-1]
-            if ($last -is [System.Management.Automation.Language.PipelineAst]) {
-              $cmd = @($last.PipelineElements)[-1]
-              if ($cmd -is [System.Management.Automation.Language.CommandAst] -and
-                  $cmd.GetCommandName() -eq 'ssh') {
-                $status = $ssh
-              }
-            }
+            $statements = @($ast.EndBlock.Statements)
+          }
+          if ($statements.Count -and @($statements[-1].FindAll({
+                  param($a)
+                  $a -is [System.Management.Automation.Language.CommandAst] -and
+                  $a.GetCommandName() -eq 'ssh'
+                }, $false)).Count) {
+            $status = $ssh
           }
         }
         $pre += "$e]133;D;$status$bel"
