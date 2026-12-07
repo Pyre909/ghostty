@@ -3675,14 +3675,21 @@ pub const App = struct {
             log.warn("failed to reload the configuration err={}", .{err});
             return;
         };
-        // As GTK's windows tell it, each over its shown terminal, before
-        // the errors, whose prompt holds this until it is answered.
-        if (self.config.@"app-notifications".@"config-reload") {
-            for (self.windows.items) |window| {
-                if (window.tab().focused) |surface| AppNotice.show(surface, .reloaded);
-            }
-        }
+        // Before the errors, whose prompt holds this until it is answered.
+        self.noticeReloaded();
         self.showConfigErrors();
+    }
+
+    /// Tell a reload from disk in every window, over its shown tab's
+    /// focused terminal, as GTK's windows each tell it, unless
+    /// `app-notifications` leaves `config-reload` out. The configuration
+    /// read is the new one: the core has given it back by now
+    /// (`configChange`).
+    fn noticeReloaded(self: *App) void {
+        if (!self.config.@"app-notifications".@"config-reload") return;
+        for (self.windows.items) |window| {
+            if (window.tab().focused) |surface| AppNotice.show(surface, .reloaded);
+        }
     }
 
     /// GTK's configuration errors dialog: the configuration's diagnostics,
@@ -33532,6 +33539,67 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     try std.testing.expect(window.noticeTarget(b) == b);
     _ = win32.ShowWindow(b.hwnd, win32.SW_HIDE);
     try std.testing.expect(window.noticeTarget(b) == a);
+}
+
+test "win32: a reload from disk is told in every window, a soft one in none, and a copy over its terminal" {
+    // The two places a notice comes from. GTK tells a reload wherever the
+    // app's configuration changes, which a change of the system's color
+    // scheme does too (a soft reload); here only a reload from disk is
+    // told, which `run` makes and then tells (`noticeReloaded`).
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    try core_app.init(alloc);
+    defer core_app.deinit();
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    // Wide enough for a notice whole over each terminal.
+    const one = try testFrame(&app);
+    testResize(one, 900, 500);
+    const a = try testPane(&app, one);
+    const b = try testPane(&app, one);
+    one.tab().tree = try testRow(alloc, &.{ a, b });
+    one.tab().focused = b;
+    one.relayout();
+    const two = try testFrame(&app);
+    testResize(two, 900, 500);
+    const c = try testPane(&app, two);
+    two.tab().tree = try .init(alloc, c);
+    two.tab().focused = c;
+    two.relayout();
+
+    try std.testing.expect(app.config.@"app-notifications".@"config-reload");
+    try std.testing.expect(try app.performAction(.app, .reload_config, .{ .soft = true }));
+    for ([_]*Surface{ a, b, c }) |pane| try std.testing.expect(pane.overlays.app_notice.text == null);
+
+    app.config.@"app-notifications".@"config-reload" = false;
+    app.noticeReloaded();
+    for ([_]*Surface{ a, b, c }) |pane| try std.testing.expect(pane.overlays.app_notice.text == null);
+    app.config.@"app-notifications".@"config-reload" = true;
+    app.noticeReloaded();
+    try std.testing.expect(a.overlays.app_notice.text == null);
+    try expectNotice(one, b, "Reloaded the configuration");
+    try expectNotice(two, c, "Reloaded the configuration");
+
+    // A copy: over the terminal that made it, by what it left on the
+    // clipboard, and not at all with `clipboard-copy` left out.
+    const clipboard = @import("clipboard.zig");
+    const saved = try clipboard.TestSaved.save(a.hwnd);
+    defer saved.restore(a.hwnd);
+    try a.setClipboard(.standard, &.{.{ .mime = "text/plain", .data = "x" }}, false);
+    try expectNotice(one, a, "Copied to clipboard");
+    try a.setClipboard(.standard, &.{
+        .{ .mime = "text/plain", .data = "" },
+        .{ .mime = "application/x-none", .data = "x" },
+    }, false);
+    try expectNotice(one, a, "Cleared clipboard");
+    app.config.@"app-notifications".@"clipboard-copy" = false;
+    try c.setClipboard(.standard, &.{.{ .mime = "text/plain", .data = "y" }}, false);
+    try clipboard.expectClipboard(c.hwnd, "y", null);
+    try expectNotice(two, c, "Reloaded the configuration");
 }
 
 /// For tests: whether the timer `id` on `surface`'s window fires within
