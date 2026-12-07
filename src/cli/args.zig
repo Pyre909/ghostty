@@ -1316,8 +1316,10 @@ test "parseIntoField: tagged union missing tag" {
 ///
 /// This also ignores any argument that starts with `+`. It assumes that
 /// actions were parsed out before this iterator was created. Arguments
-/// after `--` are another program's, and none of them is ignored:
-/// `ghostty +ssh -- host chmod +x file` keeps its `+x`.
+/// after a `--` that follows the action are another program's, and none
+/// of them is ignored: `ghostty +ssh -- host chmod +x file` keeps its
+/// `+x`. This is the rule action detection goes by: a `--` before any
+/// action ends nothing.
 pub fn ArgsIterator(comptime Iterator: type) type {
     return struct {
         const Self = @This();
@@ -1330,7 +1332,9 @@ pub fn ArgsIterator(comptime Iterator: type) type {
         /// values yet.
         index: usize = 0,
 
-        /// Whether `--` has been read.
+        /// Whether an action has been passed over, and whether a `--`
+        /// has been read after that.
+        skipped_action: bool = false,
         after_separator: bool = false,
 
         pub fn deinit(self: *Self) void {
@@ -1345,14 +1349,17 @@ pub fn ArgsIterator(comptime Iterator: type) type {
 
             // We ignore any argument that starts with "+". This is used
             // to indicate actions and are expected to be parsed out before
-            // this iterator is created. Action detection stops at "--",
-            // so nothing after it is one.
+            // this iterator is created. Action detection stops at a "--"
+            // that follows an action, so nothing after that is one.
             if (self.after_separator) return value;
             if (std.mem.eql(u8, value, "--")) {
-                self.after_separator = true;
+                self.after_separator = self.skipped_action;
                 return value;
             }
-            if (value.len > 0 and value[0] == '+') return self.next();
+            if (value.len > 0 and value[0] == '+') {
+                self.skipped_action = true;
+                return self.next();
+            }
 
             return value;
         }
@@ -1404,6 +1411,25 @@ test "ArgsIterator keeps + arguments after --" {
     defer iter.deinit();
 
     for ([_][]const u8{ "--a=1", "--", "host", "chmod", "+x", "--", "+y" }) |want| {
+        try testing.expectEqualStrings(want, iter.next().?);
+    }
+    try testing.expectEqual(@as(?[]const u8, null), iter.next());
+}
+
+test "ArgsIterator ignores an action after a -- that no action precedes" {
+    const testing = std.testing;
+
+    // Action detection takes +ssh as the action here, so it is not an
+    // argument.
+    const child = try std.process.Args.IteratorGeneral(.{}).init(
+        testing.allocator,
+        "-- +ssh host -- +x",
+    );
+    const Iter = ArgsIterator(@TypeOf(child));
+    var iter: Iter = .{ .iterator = child };
+    defer iter.deinit();
+
+    for ([_][]const u8{ "--", "host", "--", "+x" }) |want| {
         try testing.expectEqualStrings(want, iter.next().?);
     }
     try testing.expectEqual(@as(?[]const u8, null), iter.next());
