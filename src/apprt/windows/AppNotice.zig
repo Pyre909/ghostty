@@ -31,6 +31,7 @@ const i18n = @import("../../os/main.zig").i18n;
 const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
+const Written = @import("clipboard.zig").Written;
 const SearchBar = @import("SearchBar.zig");
 
 const RECT = win32.RECT;
@@ -67,22 +68,22 @@ pub const Message = enum {
         };
     }
 
-    /// What a write of `contents` to the clipboard `clipboard` that was
-    /// made is told with under `config`, as GTK's window tells it
+    /// What a write to the clipboard `clipboard` that left `written`
+    /// there is told with under `config`, as GTK's window tells it
     /// (`surfaceClipboardWrite` in gtk/class/window.zig): the standard
-    /// clipboard's alone, with `clipboard-copy`; cleared if no content has
-    /// anything in it, as GTK's surface counts it.
+    /// clipboard's alone, with `clipboard-copy`; cleared if nothing with
+    /// data in it was written (`clipboard.Written`).
     pub fn ofWrite(
         config: *const configpkg.Config,
         clipboard: apprt.Clipboard,
-        contents: []const apprt.ClipboardContent,
+        written: Written,
     ) ?Message {
         if (clipboard != .standard) return null;
         if (!config.@"app-notifications".@"clipboard-copy") return null;
-        for (contents) |content| {
-            if (content.data.len > 0) return .copied;
-        }
-        return .cleared;
+        return switch (written) {
+            .data => .copied,
+            .nothing => .cleared,
+        };
     }
 };
 
@@ -295,22 +296,16 @@ test "win32: a clipboard write is told for the standard clipboard alone, as copi
     const testing = std.testing;
     var config = try configpkg.Config.default(testing.allocator);
     defer config.deinit();
-    const some: []const apprt.ClipboardContent = &.{
-        .{ .mime = "text/plain", .data = "" },
-        .{ .mime = "text/html", .data = "<b>a</b>" },
-    };
-    const none: []const apprt.ClipboardContent = &.{.{ .mime = "text/plain", .data = "" }};
 
     // The default tells it.
-    try testing.expectEqual(Message.copied, Message.ofWrite(&config, .standard, some).?);
-    try testing.expectEqual(Message.cleared, Message.ofWrite(&config, .standard, none).?);
-    try testing.expectEqual(Message.cleared, Message.ofWrite(&config, .standard, &.{}).?);
-    try testing.expect(Message.ofWrite(&config, .selection, some) == null);
-    try testing.expect(Message.ofWrite(&config, .primary, some) == null);
+    try testing.expectEqual(Message.copied, Message.ofWrite(&config, .standard, .data).?);
+    try testing.expectEqual(Message.cleared, Message.ofWrite(&config, .standard, .nothing).?);
+    try testing.expect(Message.ofWrite(&config, .selection, .data) == null);
+    try testing.expect(Message.ofWrite(&config, .primary, .data) == null);
 
     config.@"app-notifications".@"clipboard-copy" = false;
-    try testing.expect(Message.ofWrite(&config, .standard, some) == null);
-    try testing.expect(Message.ofWrite(&config, .standard, none) == null);
+    try testing.expect(Message.ofWrite(&config, .standard, .data) == null);
+    try testing.expect(Message.ofWrite(&config, .standard, .nothing) == null);
 }
 
 test "win32: a notice's text is cut at a whole character where its buffer ends" {

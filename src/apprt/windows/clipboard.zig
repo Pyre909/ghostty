@@ -210,6 +210,21 @@ pub const WriteError = App.Error || error{NothingWritable};
 /// before the clipboard is emptied leaves it as it was; one refused after
 /// leaves it empty.
 pub fn writeClipboard(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError!void {
+    _ = try writeReps(alloc, hwnd, reps);
+}
+
+/// What a write left on the clipboard: something with data in it, or
+/// nothing but empty representations, which is how a program clears the
+/// clipboard. As GTK's surface tells the two apart for its window's toast
+/// (`clipboard-write` in src/apprt/gtk/class/surface.zig), but counted
+/// over what was handed to the clipboard: GTK writes every type it is
+/// given, and this runtime leaves out those Windows has no format for,
+/// those that are not what their type says, and after a prompt all but
+/// the text.
+pub const Written = enum { data, nothing };
+
+/// `writeClipboard`, saying what it left there (`Written`).
+pub fn writeReps(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError!Written {
     // All are made before the clipboard is opened, so the process-wide
     // clipboard lock is held only to hand them over: the text first, so a
     // write that cannot have its text makes nothing else.
@@ -230,7 +245,11 @@ pub fn writeClipboard(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError
     // `Reps` holds one of each format, so the only kind two can make is
     // CF_DIBV5, from a PNG and from a BMP: the first is kept.
     var made: std.EnumSet(Block.Kind) = .empty;
+    // The kinds made from a representation with data in it.
+    var full: std.EnumSet(Block.Kind) = .empty;
+    var written: Written = .nothing;
     for (reps.slice()) |r| {
+        if (r.format == .text and r.data.len > 0) written = .data;
         var two: [2]?Block = .{ null, null };
         switch (r.format) {
             .text => continue,
@@ -250,6 +269,7 @@ pub fn writeClipboard(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError
         for (two) |block| if (block) |b| {
             std.debug.assert(!made.contains(b.kind));
             made.insert(b.kind);
+            if (r.data.len > 0) full.insert(b.kind);
             blocks[len] = b;
             len += 1;
         };
@@ -269,7 +289,10 @@ pub fn writeClipboard(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError
 
     var set: usize = 0;
     for (blocks[0..len]) |*b| {
-        if (setBlock(b)) set += 1;
+        if (setBlock(b)) {
+            set += 1;
+            if (full.contains(b.kind)) written = .data;
+        }
     }
     if (text) |*b| if (!setBlock(b)) {
         // Nothing else without its text.
@@ -277,6 +300,7 @@ pub fn writeClipboard(alloc: Allocator, hwnd: win32.HWND, reps: Reps) WriteError
         return App.Error.Win32CallFailed;
     };
     if (text == null and set == 0) return App.Error.Win32CallFailed;
+    return written;
 }
 
 /// Hand `b` to the open clipboard, which then owns its memory; false,
@@ -2336,6 +2360,26 @@ test "win32: a type Windows has no format for is left out and registers nothing,
         try std.testing.expectError(error.NothingWritable, writeClipboard(alloc, hwnd, reps));
         try expectClipboard(hwnd, "kept", null);
     }
+
+    // What a write left: data, or nothing when all that was handed over
+    // was empty, whatever else was asked for and left out.
+    try std.testing.expectEqual(Written.data, try writeReps(alloc, hwnd, .text("t")));
+    try std.testing.expectEqual(Written.nothing, try writeReps(alloc, hwnd, .text("")));
+    try std.testing.expectEqual(Written.nothing, try writeReps(alloc, hwnd, .of(&.{
+        .{ .mime = "text/plain", .data = "" },
+        .{ .mime = unknown, .data = "x" },
+        .{ .mime = "image/png", .data = "not a png" },
+    }, false)));
+    try std.testing.expectEqual(Written.nothing, try writeReps(alloc, hwnd, .of(&.{
+        .{ .mime = "text/plain", .data = "" },
+        .{ .mime = "text/html", .data = "<b>x</b>" },
+    }, true)));
+    try std.testing.expectEqual(Written.data, try writeReps(alloc, hwnd, .of(&.{
+        .{ .mime = "text/plain", .data = "" },
+        .{ .mime = "text/html", .data = "<b>x</b>" },
+    }, false)));
+    try std.testing.expectEqual(Written.data, try writeReps(alloc, hwnd, .of(&.{.{ .mime = "image/png", .data = test_png }}, false)));
+    try writeClipboard(alloc, hwnd, .text("kept"));
 
     // After a prompt, the text alone.
     const asked: Reps = .of(&.{

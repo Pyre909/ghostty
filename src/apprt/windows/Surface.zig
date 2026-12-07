@@ -57,7 +57,7 @@ const inputLanguage = @import("key.zig").inputLanguage;
 const text_mime = @import("clipboard.zig").text_mime;
 const readClipboardText = @import("clipboard.zig").readClipboardText;
 const readClipboard = @import("clipboard.zig").readClipboard;
-const writeClipboard = @import("clipboard.zig").writeClipboard;
+const clipboardWrite = @import("clipboard.zig").writeReps;
 const ClipboardReps = @import("clipboard.zig").Reps;
 const ClipboardSelection = @import("clipboard.zig").Selection;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
@@ -2180,9 +2180,9 @@ pub const Surface = struct {
 
         // An error when nothing could be written: the core must not believe
         // a copy landed when it did not.
-        try writeClipboard(self.app.core_app.alloc, self.hwnd, reps);
+        const written = try clipboardWrite(self.app.core_app.alloc, self.hwnd, reps);
         // As GTK's window, which is told of the write its surface made.
-        if (AppNotice.Message.ofWrite(&self.app.config, clipboard_type, contents)) |message| {
+        if (AppNotice.Message.ofWrite(&self.app.config, clipboard_type, written)) |message| {
             AppNotice.show(self.window.noticeTarget(self), message);
         }
     }
