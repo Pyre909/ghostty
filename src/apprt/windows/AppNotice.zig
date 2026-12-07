@@ -23,7 +23,6 @@
 //! again at the next notice if it could not be.
 
 const std = @import("std");
-const builtin = @import("builtin");
 
 const apprt = @import("../../apprt.zig");
 const configpkg = @import("../../config.zig");
@@ -33,6 +32,8 @@ const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
 const Written = @import("clipboard.zig").Written;
 const SearchBar = @import("SearchBar.zig");
+const ResizeOverlay = @import("ResizeOverlay.zig");
+const HideTimer = @import("HideTimer.zig").HideTimer;
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -87,26 +88,8 @@ pub const Message = enum {
     }
 };
 
-/// For tests: the time the notice is driven with (`now`), in place of
-/// GetTickCount64's.
-pub var test_now: if (builtin.is_test) ?u64 else void = if (builtin.is_test) null else {};
-
-/// The time in milliseconds the notice's three seconds are measured with.
-fn now() u64 {
-    if (builtin.is_test) if (test_now) |t| return t;
-    return win32.GetTickCount64();
-}
-
-/// For tests: SetTimer failing (`startTimer`), as it does when the
-/// process has used up its timers.
-pub var test_timer_fails: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
-
-/// Start, or start again, the timer that hides `surface`'s notice, to fire
-/// in `ms` (at least USER_TIMER_MINIMUM); false if it cannot be.
-fn startTimer(surface: *Surface, ms: u32) bool {
-    if (builtin.is_test) if (test_timer_fails) return false;
-    return win32.SetTimer(surface.hwnd, timer_id, @max(ms, win32.USER_TIMER_MINIMUM), null) != 0;
-}
+/// The timer that hides the notice.
+pub const Timer = HideTimer(timer_id);
 
 /// A terminal's notice (`Overlays.app_notice`).
 pub const Notice = struct {
@@ -124,9 +107,8 @@ pub const Notice = struct {
     /// either changes.
     text_size: Size = .{ .width = 0, .height = 0 },
     measured: bool = false,
-    /// When it hides, in `now`'s milliseconds, `duration_ms` after it
-    /// last showed.
-    hides_at: u64 = 0,
+    /// What hides it, `duration_ms` after it last showed.
+    timer: Timer = .{},
 
     /// Nothing is owned: the text is in `buf`.
     pub fn deinit(self: *Notice, alloc: std.mem.Allocator) void {
@@ -201,30 +183,20 @@ pub fn show(surface: *Surface, message: Message) void {
         };
     }
     // Replaces the timer an earlier notice started.
-    if (!startTimer(surface, duration_ms)) {
+    if (!self.timer.start(surface, duration_ms)) {
         log.warn("cannot start the notice's timer err={}", .{win32.GetLastError()});
         self.hide();
         return;
     }
-    self.hides_at = now() + duration_ms;
     self.setText(message);
     Overlays.place(surface);
 }
 
 /// The notice's timer on `surface` fired: it hides once `duration_ms` has
-/// passed since it last showed. A WM_TIMER already due as a new notice
-/// started the timer again can come early, and the timer is started again
-/// for the rest; if it cannot be, the notice hides now.
+/// passed since it last showed (`HideTimer.fired`).
 pub fn timer(surface: *Surface) void {
     const self = &surface.overlays.app_notice;
-    const t = now();
-    if (self.text != null and t < self.hides_at) {
-        const rest = @min(self.hides_at - t, std.math.maxInt(u32));
-        if (startTimer(surface, @intCast(rest))) return;
-        log.warn("cannot start the notice's timer again err={}", .{win32.GetLastError()});
-    }
-    _ = win32.KillTimer(surface.hwnd, timer_id);
-    self.hide();
+    if (self.timer.fired(surface, self.text != null)) self.hide();
 }
 
 /// The notice's sizes at a DPI: the padding of the terminal's other
@@ -239,9 +211,10 @@ pub const Metrics = struct {
     margin: i32,
 
     pub fn init(dpi: u32) Metrics {
+        const label = ResizeOverlay.Metrics.init(dpi);
         return .{
-            .pad_x = SearchBar.Metrics.scale(8, dpi),
-            .pad_y = SearchBar.Metrics.scale(4, dpi),
+            .pad_x = label.pad_x,
+            .pad_y = label.pad_y,
             .margin = SearchBar.Metrics.scale(24, dpi),
         };
     }

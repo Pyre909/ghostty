@@ -23,7 +23,6 @@
 //! first time it shows, and again at the next change if it could not be.
 
 const std = @import("std");
-const builtin = @import("builtin");
 
 const configpkg = @import("../../config.zig");
 const renderer = @import("../../renderer.zig");
@@ -31,6 +30,7 @@ const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
+const HideTimer = @import("HideTimer.zig").HideTimer;
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -52,27 +52,9 @@ pub const first_delay_ms: u64 = 250;
 /// core's sizes go.
 const max_text = std.fmt.count("{d} x {d}", .{ std.math.maxInt(renderer.GridSize.Unit), std.math.maxInt(renderer.GridSize.Unit) });
 
-/// For tests: the time the overlay is driven with (`now`), in place of
-/// GetTickCount64's.
-pub var test_now: if (builtin.is_test) ?u64 else void = if (builtin.is_test) null else {};
-
-/// The time in milliseconds the first delay and the duration are measured
-/// with.
-fn now() u64 {
-    if (builtin.is_test) if (test_now) |t| return t;
-    return win32.GetTickCount64();
-}
-
-/// For tests: SetTimer failing (`startTimer`), as it does when the
-/// process has used up its timers.
-pub var test_timer_fails: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
-
-/// Start, or start again, the timer that hides `surface`'s overlay, to
-/// fire in `ms` (at least USER_TIMER_MINIMUM); false if it cannot be.
-fn startTimer(surface: *Surface, ms: u32) bool {
-    if (builtin.is_test) if (test_timer_fails) return false;
-    return win32.SetTimer(surface.hwnd, timer_id, @max(ms, win32.USER_TIMER_MINIMUM), null) != 0;
-}
+/// The timer that hides the overlay; its clock is also the first delay's.
+pub const Timer = HideTimer(timer_id);
+const now = Timer.now;
 
 /// A terminal's overlay (`Overlays.resize_overlay`).
 pub const Overlay = struct {
@@ -96,9 +78,8 @@ pub const Overlay = struct {
     /// its terminal's first delay (`start`). Never before that is set: the
     /// terminal's window is sized as it is made, before its core is.
     ready_at: u64 = std.math.maxInt(u64),
-    /// When it hides, in `now`'s milliseconds, `resize-overlay-duration`
-    /// after it last showed.
-    hides_at: u64 = 0,
+    /// What hides it, `resize-overlay-duration` after it last showed.
+    timer: Timer = .{},
 
     /// Nothing is owned: the text is in `buf`.
     pub fn deinit(self: *Overlay, alloc: std.mem.Allocator) void {
@@ -177,12 +158,11 @@ pub fn resized(surface: *Surface, grid: renderer.GridSize) void {
     }
     const ms = config.@"resize-overlay-duration".asMilliseconds();
     // Replaces the timer an earlier change started.
-    if (!startTimer(surface, ms)) {
+    if (!self.timer.start(surface, ms)) {
         log.warn("cannot start the resize overlay's timer err={}", .{win32.GetLastError()});
         self.hide();
         return;
     }
-    self.hides_at = t + ms;
 
     var buf: [max_text]u16 = undefined;
     self.setText(textOf(&buf, grid));
@@ -192,19 +172,10 @@ pub fn resized(surface: *Surface, grid: renderer.GridSize) void {
 }
 
 /// The overlay's timer on `surface` fired: it hides once its duration has
-/// passed since the last change. A WM_TIMER already due as a change
-/// started the timer again can come early, and the timer is started again
-/// for the rest; if it cannot be, the overlay hides now.
+/// passed since the last change (`HideTimer.fired`).
 pub fn timer(surface: *Surface) void {
     const self = &surface.overlays.resize_overlay;
-    const t = now();
-    if (self.text != null and t < self.hides_at) {
-        const rest = @min(self.hides_at - t, std.math.maxInt(u32));
-        if (startTimer(surface, @intCast(rest))) return;
-        log.warn("cannot start the resize overlay's timer again err={}", .{win32.GetLastError()});
-    }
-    _ = win32.KillTimer(surface.hwnd, timer_id);
-    self.hide();
+    if (self.timer.fired(surface, self.text != null)) self.hide();
 }
 
 /// What the overlay shows for `grid`, as GTK's label shows it, in `buf`.

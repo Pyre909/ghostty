@@ -33440,7 +33440,7 @@ fn expectNotice(window: *const Window, surface: *const Surface, text: []const u8
 test "win32: a notice shows low over its terminal for three seconds, a new one in its place" {
     // GTK's toasts: what was done, for three seconds from the last one
     // (`AppNotice.duration_ms`), over the terminal's other overlays. The
-    // time is the test's (`AppNotice.test_now`), the timer real.
+    // time is the test's (`AppNotice.Timer.test_now`), the timer real.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -33449,8 +33449,8 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    AppNotice.test_now = 1000;
-    defer AppNotice.test_now = null;
+    AppNotice.Timer.test_now = 1000;
+    defer AppNotice.Timer.test_now = null;
 
     const window = try testFrame(&app);
     testResize(window, 900, 500);
@@ -33469,19 +33469,19 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
 
     // A timer that comes early waits out the rest; a new notice starts
     // the three seconds again, in the same window.
-    AppNotice.test_now = 3999;
+    AppNotice.Timer.test_now = 3999;
     noticeTimer(b);
     try expectNotice(window, b, "Copied to clipboard");
     AppNotice.show(b, .cleared);
     try expectNotice(window, b, "Cleared clipboard");
     try std.testing.expect(b.overlays.app_notice.hwnd.? == hwnd);
-    AppNotice.test_now = 4000;
+    AppNotice.Timer.test_now = 4000;
     noticeTimer(b);
     try expectNotice(window, b, "Cleared clipboard");
-    AppNotice.test_now = 6998;
+    AppNotice.Timer.test_now = 6998;
     noticeTimer(b);
     try expectNotice(window, b, "Cleared clipboard");
-    AppNotice.test_now = 6999;
+    AppNotice.Timer.test_now = 6999;
     noticeTimer(b);
     try std.testing.expect(!shown(hwnd));
     try std.testing.expect(b.overlays.app_notice.text == null);
@@ -33499,12 +33499,12 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     // show, and the one showing goes.
     AppNotice.show(b, .copied);
     try expectNotice(window, b, "Copied to clipboard");
-    AppNotice.test_timer_fails = true;
-    defer AppNotice.test_timer_fails = false;
+    AppNotice.Timer.test_fails = true;
+    defer AppNotice.Timer.test_fails = false;
     AppNotice.show(b, .reloaded);
     try std.testing.expect(!shown(hwnd));
     try std.testing.expect(b.overlays.app_notice.text == null);
-    AppNotice.test_timer_fails = false;
+    AppNotice.Timer.test_fails = false;
     AppNotice.show(b, .reloaded);
     try expectNotice(window, b, "Reloaded the configuration");
 
@@ -33550,7 +33550,7 @@ test "win32: a terminal's new size shows its grid over its centre until resize-o
     // above it, not for the sizes it takes in its first 250 ms, and hidden
     // `resize-overlay-duration` after the last change, each change
     // starting that again. The time is the test's
-    // (`ResizeOverlay.test_now`), the timer real.
+    // (`ResizeOverlay.Timer.test_now`), the timer real.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -33562,8 +33562,8 @@ test "win32: a terminal's new size shows its grid over its centre until resize-o
     CoreResize.reset();
     Surface.test_core = &CoreResize.core;
     defer Surface.test_core = null;
-    ResizeOverlay.test_now = 1000;
-    defer ResizeOverlay.test_now = null;
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
     app.config.@"resize-overlay-duration" = .{ .duration = 100 * std.time.ns_per_ms };
 
     const window = try testFrame(&app);
@@ -33574,23 +33574,23 @@ test "win32: a terminal's new size shows its grid over its centre until resize-o
     window.relayout();
 
     // In its first delay: the core has its sizes, and nothing shows.
-    ResizeOverlay.test_now = 1249;
+    ResizeOverlay.Timer.test_now = 1249;
     testResize(window, 800, 500);
     try std.testing.expect(CoreResize.calls() >= 2);
     try std.testing.expect(a.overlays.resize_overlay.hwnd == null);
 
     // After it: the grid, centred, until its duration has passed. A timer
     // that comes early waits out the rest.
-    ResizeOverlay.test_now = 1250;
+    ResizeOverlay.Timer.test_now = 1250;
     testResize(window, 700, 400);
     var buf: [64]u8 = undefined;
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
     const hwnd = a.overlays.resize_overlay.hwnd.?;
     try std.testing.expect(resizeTimerFires(a));
-    ResizeOverlay.test_now = 1349;
+    ResizeOverlay.Timer.test_now = 1349;
     resizeTimer(a);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_now = 1350;
+    ResizeOverlay.Timer.test_now = 1350;
     resizeTimer(a);
     try std.testing.expect(!shown(hwnd));
     try std.testing.expect(a.overlays.resize_overlay.text == null);
@@ -33609,16 +33609,16 @@ test "win32: a terminal's new size shows its grid over its centre until resize-o
     try std.testing.expect(!win32.PeekMessageW(&msg, a.hwnd, win32.WM_TIMER, win32.WM_TIMER, win32.PM_REMOVE).toBool());
 
     // A change inside the duration starts it again, with the new grid.
-    ResizeOverlay.test_now = 2000;
+    ResizeOverlay.Timer.test_now = 2000;
     testResize(window, 800, 450);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_now = 2080;
+    ResizeOverlay.Timer.test_now = 2080;
     testResize(window, 840, 480);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_now = 2150;
+    ResizeOverlay.Timer.test_now = 2150;
     resizeTimer(a);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_now = 2180;
+    ResizeOverlay.Timer.test_now = 2180;
     resizeTimer(a);
     try std.testing.expect(!shown(hwnd));
 }
@@ -33638,8 +33638,8 @@ test "win32: resize-overlay-position puts the resize overlay at its terminal's e
     CoreResize.reset();
     Surface.test_core = &CoreResize.core;
     defer Surface.test_core = null;
-    ResizeOverlay.test_now = 1000;
-    defer ResizeOverlay.test_now = null;
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
 
     const window = try testFrame(&app);
     testResize(window, 900, 500);
@@ -33647,7 +33647,7 @@ test "win32: resize-overlay-position puts the resize overlay at its terminal's e
     window.tab().tree = try testRow(alloc, &.{a});
     window.tab().focused = a;
     window.relayout();
-    ResizeOverlay.test_now = 2000;
+    ResizeOverlay.Timer.test_now = 2000;
 
     var buf: [64]u8 = undefined;
     var width: c_int = 700;
@@ -33717,8 +33717,8 @@ test "win32: resize-overlay never shows no resize overlay, and always waits out 
     CoreResize.reset();
     Surface.test_core = &CoreResize.core;
     defer Surface.test_core = null;
-    ResizeOverlay.test_now = 1000;
-    defer ResizeOverlay.test_now = null;
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
 
     const window = try testFrame(&app);
     testResize(window, 900, 500);
@@ -33730,7 +33730,7 @@ test "win32: resize-overlay never shows no resize overlay, and always waits out 
     // Never, long after its first delay: the core has the size, and
     // nothing shows.
     app.config.@"resize-overlay" = .never;
-    ResizeOverlay.test_now = 5000;
+    ResizeOverlay.Timer.test_now = 5000;
     const before = CoreResize.calls();
     testResize(window, 800, 500);
     try std.testing.expect(CoreResize.calls() > before);
@@ -33745,10 +33745,10 @@ test "win32: resize-overlay never shows no resize overlay, and always waits out 
     app.config.@"resize-overlay" = .always;
     const b = try testTab(&app, window);
     window.selectTab(1);
-    ResizeOverlay.test_now = 5249;
+    ResizeOverlay.Timer.test_now = 5249;
     testResize(window, 700, 400);
     try std.testing.expect(b.overlays.resize_overlay.hwnd == null);
-    ResizeOverlay.test_now = 5250;
+    ResizeOverlay.Timer.test_now = 5250;
     testResize(window, 720, 420);
     var buf: [64]u8 = undefined;
     try expectResizeAt(window, b, .center, try CoreResize.text(window, b, &buf));
@@ -33769,8 +33769,8 @@ test "win32: a resize overlay whose window cannot be made shows nothing, and is 
     CoreResize.reset();
     Surface.test_core = &CoreResize.core;
     defer Surface.test_core = null;
-    ResizeOverlay.test_now = 1000;
-    defer ResizeOverlay.test_now = null;
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
     // Short enough that a timer started for it fires in the wait below.
     app.config.@"resize-overlay-duration" = .{ .duration = 20 * std.time.ns_per_ms };
 
@@ -33780,7 +33780,7 @@ test "win32: a resize overlay whose window cannot be made shows nothing, and is 
     window.tab().tree = try testRow(alloc, &.{a});
     window.tab().focused = a;
     window.relayout();
-    ResizeOverlay.test_now = 2000;
+    ResizeOverlay.Timer.test_now = 2000;
 
     const NoWindow = struct {
         var asked: usize = 0;
@@ -33826,9 +33826,9 @@ test "win32: a resize overlay whose timer cannot be started hides, as it would n
     CoreResize.reset();
     Surface.test_core = &CoreResize.core;
     defer Surface.test_core = null;
-    ResizeOverlay.test_now = 1000;
-    defer ResizeOverlay.test_now = null;
-    defer ResizeOverlay.test_timer_fails = false;
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
+    defer ResizeOverlay.Timer.test_fails = false;
     app.config.@"resize-overlay-duration" = .{ .duration = 100 * std.time.ns_per_ms };
 
     const window = try testFrame(&app);
@@ -33837,14 +33837,14 @@ test "win32: a resize overlay whose timer cannot be started hides, as it would n
     window.tab().tree = try testRow(alloc, &.{a});
     window.tab().focused = a;
     window.relayout();
-    ResizeOverlay.test_now = 2000;
+    ResizeOverlay.Timer.test_now = 2000;
     const o = &a.overlays.resize_overlay;
     var buf: [64]u8 = undefined;
 
     // Shown, then a change whose timer cannot be started.
     testResize(window, 800, 500);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_timer_fails = true;
+    ResizeOverlay.Timer.test_fails = true;
     testResize(window, 820, 500);
     try std.testing.expect(!shown(o.hwnd.?));
     try std.testing.expect(o.text == null);
@@ -33852,11 +33852,11 @@ test "win32: a resize overlay whose timer cannot be started hides, as it would n
 
     // Shown again, then a WM_TIMER before its time that cannot start the
     // timer again.
-    ResizeOverlay.test_timer_fails = false;
+    ResizeOverlay.Timer.test_fails = false;
     testResize(window, 840, 500);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
-    ResizeOverlay.test_now = 2050;
-    ResizeOverlay.test_timer_fails = true;
+    ResizeOverlay.Timer.test_now = 2050;
+    ResizeOverlay.Timer.test_fails = true;
     resizeTimer(a);
     try std.testing.expect(!shown(o.hwnd.?));
     try std.testing.expect(o.text == null);
