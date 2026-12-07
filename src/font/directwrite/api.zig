@@ -32,19 +32,16 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const windows = std.os.windows;
+const com = @import("../../os/com.zig");
 
-/// The calling convention of every COM method: the platform convention on
-/// Windows (stdcall on x86, the C convention on x86_64 and aarch64). On
-/// other hosts only the layout tests analyze these types, and the Windows
-/// convention is not compilable there, so the C convention stands in; it
-/// never gets called.
-pub const cc: std.lang.CallingConvention = if (builtin.target.os.tag == .windows) .winapi else .c;
+/// The calling convention of every COM method (`com.cc`).
+pub const cc = com.cc;
 
 pub const UINT = u32;
 pub const INT = i32;
 /// 32 bits on every Windows target, so not c_long; see HRESULT.
 pub const LONG = i32;
-pub const ULONG = u32;
+pub const ULONG = com.ULONG;
 pub const UINT8 = u8;
 pub const UINT16 = u16;
 pub const INT16 = i16;
@@ -59,24 +56,16 @@ pub const WCHAR = u16;
 pub const GUID = windows.GUID;
 pub const REFIID = *const GUID;
 
-/// A Windows LONG, 32 bits on every Windows target. Spelled as i32 rather
-/// than c_long so the constants below mean the same thing when the tests
-/// run on a host where c_long is 64 bits.
-pub const HRESULT = i32;
+pub const HRESULT = com.HRESULT;
 
-pub inline fn succeeded(hr: HRESULT) bool {
-    return hr >= 0;
-}
+pub const succeeded = com.succeeded;
+pub const failed = com.failed;
 
-pub inline fn failed(hr: HRESULT) bool {
-    return hr < 0;
-}
-
-pub const S_OK: HRESULT = 0;
-pub const S_FALSE: HRESULT = 1;
-pub const E_FAIL: HRESULT = @bitCast(@as(u32, 0x80004005));
-pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x80070057));
-pub const E_NOTIMPL: HRESULT = @bitCast(@as(u32, 0x80004001));
+pub const S_OK = com.S_OK;
+pub const S_FALSE = com.S_FALSE;
+pub const E_FAIL = com.E_FAIL;
+pub const E_INVALIDARG = com.E_INVALIDARG;
+pub const E_NOTIMPL = com.E_NOTIMPL;
 
 const log = std.log.scoped(.directwrite);
 
@@ -101,56 +90,20 @@ fn check(comptime call: []const u8, hr: HRESULT) Error!void {
 
 // IUnknown's IID is the one GUID every COM header agrees on; the rest come
 // from the DEFINE_GUID lines of the headers named above.
-pub const IID_IUnknown: GUID = GUID.parse("{00000000-0000-0000-C000-000000000046}");
+pub const IID_IUnknown = com.IID_IUnknown;
 
 // ---------------------------------------------------------------------------
 // COM helpers
 
-/// Any COM object pointer viewed through its IUnknown prefix.
-pub inline fn unknown(obj: anytype) *IUnknown {
-    return @ptrCast(obj);
-}
+// Shared with the other COM bindings in the tree (src/os/com.zig).
+pub const unknown = com.unknown;
+pub const release = com.release;
+pub const addRef = com.addRef;
+pub const QueryInterfaceError = com.QueryInterfaceError;
+pub const queryInterface = com.queryInterface;
+pub const Slot = com.Slot;
 
-/// Drops one reference. COM returns the remaining count, which nothing
-/// here needs.
-pub fn release(obj: anytype) void {
-    const u = unknown(obj);
-    _ = u.vtable.Release(u);
-}
-
-/// Takes one reference, for a pointer that is stored beyond the call that
-/// produced it.
-pub fn addRef(obj: anytype) void {
-    const u = unknown(obj);
-    _ = u.vtable.AddRef(u);
-}
-
-pub const QueryInterfaceError = error{QueryInterfaceFailed};
-
-/// QueryInterface for `T`, which must carry its IID as `T.IID`. The
-/// returned reference is owned by the caller.
-pub fn queryInterface(obj: anytype, comptime T: type) QueryInterfaceError!*T {
-    const u = unknown(obj);
-    var out: ?*anyopaque = null;
-    if (failed(u.vtable.QueryInterface(u, &T.IID, &out))) return error.QueryInterfaceFailed;
-    return @ptrCast(@alignCast(out orelse return error.QueryInterfaceFailed));
-}
-
-/// An untyped vtable slot. The backend never calls it, but it has to be
-/// there so the slots after it keep their index.
-pub const Slot = *const anyopaque;
-
-pub const IUnknown = extern struct {
-    vtable: *const VTable,
-
-    pub const IID = IID_IUnknown;
-
-    pub const VTable = extern struct {
-        QueryInterface: *const fn (*IUnknown, REFIID, *?*anyopaque) callconv(cc) HRESULT,
-        AddRef: *const fn (*IUnknown) callconv(cc) ULONG,
-        Release: *const fn (*IUnknown) callconv(cc) ULONG,
-    };
-};
+pub const IUnknown = com.IUnknown;
 
 // ---------------------------------------------------------------------------
 // Interfaces

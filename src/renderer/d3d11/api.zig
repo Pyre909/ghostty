@@ -24,18 +24,16 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const windows = std.os.windows;
+const com = @import("../../os/com.zig");
 
-/// The calling convention of every COM method and of D3DCompile: the
-/// platform convention on Windows (stdcall on x86, the C convention on
-/// x86_64 and aarch64). On other hosts the Windows convention is not
-/// compilable, so the C convention stands in: the layout tests analyze
-/// these types there, and the ShaderCache tests call their fake compiler
-/// and blob through it.
-pub const cc: std.lang.CallingConvention = if (builtin.target.os.tag == .windows) .winapi else .c;
+/// The calling convention of every COM method and of D3DCompile (`com.cc`):
+/// on hosts other than Windows the C convention stands in, and the
+/// ShaderCache tests call their fake compiler and blob through it.
+pub const cc = com.cc;
 
 pub const UINT = u32;
 pub const INT = i32;
-pub const ULONG = u32;
+pub const ULONG = com.ULONG;
 pub const UINT8 = u8;
 pub const UINT64 = u64;
 pub const SIZE_T = usize;
@@ -50,29 +48,21 @@ pub const HANDLE = windows.HANDLE;
 pub const GUID = windows.GUID;
 pub const REFIID = *const GUID;
 
-/// A Windows LONG, 32 bits on every Windows target. Spelled as i32 rather
-/// than c_long so the constants below mean the same thing when the tests
-/// run on a host where c_long is 64 bits.
-pub const HRESULT = i32;
+pub const HRESULT = com.HRESULT;
 
 pub const LUID = extern struct {
     LowPart: u32,
     HighPart: i32,
 };
 
-pub inline fn succeeded(hr: HRESULT) bool {
-    return hr >= 0;
-}
+pub const succeeded = com.succeeded;
+pub const failed = com.failed;
 
-pub inline fn failed(hr: HRESULT) bool {
-    return hr < 0;
-}
-
-pub const S_OK: HRESULT = 0;
-pub const S_FALSE: HRESULT = 1;
-pub const E_FAIL: HRESULT = @bitCast(@as(u32, 0x80004005));
-pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x80070057));
-pub const E_NOTIMPL: HRESULT = @bitCast(@as(u32, 0x80004001));
+pub const S_OK = com.S_OK;
+pub const S_FALSE = com.S_FALSE;
+pub const E_FAIL = com.E_FAIL;
+pub const E_INVALIDARG = com.E_INVALIDARG;
+pub const E_NOTIMPL = com.E_NOTIMPL;
 pub const DXGI_ERROR_NOT_FOUND: HRESULT = @bitCast(@as(u32, 0x887A0002));
 pub const DXGI_ERROR_DEVICE_REMOVED: HRESULT = @bitCast(@as(u32, 0x887A0005));
 pub const DXGI_ERROR_DEVICE_RESET: HRESULT = @bitCast(@as(u32, 0x887A0007));
@@ -81,7 +71,7 @@ pub const DXGI_STATUS_OCCLUDED: HRESULT = @bitCast(@as(u32, 0x087A0001));
 
 // Well-known IIDs. IUnknown's is the one GUID every COM header agrees on;
 // the rest come from the DEFINE_GUID lines of the headers named above.
-pub const IID_IUnknown: GUID = GUID.parse("{00000000-0000-0000-C000-000000000046}");
+pub const IID_IUnknown = com.IID_IUnknown;
 pub const IID_IDXGIObject: GUID = GUID.parse("{aec22fb8-76f3-4639-9be0-28eb43a67a2e}");
 pub const IID_IDXGIDevice: GUID = GUID.parse("{54ec77fa-1377-44e6-8c32-88fd5f44c84c}");
 pub const IID_IDXGIDevice1: GUID = GUID.parse("{77db970f-6276-48ba-ba28-070143b4392c}");
@@ -517,32 +507,12 @@ pub const D3D_SHADER_MACRO = extern struct {
 // ---------------------------------------------------------------------------
 // COM helpers
 
-/// Any COM object pointer viewed through its IUnknown prefix.
-pub inline fn unknown(obj: anytype) *IUnknown {
-    return @ptrCast(obj);
-}
-
-/// Drops one reference. COM returns the remaining count, which nothing
-/// here needs.
-pub fn release(obj: anytype) void {
-    const u = unknown(obj);
-    _ = u.vtable.Release(u);
-}
-
-pub const QueryInterfaceError = error{QueryInterfaceFailed};
-
-/// QueryInterface for `T`, which must carry its IID as `T.IID`. The
-/// returned reference is owned by the caller.
-pub fn queryInterface(obj: anytype, comptime T: type) QueryInterfaceError!*T {
-    const u = unknown(obj);
-    var out: ?*anyopaque = null;
-    if (failed(u.vtable.QueryInterface(u, &T.IID, &out))) return error.QueryInterfaceFailed;
-    return @ptrCast(@alignCast(out orelse return error.QueryInterfaceFailed));
-}
-
-/// An untyped vtable slot. The backend never calls it, but it has to be
-/// there so the slots after it keep their index.
-const Slot = *const anyopaque;
+// Shared with the other COM bindings in the tree (src/os/com.zig).
+pub const unknown = com.unknown;
+pub const release = com.release;
+pub const QueryInterfaceError = com.QueryInterfaceError;
+pub const queryInterface = com.queryInterface;
+const Slot = com.Slot;
 
 // ---------------------------------------------------------------------------
 // Interfaces
@@ -556,17 +526,7 @@ pub const ID3D11ClassInstance = opaque {};
 pub const ID3D11DepthStencilView = opaque {};
 pub const ID3DInclude = opaque {};
 
-pub const IUnknown = extern struct {
-    vtable: *const VTable,
-
-    pub const IID = IID_IUnknown;
-
-    pub const VTable = extern struct {
-        QueryInterface: *const fn (*IUnknown, REFIID, *?*anyopaque) callconv(cc) HRESULT,
-        AddRef: *const fn (*IUnknown) callconv(cc) ULONG,
-        Release: *const fn (*IUnknown) callconv(cc) ULONG,
-    };
-};
+pub const IUnknown = com.IUnknown;
 
 pub const IDXGIObject = extern struct {
     vtable: *const VTable,
