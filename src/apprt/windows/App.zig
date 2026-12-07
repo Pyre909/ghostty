@@ -33496,11 +33496,14 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     }
 
     // A timer that cannot be started would leave it shown: it does not
-    // show.
+    // show, and the one showing goes.
+    AppNotice.show(b, .copied);
+    try expectNotice(window, b, "Copied to clipboard");
     AppNotice.test_timer_fails = true;
     defer AppNotice.test_timer_fails = false;
     AppNotice.show(b, .reloaded);
     try std.testing.expect(!shown(hwnd));
+    try std.testing.expect(b.overlays.app_notice.text == null);
     AppNotice.test_timer_fails = false;
     AppNotice.show(b, .reloaded);
     try expectNotice(window, b, "Reloaded the configuration");
