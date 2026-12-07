@@ -38,6 +38,7 @@ const Allocator = std.mem.Allocator;
 
 const global = @import("../../global.zig");
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 
 const log = std.log.scoped(.win32);
@@ -127,16 +128,14 @@ const MediaError = enum(usize) {
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 pub const IMFAttributes = extern struct {
     vtable: *const VTable,
 
     /// IUnknown's and IMFAttributes', flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IMFAttributes) callconv(.winapi) ULONG,
+        base: com.IUnknown.VTable,
         GetItem: Slot,
         GetItemType: Slot,
         CompareItem: Slot,
@@ -174,9 +173,7 @@ pub const IMFMediaEngineClassFactory = extern struct {
     vtable: *const VTable,
 
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IMFMediaEngineClassFactory) callconv(.winapi) ULONG,
+        base: com.IUnknown.VTable,
         CreateInstance: *const fn (*IMFMediaEngineClassFactory, DWORD, *IMFAttributes, *?*IMFMediaEngine) callconv(.winapi) HRESULT,
         CreateTimeRange: Slot,
         CreateError: Slot,
@@ -188,9 +185,7 @@ pub const IMFMediaEngine = extern struct {
 
     /// IUnknown's and IMFMediaEngine's, flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IMFMediaEngine) callconv(.winapi) ULONG,
+        base: com.IUnknown.VTable,
         GetError: Slot,
         SetErrorCode: Slot,
         SetSourceElements: Slot,
@@ -461,7 +456,7 @@ const Player = struct {
         var attrs_out: ?*IMFAttributes = null;
         try win32.checkHr(mf.MFCreateAttributes(&attrs_out, 1), error.MediaFailed, "bell audio: MFCreateAttributes");
         const attrs = attrs_out orelse return error.MediaFailed;
-        defer _ = attrs.vtable.Release(attrs);
+        defer com.release(attrs);
         try win32.checkHr(attrs.vtable.SetUnknown(attrs, &MF_MEDIA_ENGINE_CALLBACK, notify), error.MediaFailed, "bell audio: SetUnknown");
 
         var factory_out: ?*anyopaque = null;
@@ -473,14 +468,14 @@ const Player = struct {
             &factory_out,
         ), error.MediaFailed, "bell audio: CoCreateInstance");
         const factory: *IMFMediaEngineClassFactory = @ptrCast(@alignCast(factory_out orelse return error.MediaFailed));
-        defer _ = factory.vtable.Release(factory);
+        defer com.release(factory);
 
         var engine_out: ?*IMFMediaEngine = null;
         try win32.checkHr(factory.vtable.CreateInstance(factory, MF_MEDIA_ENGINE_AUDIOONLY, attrs, &engine_out), error.MediaFailed, "bell audio: CreateInstance");
         const engine = engine_out orelse return error.MediaFailed;
         errdefer {
             _ = engine.vtable.Shutdown(engine);
-            _ = engine.vtable.Release(engine);
+            com.release(engine);
         }
 
         // The engine copies the URL: a path is one, as a file's.
@@ -504,7 +499,7 @@ const Player = struct {
             return;
         }
         _ = self.engine.vtable.Shutdown(self.engine);
-        _ = self.engine.vtable.Release(self.engine);
+        com.release(self.engine);
     }
 
     /// From the start at `volume`. Before the source has loaded there is
@@ -534,15 +529,15 @@ test "win32: the media engine's interfaces have the headers' slots" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(33 * p, @sizeOf(IMFAttributes.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IMFAttributes.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IMFAttributes.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(27 * p, @offsetOf(IMFAttributes.VTable, "SetUnknown"));
 
     try testing.expectEqual(6 * p, @sizeOf(IMFMediaEngineClassFactory.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IMFMediaEngineClassFactory.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IMFMediaEngineClassFactory.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(3 * p, @offsetOf(IMFMediaEngineClassFactory.VTable, "CreateInstance"));
 
     try testing.expectEqual(45 * p, @sizeOf(IMFMediaEngine.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IMFMediaEngine.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IMFMediaEngine.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(6 * p, @offsetOf(IMFMediaEngine.VTable, "SetSource"));
     try testing.expectEqual(17 * p, @offsetOf(IMFMediaEngine.VTable, "SetCurrentTime"));
     try testing.expectEqual(32 * p, @offsetOf(IMFMediaEngine.VTable, "Play"));

@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const windows = std.os.windows;
 
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 
 const HRESULT = win32.HRESULT;
 const ULONG = windows.ULONG;
@@ -26,7 +27,7 @@ const GUID = windows.GUID;
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 /// The InputPane class's activation factory, as a desktop program uses
 /// it.
@@ -37,9 +38,7 @@ pub const IInputPaneInterop = extern struct {
 
     /// IUnknown, IInspectable and IInputPaneInterop, flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IInputPaneInterop) callconv(.winapi) ULONG,
+        base: com.IUnknown.VTable,
         GetIids: Slot,
         GetRuntimeClassName: Slot,
         GetTrustLevel: Slot,
@@ -56,9 +55,7 @@ const IInputPane2 = extern struct {
     /// IUnknown, IInspectable and IInputPane2, flattened. The results are
     /// the Windows Runtime's boolean, a byte.
     const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IInputPane2) callconv(.winapi) ULONG,
+        base: com.IUnknown.VTable,
         GetIids: Slot,
         GetRuntimeClassName: Slot,
         GetTrustLevel: Slot,
@@ -101,7 +98,7 @@ fn ask(frame: HWND) error{InputPaneFailed}!bool {
         "input pane: RoGetActivationFactory",
     );
     const interop: *IInputPaneInterop = @ptrCast(@alignCast(out orelse return error.InputPaneFailed));
-    defer _ = interop.vtable.Release(interop);
+    defer com.release(interop);
 
     out = null;
     try win32.checkHr(
@@ -110,7 +107,7 @@ fn ask(frame: HWND) error{InputPaneFailed}!bool {
         "input pane: GetForWindow",
     );
     const pane: *IInputPane2 = @ptrCast(@alignCast(out orelse return error.InputPaneFailed));
-    defer _ = pane.vtable.Release(pane);
+    defer com.release(pane);
 
     var shown: u8 = 0;
     try win32.checkHr(pane.vtable.TryShow(pane, &shown), error.InputPaneFailed, "input pane: TryShow");
@@ -124,10 +121,10 @@ test "win32: the input pane's interfaces have the headers' slots" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(7 * p, @sizeOf(IInputPaneInterop.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IInputPaneInterop.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IInputPaneInterop.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(6 * p, @offsetOf(IInputPaneInterop.VTable, "GetForWindow"));
     try testing.expectEqual(8 * p, @sizeOf(IInputPane2.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IInputPane2.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IInputPane2.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(6 * p, @offsetOf(IInputPane2.VTable, "TryShow"));
     try testing.expectEqual(7 * p, @offsetOf(IInputPane2.VTable, "TryHide"));
 }

@@ -17,6 +17,7 @@ const windows = std.os.windows;
 
 const terminal = @import("../../terminal/main.zig");
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -39,7 +40,7 @@ pub fn create() error{TaskbarListFailed}!*ITaskbarList3 {
         &out,
     ), error.TaskbarListFailed, "taskbar: CoCreateInstance");
     const list: *ITaskbarList3 = @ptrCast(@alignCast(out orelse return error.TaskbarListFailed));
-    errdefer list.release();
+    errdefer com.release(list);
     try win32.checkHr(list.vtable.HrInit(list), error.TaskbarListFailed, "taskbar: HrInit");
     return list;
 }
@@ -68,7 +69,7 @@ pub const State = enum(c_int) {
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 pub const ITaskbarList3 = extern struct {
     vtable: *const VTable,
@@ -77,9 +78,7 @@ pub const ITaskbarList3 = extern struct {
 
     /// IUnknown, ITaskbarList, ITaskbarList2 and ITaskbarList3, flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*ITaskbarList3) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         HrInit: *const fn (*ITaskbarList3) callconv(.winapi) HRESULT,
         AddTab: Slot,
         DeleteTab: Slot,
@@ -99,10 +98,6 @@ pub const ITaskbarList3 = extern struct {
         SetThumbnailTooltip: Slot,
         SetThumbnailClip: Slot,
     };
-
-    pub fn release(self: *ITaskbarList3) void {
-        _ = self.vtable.Release(self);
-    }
 
     /// Show `progress` on the button of the top-level window `hwnd`. The
     /// state goes first: a value set in no state, or the indeterminate one,
@@ -166,7 +161,7 @@ test "win32: ITaskbarList3 has the header's slots" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(21 * p, @sizeOf(ITaskbarList3.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(ITaskbarList3.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(ITaskbarList3.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(3 * p, @offsetOf(ITaskbarList3.VTable, "HrInit"));
     try testing.expectEqual(9 * p, @offsetOf(ITaskbarList3.VTable, "SetProgressValue"));
     try testing.expectEqual(10 * p, @offsetOf(ITaskbarList3.VTable, "SetProgressState"));

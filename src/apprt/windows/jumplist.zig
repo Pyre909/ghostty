@@ -20,6 +20,7 @@ const Allocator = std.mem.Allocator;
 
 const i18n = @import("../../os/main.zig").i18n;
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 
 const HRESULT = win32.HRESULT;
 const GUID = windows.GUID;
@@ -62,7 +63,7 @@ pub const Error = error{ JumpListFailed, OutOfMemory };
 /// was.
 pub fn commit(alloc: Allocator, app_id: LPCWSTR, exe: [:0]const u16, entries: []const Task) Error!void {
     const list = try create(ICustomDestinationList, &CLSID_DestinationList, "jumplist: CoCreateInstance DestinationList");
-    defer list.release();
+    defer com.release(list);
     try win32.checkHr(list.vtable.SetAppID(list, app_id), error.JumpListFailed, "jumplist: SetAppID");
 
     // The removed destinations are files and folders a user took out of
@@ -70,14 +71,14 @@ pub fn commit(alloc: Allocator, app_id: LPCWSTR, exe: [:0]const u16, entries: []
     var min_slots: win32.UINT = 0;
     var removed: ?*anyopaque = null;
     try win32.checkHr(list.vtable.BeginList(list, &min_slots, &IID_IObjectArray, &removed), error.JumpListFailed, "jumplist: BeginList");
-    if (removed) |r| @as(*IObjectArray, @ptrCast(@alignCast(r))).release();
+    if (removed) |r| com.release(@as(*IObjectArray, @ptrCast(@alignCast(r))));
     errdefer win32.checkHr(list.vtable.AbortList(list), error.JumpListFailed, "jumplist: AbortList") catch {};
 
     const collection = try create(IObjectCollection, &CLSID_EnumerableObjectCollection, "jumplist: CoCreateInstance EnumerableObjectCollection");
-    defer collection.release();
+    defer com.release(collection);
     for (entries) |task| {
         const link = try shellLink(alloc, exe, task);
-        defer link.release();
+        defer com.release(link);
         try win32.checkHr(collection.vtable.AddObject(collection, link), error.JumpListFailed, "jumplist: AddObject");
     }
 
@@ -88,7 +89,7 @@ pub fn commit(alloc: Allocator, app_id: LPCWSTR, exe: [:0]const u16, entries: []
 /// Remove `app_id`'s jump list, as a test does after committing one.
 pub fn delete(app_id: LPCWSTR) Error!void {
     const list = try create(ICustomDestinationList, &CLSID_DestinationList, "jumplist: CoCreateInstance DestinationList");
-    defer list.release();
+    defer com.release(list);
     try win32.checkHr(list.vtable.DeleteList(list, app_id), error.JumpListFailed, "jumplist: DeleteList");
 }
 
@@ -104,7 +105,7 @@ fn create(comptime T: type, clsid: *const GUID, comptime what: []const u8) Error
 /// icon and its title in the user's language.
 fn shellLink(alloc: Allocator, exe: [:0]const u16, task: Task) Error!*IShellLinkW {
     const link = try create(IShellLinkW, &CLSID_ShellLink, "jumplist: CoCreateInstance ShellLink");
-    errdefer link.release();
+    errdefer com.release(link);
 
     const action = try wide(alloc, task.action);
     defer alloc.free(action);
@@ -117,9 +118,9 @@ fn shellLink(alloc: Allocator, exe: [:0]const u16, task: Task) Error!*IShellLink
     try win32.checkHr(link.vtable.SetDescription(link, title.ptr), error.JumpListFailed, "jumplist: SetDescription");
 
     var out: ?*anyopaque = null;
-    try win32.checkHr(link.vtable.QueryInterface(link, &IID_IPropertyStore, &out), error.JumpListFailed, "jumplist: QueryInterface IPropertyStore");
+    try win32.checkHr(link.vtable.base.QueryInterface(com.unknown(link), &IID_IPropertyStore, &out), error.JumpListFailed, "jumplist: QueryInterface IPropertyStore");
     const store: *IPropertyStore = @ptrCast(@alignCast(out orelse return error.JumpListFailed));
-    defer store.release();
+    defer com.release(store);
     // The value points at `title`, which outlives the store's copy of it:
     // SetValue copies, so it is not cleared (PropVariantClear) here.
     const value: PROPVARIANT = .{ .vt = VT_LPWSTR, .value = .{ .pwszVal = title.ptr } };
@@ -139,7 +140,7 @@ fn wide(alloc: Allocator, text: []const u8) error{OutOfMemory}![:0]u16 {
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 pub const ICustomDestinationList = extern struct {
     vtable: *const VTable,
@@ -147,9 +148,7 @@ pub const ICustomDestinationList = extern struct {
     pub const IID = IID_ICustomDestinationList;
 
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*ICustomDestinationList) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         SetAppID: *const fn (*ICustomDestinationList, LPCWSTR) callconv(.winapi) HRESULT,
         BeginList: *const fn (*ICustomDestinationList, *win32.UINT, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
         AppendCategory: Slot,
@@ -160,10 +159,6 @@ pub const ICustomDestinationList = extern struct {
         DeleteList: *const fn (*ICustomDestinationList, LPCWSTR) callconv(.winapi) HRESULT,
         AbortList: *const fn (*ICustomDestinationList) callconv(.winapi) HRESULT,
     };
-
-    pub fn release(self: *ICustomDestinationList) void {
-        _ = self.vtable.Release(self);
-    }
 };
 
 pub const IObjectArray = extern struct {
@@ -172,16 +167,10 @@ pub const IObjectArray = extern struct {
     pub const IID = IID_IObjectArray;
 
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IObjectArray) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         GetCount: Slot,
         GetAt: Slot,
     };
-
-    pub fn release(self: *IObjectArray) void {
-        _ = self.vtable.Release(self);
-    }
 };
 
 pub const IObjectCollection = extern struct {
@@ -198,10 +187,6 @@ pub const IObjectCollection = extern struct {
         Clear: Slot,
     };
 
-    pub fn release(self: *IObjectCollection) void {
-        self.array().release();
-    }
-
     /// The same object as the IObjectArray it derives from: its vtable
     /// begins with that one's.
     pub fn array(self: *IObjectCollection) *IObjectArray {
@@ -215,9 +200,7 @@ pub const IShellLinkW = extern struct {
     pub const IID = IID_IShellLinkW;
 
     pub const VTable = extern struct {
-        QueryInterface: *const fn (*IShellLinkW, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
-        AddRef: Slot,
-        Release: *const fn (*IShellLinkW) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         GetPath: Slot,
         GetIDList: Slot,
         SetIDList: Slot,
@@ -237,10 +220,6 @@ pub const IShellLinkW = extern struct {
         Resolve: Slot,
         SetPath: *const fn (*IShellLinkW, LPCWSTR) callconv(.winapi) HRESULT,
     };
-
-    pub fn release(self: *IShellLinkW) void {
-        _ = self.vtable.Release(self);
-    }
 };
 
 pub const IPropertyStore = extern struct {
@@ -249,19 +228,13 @@ pub const IPropertyStore = extern struct {
     pub const IID = IID_IPropertyStore;
 
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IPropertyStore) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         GetCount: Slot,
         GetAt: Slot,
         GetValue: Slot,
         SetValue: *const fn (*IPropertyStore, *const PROPERTYKEY, *const PROPVARIANT) callconv(.winapi) HRESULT,
         Commit: *const fn (*IPropertyStore) callconv(.winapi) HRESULT,
     };
-
-    pub fn release(self: *IPropertyStore) void {
-        _ = self.vtable.Release(self);
-    }
 };
 
 pub const PROPERTYKEY = extern struct {

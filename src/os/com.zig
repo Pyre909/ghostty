@@ -41,6 +41,7 @@ pub const S_FALSE: HRESULT = 1;
 pub const E_FAIL: HRESULT = @bitCast(@as(u32, 0x80004005));
 pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x80070057));
 pub const E_NOTIMPL: HRESULT = @bitCast(@as(u32, 0x80004001));
+pub const E_NOINTERFACE: HRESULT = @bitCast(@as(u32, 0x80004002));
 
 /// The one GUID every COM header agrees on.
 pub const IID_IUnknown: GUID = GUID.parse("{00000000-0000-0000-C000-000000000046}");
@@ -179,7 +180,7 @@ test "com: values match the Windows headers" {
     const c = @import("windows-com-h");
     // The headers' values are C longs or unsigned longs by macro; compare
     // their 32 bits.
-    inline for (.{ "S_OK", "S_FALSE", "E_FAIL", "E_INVALIDARG", "E_NOTIMPL" }) |name| {
+    inline for (.{ "S_OK", "S_FALSE", "E_FAIL", "E_INVALIDARG", "E_NOTIMPL", "E_NOINTERFACE" }) |name| {
         const want: u32 = @truncate(@as(u64, @bitCast(@as(i64, @field(c, name)))));
         try testing.expectEqual(want, @as(u32, @bitCast(@field(@This(), name))));
     }

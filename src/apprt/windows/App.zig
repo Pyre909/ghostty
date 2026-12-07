@@ -15,6 +15,7 @@ const CoreSurface = @import("../../Surface.zig");
 const Config = configpkg.Config;
 
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 const L = win32.L;
 const Surface = @import("Surface.zig").Surface;
 const Tab = @import("Tab.zig");
@@ -1604,7 +1605,7 @@ pub const App = struct {
         unregisterClasses(self.hinstance);
         self.config.deinit();
 
-        if (self.taskbar_list) |list| list.release();
+        if (self.taskbar_list) |list| com.release(list);
         // Each terminal's toasts went with it (`surfaceDestroyed`). Not
         // every toast of the app ID: another Ghostty process shows its own
         // under it.
@@ -22828,7 +22829,7 @@ const TestTaskbar = struct {
         for (info.field_names, info.field_types) |name, T| {
             if (T == *const anyopaque) @field(v, name) = @ptrCast(&unused);
         }
-        v.Release = release;
+        v.base = .{ .QueryInterface = @ptrCast(&unused), .AddRef = @ptrCast(&unused), .Release = @ptrCast(&release) };
         v.HrInit = hrInit;
         v.SetProgressValue = setProgressValue;
         v.SetProgressState = setProgressState;

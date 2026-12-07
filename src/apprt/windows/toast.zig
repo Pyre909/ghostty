@@ -22,6 +22,7 @@ const Allocator = std.mem.Allocator;
 const build_config = @import("../../build_config.zig");
 const internal_os = @import("../../os/main.zig");
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 
 const log = std.log.scoped(.win32);
@@ -47,13 +48,11 @@ pub const app_name = switch (builtin.mode) {
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 /// IInspectable's slots, which every Windows Runtime interface starts with.
 const Inspectable = extern struct {
-    QueryInterface: *const fn (*anyopaque, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
-    AddRef: Slot,
-    Release: *const fn (*anyopaque) callconv(.winapi) ULONG,
+    base: com.IUnknown.VTable,
     GetIids: Slot,
     GetRuntimeClassName: Slot,
     GetTrustLevel: Slot,
@@ -67,15 +66,13 @@ const Object = extern struct {
 };
 
 /// Drops one reference to any of the interfaces below.
-fn release(obj: anytype) void {
-    _ = obj.vtable.base.Release(obj);
-}
+const release = com.release;
 
 /// QueryInterface for `T`, which carries its IID as `T.IID`; the returned
 /// reference is the caller's.
 fn query(obj: anytype, comptime T: type) error{ToastFailed}!*T {
     var out: ?*anyopaque = null;
-    try win32.checkHr(obj.vtable.base.QueryInterface(obj, &T.IID, &out), error.ToastFailed, "toast: QueryInterface");
+    try win32.checkHr(obj.vtable.base.base.QueryInterface(com.unknown(obj), &T.IID, &out), error.ToastFailed, "toast: QueryInterface");
     return @ptrCast(@alignCast(out orelse return error.ToastFailed));
 }
 
@@ -778,7 +775,7 @@ test "win32: the toast interfaces have the SDK's slots" {
     try testing.expectEqual(9 * p, @sizeOf(IXmlDocumentIO.VTable));
     try testing.expectEqual(4 * p, @sizeOf(Activated.VTable));
 
-    try testing.expectEqual(2 * p, @offsetOf(Inspectable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(Inspectable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(7 * p, @offsetOf(IToastNotificationManagerStatics.VTable, "CreateToastNotifierWithId"));
     try testing.expectEqual(6 * p, @offsetOf(IToastNotificationManagerStatics2.VTable, "get_History"));
     try testing.expectEqual(7 * p, @offsetOf(IToastNotificationHistory.VTable, "RemoveGroupWithId"));

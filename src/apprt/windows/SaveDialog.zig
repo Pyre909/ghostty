@@ -26,6 +26,7 @@ const windows = std.os.windows;
 const Allocator = std.mem.Allocator;
 
 const win32 = @import("win32.zig");
+const com = @import("../../os/com.zig");
 const L = win32.L;
 const App = @import("App.zig").App;
 
@@ -92,7 +93,7 @@ pub fn ask(app: *App, hwnd: ?HWND, spec: Spec) Answer {
 /// The dialog itself: made, prepared, shown and released.
 fn show(alloc: Allocator, owner: ?HWND, spec: Spec) Answer {
     const dlg = create() catch return .failed;
-    defer dlg.release();
+    defer com.release(dlg);
     dlg.prepare(spec) catch return .failed;
     const shown = dlg.vtable.Show(dlg, owner);
     if (shown < 0) {
@@ -144,16 +145,14 @@ const file_types = [_]COMDLG_FILTERSPEC{
 
 /// An untyped vtable slot, there so that the slots after it keep their
 /// index.
-const Slot = *const anyopaque;
+const Slot = com.Slot;
 
 pub const IFileSaveDialog = extern struct {
     vtable: *const VTable,
 
     /// IUnknown, IModalWindow, IFileDialog and IFileSaveDialog, flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IFileSaveDialog) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         Show: *const fn (*IFileSaveDialog, ?HWND) callconv(.winapi) HRESULT,
         SetFileTypes: *const fn (*IFileSaveDialog, windows.UINT, [*]const COMDLG_FILTERSPEC) callconv(.winapi) HRESULT,
         SetFileTypeIndex: *const fn (*IFileSaveDialog, windows.UINT) callconv(.winapi) HRESULT,
@@ -186,10 +185,6 @@ pub const IFileSaveDialog = extern struct {
         ApplyProperties: Slot,
     };
 
-    pub fn release(self: *IFileSaveDialog) void {
-        _ = self.vtable.Release(self);
-    }
-
     /// Give the dialog `spec`'s texts and the text file types, with "txt"
     /// added to a name typed with no extension. No folder is set, as GTK
     /// and the macOS app set none: the dialog opens where it last saved.
@@ -211,7 +206,7 @@ pub const IFileSaveDialog = extern struct {
         var out: ?*IShellItem = null;
         try win32.checkHr(self.vtable.GetResult(self, &out), error.SaveDialogFailed, "save dialog: GetResult");
         const item = out orelse return error.SaveDialogFailed;
-        defer item.release();
+        defer com.release(item);
         return item.path(alloc);
     }
 };
@@ -221,9 +216,7 @@ pub const IShellItem = extern struct {
 
     /// IUnknown and IShellItem, flattened.
     pub const VTable = extern struct {
-        QueryInterface: Slot,
-        AddRef: Slot,
-        Release: *const fn (*IShellItem) callconv(.winapi) windows.ULONG,
+        base: com.IUnknown.VTable,
         BindToHandler: Slot,
         GetParent: Slot,
         /// The name is the caller's to free (CoTaskMemFree).
@@ -231,10 +224,6 @@ pub const IShellItem = extern struct {
         GetAttributes: Slot,
         Compare: Slot,
     };
-
-    pub fn release(self: *IShellItem) void {
-        _ = self.vtable.Release(self);
-    }
 
     /// The item's path in the file system, in `alloc`.
     fn path(self: *IShellItem, alloc: Allocator) error{ SaveDialogFailed, OutOfMemory }![:0]u16 {
@@ -254,7 +243,7 @@ test "win32: IFileSaveDialog and IShellItem have the header's slots" {
     const p = @sizeOf(usize);
     const V = IFileSaveDialog.VTable;
     try testing.expectEqual(32 * p, @sizeOf(V));
-    try testing.expectEqual(2 * p, @offsetOf(V, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(V, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(3 * p, @offsetOf(V, "Show"));
     try testing.expectEqual(4 * p, @offsetOf(V, "SetFileTypes"));
     try testing.expectEqual(5 * p, @offsetOf(V, "SetFileTypeIndex"));
@@ -269,7 +258,7 @@ test "win32: IFileSaveDialog and IShellItem have the header's slots" {
     try testing.expectEqual(22 * p, @offsetOf(V, "SetDefaultExtension"));
 
     try testing.expectEqual(8 * p, @sizeOf(IShellItem.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IShellItem.VTable, "Release"));
+    try testing.expectEqual(2 * p, @offsetOf(IShellItem.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
     try testing.expectEqual(5 * p, @offsetOf(IShellItem.VTable, "GetDisplayName"));
 
     // COMDLG_FILTERSPEC in shtypes.h: two strings.
@@ -321,7 +310,7 @@ test "win32: the Save dialog keeps what it is given, unshown" {
             defer win32.CoUninitialize();
 
             const dlg = try create();
-            defer dlg.release();
+            defer com.release(dlg);
             const name = L("ghostty-terminal-io.txt");
             try dlg.prepare(.{ .title = L("Title"), .name = name, .ok = L("Export") });
 
@@ -350,7 +339,7 @@ test "win32: the Save dialog keeps what it is given, unshown" {
             var out: ?*anyopaque = null;
             try testing.expect(win32.SHCreateItemFromParsingName(item_path.ptr, null, &IID_IShellItem, &out) >= 0);
             const item: *IShellItem = @ptrCast(@alignCast(out orelse return error.TestUnexpectedResult));
-            defer item.release();
+            defer com.release(item);
             const back = try item.path(testing.allocator);
             defer testing.allocator.free(back);
             // The shell spells a path its own way: given one with a short

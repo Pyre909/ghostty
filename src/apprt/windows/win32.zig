@@ -12,6 +12,7 @@
 const std = @import("std");
 
 const internal_os = @import("../../os/main.zig");
+const com = @import("../../os/com.zig");
 
 const win32 = @This();
 const log = std.log.scoped(.win32);
@@ -1227,9 +1228,9 @@ pub extern "advapi32" fn RegNotifyChangeKeyValue(
 
 // COM, shared by the runtime's own interfaces (taskbar.zig, toast.zig).
 pub const S_OK: HRESULT = internal_os.windows.S_OK;
-pub const E_NOINTERFACE: HRESULT = @bitCast(@as(u32, 0x80004002));
-pub const E_FAIL: HRESULT = @bitCast(@as(u32, 0x80004005));
-pub const IID_IUnknown: w.GUID = w.GUID.parse("{00000000-0000-0000-c000-000000000046}");
+pub const E_NOINTERFACE: HRESULT = com.E_NOINTERFACE;
+pub const E_FAIL: HRESULT = com.E_FAIL;
+pub const IID_IUnknown = com.IID_IUnknown;
 /// An object that may be called on any thread, with no marshaling.
 pub const IID_IAgileObject: w.GUID = w.GUID.parse("{94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90}");
 /// A length-prefixed UTF-16 string from SysAllocString.
