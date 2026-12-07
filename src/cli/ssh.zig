@@ -280,6 +280,8 @@ pub fn run(alloc_gpa: Allocator) !u8 {
             opts.ssh = ssh_found orelse {
                 stderr.print("Error: `{s}` was not found on PATH.\n", .{opts.ssh}) catch {};
                 stderr.flush() catch {};
+                // A shell's code for a command that was not found, which
+                // is what a shell would have said of a bare name.
                 return 127;
             };
         }
@@ -292,8 +294,10 @@ pub fn run(alloc_gpa: Allocator) !u8 {
 
     // A Windows exit code is 32 bits, and the action's result that the
     // caller exits with is 8, so a code past 255 would reach the shell cut
-    // down: 256 as 0, a success. Exit with it here instead. Nothing is
-    // left to do after this but the caller's exit.
+    // down: 256 as 0, a success. Exit with it here instead, as the
+    // launcher does with its child's code. Nothing is left to do after
+    // this but the caller's exit: stderr is flushed, and the action has
+    // registered nothing to run at exit.
     if (comptime builtin.target.os.tag == .windows) {
         if (code > std.math.maxInt(u8)) {
             std.os.windows.ntdll.RtlExitUserProcess(code);
