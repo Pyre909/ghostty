@@ -159,7 +159,7 @@ are supported; `sudo` is not.
 
 With either ssh feature, `ssh` is a function that runs `ghostty +ssh`, as
 in the other shells. A PowerShell function differs from the program in
-three ways:
+two ways:
 
 - `$?` is true after it whatever ssh's exit code was, so `&&` and `||` do
   not see a failure. `$LASTEXITCODE` is ssh's exit code, and the command's
@@ -167,8 +167,12 @@ three ways:
   the command line.
 - Input piped to it is passed to ssh as lines of text, and ssh's output
   then comes back through PowerShell, so neither is the bytes it was.
-- PowerShell takes the first `--` out of a function's arguments before the
-  function sees them, so `ssh -- host` reaches ssh as `ssh host`.
+
+PowerShell also takes the first `--` out of a function's arguments, and
+splits an argument such as `-L8080:host:80` in two. The function puts
+both back as they were written. When a command has a `--` and the function
+cannot tell where it was (arguments splatted before it, for one), it does
+not run ssh, and says so.
 
 Where one of these matters, `& (Get-Command ssh -CommandType Application)`
 runs ssh itself, as does `ssh.exe` on Windows.
