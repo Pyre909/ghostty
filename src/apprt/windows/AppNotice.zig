@@ -49,8 +49,8 @@ pub const timer_id: win32.UINT_PTR = 7;
 /// How long a notice shows: GTK's (`toast.setTimeout(3)`).
 pub const duration_ms: u32 = 3000;
 
-/// The longest text a notice shows, in UTF-16 code units; a longer
-/// translation is cut there.
+/// The longest text a notice shows, in UTF-16 code units; in place of a
+/// longer translation it shows GTK's English.
 const max_text = 128;
 
 /// What a notice says, in GTK's words.
@@ -135,7 +135,8 @@ pub const Notice = struct {
     }
 
     /// Show `message` in the user's language, which its window draws and
-    /// is named; in GTK's English if the translation is not UTF-8.
+    /// is named; in GTK's English if the translation is not UTF-8 or is
+    /// longer than a notice holds.
     fn setText(self: *Notice, message: Message) void {
         const len = wide(&self.buf, std.mem.span(i18n._(message.msgid().ptr))) orelse
             wide(&self.buf, message.msgid()).?;
@@ -171,28 +172,17 @@ pub const Notice = struct {
     }
 };
 
-/// `utf8` in UTF-16 in `buf`, cut at a whole code point where the buffer
-/// ends; how many code units, or null if it is not UTF-8.
+/// `utf8` in UTF-16 in `buf`; how many code units, or null if it is not
+/// UTF-8 or is longer than the buffer.
 fn wide(buf: *[max_text:0]u16, utf8: []const u8) ?usize {
-    const view = std.unicode.Utf8View.init(utf8) catch return null;
-    var it = view.iterator();
-    var len: usize = 0;
-    while (it.nextCodepoint()) |cp| {
-        var units: [2]u16 = undefined;
-        const n: usize = if (cp < 0x10000) one: {
-            units[0] = @intCast(cp);
-            break :one 1;
-        } else two: {
-            const v = cp - 0x10000;
-            units[0] = @intCast(0xD800 + (v >> 10));
-            units[1] = @intCast(0xDC00 + (v & 0x3FF));
-            break :two 2;
-        };
-        if (len + n > max_text) break;
-        @memcpy(buf[len..][0..n], units[0..n]);
-        len += n;
-    }
-    return len;
+    const len = std.unicode.calcUtf16LeLen(utf8) catch return null;
+    if (len > max_text) return null;
+    return std.unicode.utf8ToUtf16Le(buf, utf8) catch null;
+}
+
+// GTK's words fit, so a notice always has those to fall back on.
+comptime {
+    for (std.enums.values(Message)) |m| std.debug.assert(m.msgid().len <= max_text);
 }
 
 /// Show `message` over `surface` for `duration_ms`, in place of the notice
@@ -308,17 +298,32 @@ test "win32: a clipboard write is told for the standard clipboard alone, as copi
     try testing.expect(Message.ofWrite(&config, .standard, .nothing) == null);
 }
 
-test "win32: a notice's text is cut at a whole character where its buffer ends" {
+test "win32: a notice is in the user's language, or GTK's English for a translation it cannot hold" {
+    if (comptime !i18n.windows.embedded) return error.SkipZigTest;
     const testing = std.testing;
-    var buf: [max_text:0]u16 = undefined;
-    try testing.expectEqual(3, wide(&buf, "abc").?);
-    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("abc"), buf[0..3]);
-    try testing.expect(wide(&buf, "\xff") == null);
+    const alloc = testing.allocator;
+    const W = std.unicode.utf8ToUtf16LeStringLiteral;
+    const long: [max_text + 1]u8 = @splat('x');
+    const catalog = try @import("../../os/i18n_catalog.zig").write(alloc, &.{
+        .{ "Copied to clipboard", "In die Zwischenablage kopiert" },
+        .{ "Cleared clipboard", &long },
+    });
+    defer alloc.free(catalog);
+    try i18n.windows.testUse(catalog);
+    defer i18n.windows.testUse(null) catch unreachable;
 
-    // One unit short of the end, then a character of two units: left out.
-    var long: [max_text + 4]u8 = @splat('a');
-    @memcpy(long[max_text - 1 ..][0..4], "\u{1F600}");
-    long[max_text + 3] = 'b';
-    try testing.expectEqual(max_text - 1, wide(&buf, &long).?);
-    try testing.expectEqual(max_text, wide(&buf, &@as([max_text + 5]u8, @splat('a'))).?);
+    var notice: Notice = .{};
+    notice.setText(.copied);
+    try testing.expectEqualSlices(u16, W("In die Zwischenablage kopiert"), notice.text.?);
+    notice.setText(.cleared);
+    try testing.expectEqualSlices(u16, W("Cleared clipboard"), notice.text.?);
+    notice.setText(.reloaded);
+    try testing.expectEqualSlices(u16, W("Reloaded the configuration"), notice.text.?);
+
+    // As long as it holds: taken whole.
+    var buf: [max_text:0]u16 = undefined;
+    try testing.expectEqual(max_text, wide(&buf, long[0..max_text]).?);
+    try testing.expect(wide(&buf, &long) == null);
+    // Not UTF-8, which the catalog's writer refuses: not taken.
+    try testing.expect(wide(&buf, "\xff") == null);
 }
