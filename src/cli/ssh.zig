@@ -925,20 +925,26 @@ fn childExitCode(io: std.Io, child: *std.process.Child) !u32 {
     // The standard library's wait keeps the low 8 bits of a Windows exit
     // code, so read the code from the process ourselves before its wait
     // closes the handle. The wait then only cleans up.
-    const full: ?u32 = if (comptime builtin.target.os.tag == .windows) full: {
-        const k32 = internal_os.windows.exp.kernel32;
+    const full: error{Unexpected}!?u32 = if (comptime builtin.target.os.tag == .windows) full: {
+        const windows = internal_os.windows;
+        const k32 = windows.exp.kernel32;
         const process = child.id orelse break :full null;
         if (k32.WaitForSingleObject(
             process,
-            internal_os.windows.INFINITE,
-        ) != internal_os.windows.WAIT_OBJECT_0) break :full null;
-        var code: internal_os.windows.DWORD = 0;
-        if (k32.GetExitCodeProcess(process, &code) == internal_os.windows.FALSE) break :full null;
+            windows.INFINITE,
+        ) == windows.WAIT_FAILED) {
+            break :full windows.unexpectedError(windows.GetLastError());
+        }
+        var code: windows.DWORD = undefined;
+        if (k32.GetExitCodeProcess(process, &code) == windows.FALSE) {
+            break :full windows.unexpectedError(windows.GetLastError());
+        }
         break :full code;
     } else null;
 
+    // After a failure above too, so that the handles are closed.
     const term = try child.wait(io);
-    if (full) |code| return code;
+    if (try full) |code| return code;
     return switch (term) {
         .exited => |rc| rc,
         .signal => |sig| @as(u8, 128) + @as(u8, @intCast(@min(@backingInt(sig), 127))),
