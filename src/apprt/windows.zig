@@ -447,6 +447,7 @@ test {
     _ = @import("windows/ReadOnly.zig");
     _ = @import("windows/RendererHealth.zig");
     _ = @import("windows/ResizeOverlay.zig");
+    _ = @import("windows/AppNotice.zig");
     _ = @import("windows/SaveDialog.zig");
     _ = @import("windows/ScrollBar.zig");
     _ = @import("windows/SearchBar.zig");

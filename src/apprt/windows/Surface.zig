@@ -26,6 +26,7 @@ const LinkPreview = @import("LinkPreview.zig");
 const DragHandle = @import("DragHandle.zig");
 const Overlays = @import("Overlays.zig");
 const ResizeOverlay = @import("ResizeOverlay.zig");
+const AppNotice = @import("AppNotice.zig");
 const BellBorder = @import("BellBorder.zig");
 const ProgressBar = @import("ProgressBar.zig");
 const BellBadge = @import("BellBadge.zig");
@@ -2136,7 +2137,7 @@ pub const Surface = struct {
     /// MessageBoxW rather than writing unasked -- crude, but it does not
     /// quietly drop the user's configured safeguard.
     pub fn setClipboard(
-        self: *const Surface,
+        self: *Surface,
         clipboard_type: apprt.Clipboard,
         contents: []const apprt.ClipboardContent,
         confirm_write: bool,
@@ -2180,6 +2181,10 @@ pub const Surface = struct {
         // An error when nothing could be written: the core must not believe
         // a copy landed when it did not.
         try writeClipboard(self.app.core_app.alloc, self.hwnd, reps);
+        // As GTK's window, which is told of the write its surface made.
+        if (AppNotice.Message.ofWrite(&self.app.config, clipboard_type, contents)) |message| {
+            AppNotice.show(self.window.noticeTarget(self), message);
+        }
     }
 
     /// The console handed off for this terminal, if any: the core shows
@@ -2758,6 +2763,10 @@ pub const Surface = struct {
                 },
                 ResizeOverlay.timer_id => {
                     ResizeOverlay.timer(self);
+                    return 0;
+                },
+                AppNotice.timer_id => {
+                    AppNotice.timer(self);
                     return 0;
                 },
                 ProgressBar.timer_id => {

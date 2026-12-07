@@ -7,7 +7,9 @@
 //! error view (RendererHealth.zig, which GTK lacks, over those as macOS
 //! stacks it), the key-state indicator (KeyState.zig) and the dim of an
 //! unfocused split (UnfocusedSplit.zig), the drag handle (DragHandle.zig)
-//! and the preview of where a dragged terminal goes (DropPreview.zig).
+//! and the preview of where a dragged terminal goes (DropPreview.zig),
+//! and the notice (AppNotice.zig), over them all as GTK's toast is over
+//! its window.
 //! This file does for each what they all need: their window class and
 //! procedure, their place in the Z order, their font, colours and frame,
 //! and their teardown; each overlay's own file says what it shows and where
@@ -59,6 +61,7 @@ const KeyState = @import("KeyState.zig");
 const UnfocusedSplit = @import("UnfocusedSplit.zig");
 const DragHandle = @import("DragHandle.zig");
 const DropPreview = @import("DropPreview.zig");
+const AppNotice = @import("AppNotice.zig");
 const messageFont = @import("TabBar.zig").messageFont;
 
 const terminal = @import("../../terminal/main.zig");
@@ -111,6 +114,10 @@ drag_handle: DragHandle.Handle = .{},
 /// first time one is dragged over this terminal (`DropPreview.set`).
 drop_preview: DropPreview.Preview = .{},
 
+/// The notice, made the first time the terminal has something to tell
+/// (`AppNotice.show`).
+app_notice: AppNotice.Notice = .{},
+
 /// The system's message font at `font_dpi`, which every overlay draws
 /// in, made as the first of them is placed with something to show
 /// (`applyFont`).
@@ -134,11 +141,11 @@ background: ?terminal.color.RGB = null,
 /// `handle` (messages of its own), `hidden` (what it does as its
 /// window is hidden) and `own_layering` (layered by itself in any frame,
 /// which `chromeAgain` leaves as it is).
-pub const stack = [_][]const u8{ "readonly", "progress_bar", "bell_border", "child_exited", "resize_overlay", "link_preview", "renderer_health", "key_state", "dim", "drag_handle", "drop_preview" };
+pub const stack = [_][]const u8{ "readonly", "progress_bar", "bell_border", "child_exited", "resize_overlay", "link_preview", "renderer_health", "key_state", "dim", "drag_handle", "drop_preview", "app_notice" };
 
 /// Each overlay's window class, all with `wndProc`: one for each, so that
 /// what reads windows can tell them apart.
-const classes = [_][]const u8{ ReadOnly.class_name, ProgressBar.class_name, BellBorder.class_name, ChildExited.class_name, ResizeOverlay.class_name, LinkPreview.class_name, RendererHealth.class_name, KeyState.class_name, UnfocusedSplit.class_name, DragHandle.class_name, DropPreview.class_name };
+const classes = [_][]const u8{ ReadOnly.class_name, ProgressBar.class_name, BellBorder.class_name, ChildExited.class_name, ResizeOverlay.class_name, LinkPreview.class_name, RendererHealth.class_name, KeyState.class_name, UnfocusedSplit.class_name, DragHandle.class_name, DropPreview.class_name, AppNotice.class_name };
 
 /// For tests: how many WM_DESTROYs an overlay's window got after its
 /// terminal had let go of it (`deinit`), which the default procedure
@@ -328,7 +335,8 @@ pub fn make(surface: *Surface, comptime class: []const u8) ?win32.HWND {
 /// time it is placed (`UnfocusedSplit.sync`, from here), the drag handle
 /// the next time the pointer is over the terminal's top
 /// (`DragHandle.pointerAt`), and the drop preview the next time a drag
-/// is over the terminal (`DropPreview.set`); the child-exited banner,
+/// is over the terminal (`DropPreview.set`), and the notice at the next
+/// one (`AppNotice.show`); the child-exited banner,
 /// asked for once, is not.
 ///
 /// The terminals tile their area, and the search bars are placed above

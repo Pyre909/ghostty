@@ -44,6 +44,7 @@ const termio = @import("../../termio.zig");
 const ipc = @import("ipc.zig");
 const KeyState = @import("KeyState.zig");
 const ResizeOverlay = @import("ResizeOverlay.zig");
+const AppNotice = @import("AppNotice.zig");
 const SaveDialog = @import("SaveDialog.zig");
 const ReadOnly = @import("ReadOnly.zig");
 const ChildExited = @import("ChildExited.zig");
@@ -3674,6 +3675,13 @@ pub const App = struct {
             log.warn("failed to reload the configuration err={}", .{err});
             return;
         };
+        // As GTK's windows tell it, each over its shown terminal, before
+        // the errors, whose prompt holds this until it is answered.
+        if (self.config.@"app-notifications".@"config-reload") {
+            for (self.windows.items) |window| {
+                if (window.tab().focused) |surface| AppNotice.show(surface, .reloaded);
+            }
+        }
         self.showConfigErrors();
     }
 
@@ -33399,6 +33407,109 @@ fn expectResizeAt(window: *const Window, surface: *const Surface, position: Conf
     try std.testing.expect(win32.GetWindow(overlayUnder(surface, "resize_overlay"), win32.GW_HWNDPREV) == hwnd);
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings(text, try windowText(hwnd, &buf));
+}
+
+/// For tests: `surface`'s notice's timer, as `run` would dispatch it.
+fn noticeTimer(surface: *const Surface) void {
+    _ = win32.SendMessageW(surface.hwnd, win32.WM_TIMER, AppNotice.timer_id, 0);
+}
+
+/// For tests: `surface`'s notice shows `text` in `window`, low at its
+/// terminal's centre, over the terminal's other overlays.
+fn expectNotice(window: *const Window, surface: *const Surface, text: []const u8) !void {
+    const o = &surface.overlays.app_notice;
+    const hwnd = o.hwnd orelse return error.TestUnexpectedResult;
+    try std.testing.expect(shown(hwnd));
+    try std.testing.expect(win32.GetAncestor(hwnd, win32.GA_PARENT) == window.hwnd);
+    try std.testing.expect(o.text_size.width > 0 and o.text_size.height > 0);
+    const pane = try paneClient(window, surface);
+    const m = AppNotice.Metrics.init(Window.dpiOf(window.app, window.hwnd));
+    const width = o.text_size.width + 2 * m.pad_x;
+    const height = o.text_size.height + 2 * m.pad_y;
+    const left = pane.left + @divTrunc(pane.right - pane.left - width, 2);
+    const top = pane.bottom - m.margin - height;
+    try std.testing.expectEqual(
+        win32.RECT{ .left = left, .top = top, .right = left + width, .bottom = top + height },
+        try childRect(window, hwnd),
+    );
+    try std.testing.expect(win32.GetWindow(overlayUnder(surface, "app_notice"), win32.GW_HWNDPREV) == hwnd);
+    var buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(text, try windowText(hwnd, &buf));
+}
+
+test "win32: a notice shows low over its terminal for three seconds, a new one in its place" {
+    // GTK's toasts: what was done, for three seconds from the last one
+    // (`AppNotice.duration_ms`), over the terminal's other overlays. The
+    // time is the test's (`AppNotice.test_now`), the timer real.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    AppNotice.test_now = 1000;
+    defer AppNotice.test_now = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b });
+    window.tab().focused = a;
+    window.relayout();
+    try std.testing.expect(a.overlays.app_notice.hwnd == null);
+
+    // Over the terminal it is about, and no other.
+    AppNotice.show(b, .copied);
+    try expectNotice(window, b, "Copied to clipboard");
+    try std.testing.expect(a.overlays.app_notice.hwnd == null);
+    const hwnd = b.overlays.app_notice.hwnd.?;
+
+    // A timer that comes early waits out the rest; a new notice starts
+    // the three seconds again, in the same window.
+    AppNotice.test_now = 3999;
+    noticeTimer(b);
+    try expectNotice(window, b, "Copied to clipboard");
+    AppNotice.show(b, .cleared);
+    try expectNotice(window, b, "Cleared clipboard");
+    try std.testing.expect(b.overlays.app_notice.hwnd.? == hwnd);
+    AppNotice.test_now = 4000;
+    noticeTimer(b);
+    try expectNotice(window, b, "Cleared clipboard");
+    AppNotice.test_now = 6998;
+    noticeTimer(b);
+    try expectNotice(window, b, "Cleared clipboard");
+    AppNotice.test_now = 6999;
+    noticeTimer(b);
+    try std.testing.expect(!shown(hwnd));
+    try std.testing.expect(b.overlays.app_notice.text == null);
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("", try windowText(hwnd, &buf));
+    // Not shown again by a layout, and its timer stopped.
+    window.relayout();
+    try std.testing.expect(!shown(hwnd));
+    var msg: win32.MSG = undefined;
+    while (win32.PeekMessageW(&msg, b.hwnd, win32.WM_TIMER, win32.WM_TIMER, win32.PM_REMOVE).toBool()) {
+        try std.testing.expect(msg.wParam != AppNotice.timer_id);
+    }
+
+    // A timer that cannot be started would leave it shown: it does not
+    // show.
+    AppNotice.test_timer_fails = true;
+    defer AppNotice.test_timer_fails = false;
+    AppNotice.show(b, .reloaded);
+    try std.testing.expect(!shown(hwnd));
+    AppNotice.test_timer_fails = false;
+    AppNotice.show(b, .reloaded);
+    try expectNotice(window, b, "Reloaded the configuration");
+
+    // About a terminal that does not show, it is over the shown tab's
+    // focused one.
+    try std.testing.expect(window.noticeTarget(b) == b);
+    _ = win32.ShowWindow(b.hwnd, win32.SW_HIDE);
+    try std.testing.expect(window.noticeTarget(b) == a);
 }
 
 /// For tests: whether `surface`'s resize overlay's timer fires within two

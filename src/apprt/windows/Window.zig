@@ -3777,6 +3777,15 @@ fn scaleTerminals(self: *Window, dpi: u16) void {
     }
 }
 
+/// The terminal that shows a notice about `surface`, one of this window's
+/// (`AppNotice.show`): `surface` if it shows, else the shown tab's focused
+/// one, as GTK's window shows a toast for a terminal of a tab that is not
+/// shown. `surface` itself if the shown tab has none.
+pub fn noticeTarget(self: *const Window, surface: *Surface) *Surface {
+    if (SearchBar.visibleStyle(surface.hwnd)) return surface;
+    return self.tab().focused orelse surface;
+}
+
 /// Place each search bar of the shown tab's terminals where its terminal
 /// is now, above it, or hide it (`SearchBar.place`): a terminal a zoom
 /// hides has its bar hidden, and one that came back from a zoom, or was
