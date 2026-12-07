@@ -33508,6 +33508,15 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     AppNotice.show(b, .reloaded);
     try expectNotice(window, b, "Reloaded the configuration");
 
+    // Over the terminal's other overlays, whichever showed first.
+    try std.testing.expect(ReadOnly.set(b, .on));
+    const badge = b.overlays.readonly.hwnd.?;
+    try std.testing.expect(shown(badge));
+    try std.testing.expect(overlayUnder(b, "app_notice") == badge);
+    try expectNotice(window, b, "Reloaded the configuration");
+    AppNotice.show(b, .copied);
+    try expectNotice(window, b, "Copied to clipboard");
+
     // About a terminal that does not show, it is over the shown tab's
     // focused one.
     try std.testing.expect(window.noticeTarget(b) == b);
