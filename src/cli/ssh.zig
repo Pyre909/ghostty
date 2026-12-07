@@ -998,8 +998,7 @@ test "findOnPath: PATH's directories only, never the current one" {
     // at best, which here is the test's own directory, with a `cwd` that
     // has an ssh.cmd; a directory of the program's name is not the
     // program.
-    const path = try std.fmt.allocPrint(
-        alloc,
+    const path = try alloc.print(
         "cwd;.;;{s}\\missing;\"{s}\\second\";{s}\\first\\;{s}\\cwd",
         .{ root, root, root, root },
     );
@@ -1008,7 +1007,7 @@ test "findOnPath: PATH's directories only, never the current one" {
     {
         const got = (try findOnPath(alloc, io, tmp.dir, "ssh", path, ".COM;.EXE;.CMD")).?;
         defer alloc.free(got);
-        const want = try std.fmt.allocPrint(alloc, "{s}\\first\\ssh.EXE", .{root});
+        const want = try alloc.print("{s}\\first\\ssh.EXE", .{root});
         defer alloc.free(want);
         try testing.expectEqualStrings(want, got);
     }
