@@ -3514,6 +3514,11 @@ keybind: Keybinds = .{},
 /// overlaid on top of the terminal window. They are used to show information
 /// that is not critical but may be important.
 ///
+/// On Windows, they show as a line of text low over the terminal for three
+/// seconds. `config-reload` shows only when the configuration is read from
+/// its files again, not when a change of the system's color scheme applies
+/// it again.
+///
 /// Possible notifications are:
 ///
 ///   - `clipboard-copy` (default: true) - Show a notification when text is copied
