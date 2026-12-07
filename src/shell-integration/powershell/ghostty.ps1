@@ -247,8 +247,15 @@ if ($Host.Name -ne 'ConsoleHost' -or
         } catch {}
 
         if ($null -eq $stop -and $MyInvocation.ExpectingInput) {
-          $piped = { & $ghostty +ssh @flags -- @rest }.GetSteppablePipeline()
-          $piped.Begin($true)
+          try {
+            $piped = { & $ghostty +ssh @flags -- @rest }.GetSteppablePipeline()
+            $piped.Begin($true)
+          } catch [System.Management.Automation.CommandNotFoundException] {
+            # As the shell's own code for a command it did not find.
+            $piped = $null
+            $stop = 127
+            $why = "ghostty: ssh was not run: $($_.Exception.Message)"
+          }
         }
       }
       process {
@@ -256,11 +263,16 @@ if ($Host.Name -ne 'ConsoleHost' -or
       }
       end {
         if ($null -eq $stop) {
-          if ($piped) {
-            $piped.End()
-          } else {
-            # Not through a pipeline, so that ssh has the console.
-            & $ghostty +ssh @flags -- @rest
+          try {
+            if ($piped) {
+              $piped.End()
+            } else {
+              # Not through a pipeline, so that ssh has the console.
+              & $ghostty +ssh @flags -- @rest
+            }
+          } catch [System.Management.Automation.CommandNotFoundException] {
+            $stop = 127
+            $why = "ghostty: ssh was not run: $($_.Exception.Message)"
           }
         }
         # No program ran, so $LASTEXITCODE is some earlier one's.
