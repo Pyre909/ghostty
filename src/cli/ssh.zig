@@ -482,7 +482,9 @@ fn findOnPath(
     path: []const u8,
     pathext: ?[]const u8,
 ) Allocator.Error!?[]u8 {
-    const exts: []const u8 = if (std.fs.path.extension(name).len > 0)
+    const own_ext = std.fs.path.extension(name);
+    if (own_ext.len > 0 and !spawnable(own_ext)) return null;
+    const exts: []const u8 = if (own_ext.len > 0)
         "."
     else
         pathext orelse ".COM;.EXE;.BAT;.CMD";
@@ -495,7 +497,8 @@ fn findOnPath(
         var ext_it = std.mem.tokenizeScalar(u8, exts, ';');
         while (ext_it.next()) |ext| {
             // "." stands for the name as it is.
-            const full = try std.fmt.allocPrint(alloc, "{s}\\{s}{s}", .{
+            if (ext.len > 1 and !spawnable(ext)) continue;
+            const full = try alloc.print("{s}\\{s}{s}", .{
                 std.mem.trimEnd(u8, dir, "\\/"),
                 name,
                 if (ext.len == 1) "" else ext,
@@ -512,6 +515,23 @@ fn findOnPath(
         }
     }
     return null;
+}
+
+/// Whether a file of the extension `ext` (with its dot) is one the
+/// standard library's spawn can start on Windows: the members of
+/// `std.process.WindowsExtension`. Its own search passes over any other
+/// extension in PATHEXT (.VBS, .JS, .PS1) and goes on looking, and so
+/// must this one, or a script of ssh's name earlier on PATH would be
+/// found and then fail to start.
+fn spawnable(ext: []const u8) bool {
+    const Extension = std.process.WindowsExtension;
+    if (ext.len < 2 or ext[0] != '.') return false;
+    if (ext.len - 1 > Extension.max_len) return false;
+    var buf: [Extension.max_len]u8 = undefined;
+    return std.meta.stringToEnum(
+        Extension,
+        std.ascii.lowerString(&buf, ext[1..]),
+    ) != null;
 }
 
 /// Log to `.ssh` and, if `--verbose`, also print to stderr.
@@ -958,11 +978,13 @@ test "findOnPath: PATH's directories only, never the current one" {
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "cwd");
     try tmp.dir.createDirPath(io, "first");
+    try tmp.dir.createDirPath(io, "scripts");
     try tmp.dir.createDirPath(io, "second/ssh.exe");
     try tmp.dir.writeFile(io, .{ .sub_path = "cwd/ssh.cmd", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "first/other.exe", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "first/ssh.CMD", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "first/ssh.exe", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "scripts/ssh.vbs", .data = "" });
     const root = try tmp.dir.realPathFileAlloc(io, ".", alloc);
     defer alloc.free(root);
 
@@ -995,6 +1017,17 @@ test "findOnPath: PATH's directories only, never the current one" {
         try testing.expect(std.mem.endsWith(u8, got, "\\first\\other.exe"));
     }
     try testing.expect(try findOnPath(alloc, io, tmp.dir, "absent", path, null) == null);
+
+    // A script of the name earlier on PATH can't be started, so the
+    // search goes on past it, as the standard library's does.
+    {
+        const scripts_first = try alloc.print("{s}\\scripts;{s}", .{ root, path });
+        defer alloc.free(scripts_first);
+        const got = (try findOnPath(alloc, io, tmp.dir, "ssh", scripts_first, ".VBS;.EXE")).?;
+        defer alloc.free(got);
+        try testing.expect(std.mem.endsWith(u8, got, "\\first\\ssh.EXE"));
+        try testing.expect(try findOnPath(alloc, io, tmp.dir, "ssh.vbs", scripts_first, null) == null);
+    }
     try testing.expect(try findOnPath(alloc, io, tmp.dir, "ssh", "cwd;.;", null) == null);
     try testing.expect(try findOnPath(alloc, io, tmp.dir, "ssh.cmd", "cwd", null) == null);
 
