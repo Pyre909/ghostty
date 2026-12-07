@@ -33481,19 +33481,29 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     AppNotice.Timer.test_now = 6998;
     noticeTimer(b);
     try expectNotice(window, b, "Cleared clipboard");
+    // Started again for the rest, which a timer rounds up to its least.
+    try std.testing.expect(timerFires(b, AppNotice.timer_id, 2000));
     AppNotice.Timer.test_now = 6999;
     noticeTimer(b);
     try std.testing.expect(!shown(hwnd));
     try std.testing.expect(b.overlays.app_notice.text == null);
     var buf: [64]u8 = undefined;
     try std.testing.expectEqualStrings("", try windowText(hwnd, &buf));
-    // Not shown again by a layout, and its timer stopped.
+    // Not shown again by a layout, and its timer stopped: the one just
+    // seen to fire, were it left, would fire many times in this wait.
     window.relayout();
     try std.testing.expect(!shown(hwnd));
-    var msg: win32.MSG = undefined;
-    while (win32.PeekMessageW(&msg, b.hwnd, win32.WM_TIMER, win32.WM_TIMER, win32.PM_REMOVE).toBool()) {
-        try std.testing.expect(msg.wParam != AppNotice.timer_id);
-    }
+    try std.testing.expect(!timerFires(b, AppNotice.timer_id, 300));
+
+    // A timer that comes early and cannot be started again for the rest
+    // would leave the notice shown: it goes now.
+    AppNotice.show(b, .copied);
+    try expectNotice(window, b, "Copied to clipboard");
+    AppNotice.Timer.test_fails = true;
+    noticeTimer(b);
+    AppNotice.Timer.test_fails = false;
+    try std.testing.expect(!shown(hwnd));
+    try std.testing.expect(b.overlays.app_notice.text == null);
 
     // A timer that cannot be started would leave it shown: it does not
     // show, and the one showing goes.
@@ -33524,18 +33534,24 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     try std.testing.expect(window.noticeTarget(b) == a);
 }
 
-/// For tests: whether `surface`'s resize overlay's timer fires within two
-/// seconds, its WM_TIMER taken from the queue undispatched.
-fn resizeTimerFires(surface: *const Surface) bool {
+/// For tests: whether the timer `id` on `surface`'s window fires within
+/// `within` milliseconds, its WM_TIMER taken from the queue undispatched.
+fn timerFires(surface: *const Surface, id: win32.UINT_PTR, within: u32) bool {
     var waited: u32 = 0;
-    while (waited < 2000) : (waited += 10) {
+    while (waited < within) : (waited += 10) {
         var msg: win32.MSG = undefined;
         while (win32.PeekMessageW(&msg, surface.hwnd, win32.WM_TIMER, win32.WM_TIMER, win32.PM_REMOVE).toBool()) {
-            if (msg.wParam == ResizeOverlay.timer_id) return true;
+            if (msg.wParam == id) return true;
         }
         win32.Sleep(10);
     }
     return false;
+}
+
+/// For tests: whether `surface`'s resize overlay's timer fires within two
+/// seconds.
+fn resizeTimerFires(surface: *const Surface) bool {
+    return timerFires(surface, ResizeOverlay.timer_id, 2000);
 }
 
 /// For tests: `surface`'s resize overlay's timer, as `run` would dispatch
