@@ -2261,7 +2261,7 @@ keybind: Keybinds = .{},
 ///
 /// This feature is only supported on GTK and on Windows. A Windows title
 /// bar has one line, so the working directory follows the title there,
-/// after " - ", unless the title already has it.
+/// after " - ", unless the title already names it.
 ///
 /// Available since: 1.1.0
 @"window-subtitle": WindowSubtitle = .false,

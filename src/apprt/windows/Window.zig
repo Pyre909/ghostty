@@ -419,9 +419,9 @@ pub const subtitle_separator = " - ";
 /// What `window-subtitle` adds to a caption that shows `title`, or null
 /// for nothing: under `working-directory`, the working directory the
 /// shown tab's focused terminal reported, the one GTK's window binds its
-/// subtitle to (`closureSubtitle`). A title that already has it shows it
-/// once: a shell that titles its window with its directory would
-/// otherwise name it twice on the one line.
+/// subtitle to (`closureSubtitle`). A title that already names it shows
+/// it once (`namesDir`): a shell that titles its window with its
+/// directory would otherwise name it twice on the one line.
 pub fn subtitleOf(
     mode: configpkg.Config.WindowSubtitle,
     title: []const u8,
@@ -431,10 +431,38 @@ pub fn subtitleOf(
         .false => null,
         .@"working-directory" => {
             const dir = pwd orelse return null;
-            // An empty one is in every title, so it shows nothing either.
-            if (std.mem.indexOf(u8, title, dir) != null) return null;
+            if (dir.len == 0) return null;
+            if (namesDir(title, dir)) return null;
             return dir;
         },
+    };
+}
+
+/// Whether `title` names the directory `dir` itself: has its text where
+/// no more of a path stands before it or after it. "PS C:\src>" names
+/// C:\src; "C:\src\ghostty" and "C:\srcs" name others, and neither
+/// "C:\Program Files\pwsh.exe" nor any other path on the drive names
+/// C:\. A space ends a path here, though a name may have one: "vim -
+/// C:\src" must name C:\src, and a title taken for the directory
+/// wrongly only leaves the subtitle out.
+pub fn namesDir(title: []const u8, dir: []const u8) bool {
+    if (dir.len == 0) return false;
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, title, from, dir)) |at| : (from = at + 1) {
+        const end = at + dir.len;
+        if (at > 0 and inPath(title[at - 1])) continue;
+        if (end < title.len and inPath(title[end])) continue;
+        return true;
+    }
+    return false;
+}
+
+/// Whether `c` next to a path's text in a title is more of the path: a
+/// separator, or a byte of a name (any outside ASCII among them).
+fn inPath(c: u8) bool {
+    return switch (c) {
+        '\\', '/', '.', '_', '-', '~', '$' => true,
+        else => std.ascii.isAlphanumeric(c) or c >= 0x80,
     };
 }
 
@@ -5734,6 +5762,42 @@ test "win32: window-subtitle adds a directory the title lacks, and nothing else"
     try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.@"working-directory", "PS C:\\src>", dir));
     // A title that has only part of it does not.
     try std.testing.expectEqualStrings("C:\\src\\ghostty", subtitleOf(.@"working-directory", dir, "C:\\src\\ghostty").?);
+    // Nor one that names a path the directory only starts.
+    try std.testing.expectEqualStrings(dir, subtitleOf(.@"working-directory", "build.zig (C:\\src\\ghostty) - VIM", dir).?);
+    try std.testing.expectEqualStrings("C:\\", subtitleOf(.@"working-directory", "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "C:\\").?);
+}
+
+test "win32: a title names a directory only where no more of a path is around it" {
+    const yes = [_][2][]const u8{
+        .{ "C:\\src", "C:\\src" },
+        .{ "PS C:\\src>", "C:\\src" },
+        .{ "vim - C:\\src", "C:\\src" },
+        .{ "(C:\\src) x", "C:\\src" },
+        .{ "C:\\", "C:\\" },
+        .{ "PS C:\\>", "C:\\" },
+        .{ "u@h:/home/u", "/home/u" },
+        .{ "u@h: /", "/" },
+        // The second of two, where the first is another's start.
+        .{ "C:\\src\\ghostty C:\\src", "C:\\src" },
+    };
+    for (yes) |c| try std.testing.expect(namesDir(c[0], c[1]));
+    const no = [_][2][]const u8{
+        .{ "vim", "C:\\src" },
+        .{ "", "C:\\src" },
+        .{ "C:\\src", "" },
+        // More of a path after it.
+        .{ "C:\\src\\ghostty", "C:\\src" },
+        .{ "C:\\srcs", "C:\\src" },
+        .{ "C:\\src.old", "C:\\src" },
+        .{ "C:\\src\u{e9}", "C:\\src" },
+        .{ "C:\\Program Files\\pwsh.exe", "C:\\" },
+        .{ "u@h: /home/user2", "/home/u" },
+        .{ "u@h: /home/u", "/" },
+        // More of a path before it.
+        .{ "/mnt/home/u", "/home/u" },
+        .{ "~/src", "/src" },
+    };
+    for (no) |c| try std.testing.expect(!namesDir(c[0], c[1]));
 }
 
 test "win32: the title bar follows window-theme" {
