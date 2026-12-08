@@ -1,6 +1,8 @@
 //! A window's tab bar: a strip of our own under the title bar, as GTK's
 //! AdwTabBar sits under its header bar, with a button per tab (its title,
 //! a close glyph, the shown one marked) and a "+" button for a new tab.
+//! A tab the user gave a colour (`Tab.color`) has a circle of it before
+//! its title, where GTK's tab shows its indicator (`drawMark`).
 //!
 //! This part is the layout and the hit testing, pure functions of the
 //! bar's width, the number of tabs and the DPI, so that they can be tested
@@ -30,6 +32,7 @@ const ContextMenu = @import("ContextMenu.zig");
 const DragHandle = @import("DragHandle.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
+const TabColor = @import("TabColor.zig");
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -161,7 +164,7 @@ pub const Bar = struct {
         const index = std.mem.indexOfScalar(*Window.Tab, window.tabs.items, t) orelse
             return TabTitleEditor.place(window, null);
         const l = layoutOf(window, hwnd);
-        TabTitleEditor.place(window, labelIn(l.m, l.tabRect(index)));
+        TabTitleEditor.place(window, labelIn(l.m, l.tabRect(index), t.color != null));
     }
 
     /// A left press at `at` on the label of tab `index`, once the click
@@ -803,7 +806,7 @@ pub fn wndProc(
                 bar.pressed = .none;
                 bar.endDrag(window);
                 const l = layoutOf(window, hwnd);
-                TabTitleEditor.begin(window, index, labelIn(l.m, l.tabRect(index)));
+                TabTitleEditor.begin(window, index, labelIn(l.m, l.tabRect(index), window.tabs.items[index].color != null));
                 return 0;
             }
             // Captured first: SetCapture sends WM_CAPTURECHANGED to the
@@ -1116,11 +1119,13 @@ fn drawTab(
     colors: Colors,
 ) void {
     if (r.right <= 0 or r.left >= l.width) return;
-    if (shown or hover != .none) fill(hdc, r, if (shown) colors.shown else colors.hover);
+    const back = if (shown) colors.shown else if (hover != .none) colors.hover else colors.bar;
+    if (shown or hover != .none) fill(hdc, r, back);
+    if (t.color) |color| drawMark(hdc, markIn(l.m, r), color, back);
 
     // The title, cut short with an ellipsis where it does not fit.
     var close = closeIn(l.m, r);
-    var text_rect = labelIn(l.m, r);
+    var text_rect = labelIn(l.m, r, t.color != null);
     _ = win32.SetTextColor(hdc, if (shown) colors.text else colors.dim);
     const alloc = window.app.core_app.alloc;
     const title = window.shownTitle(alloc, t) catch null;
@@ -1140,6 +1145,44 @@ fn drawGlyph(window: *Window, hdc: win32.HDC, glyph: [*:0]const u16, r: *RECT) v
         _ = win32.SelectObject(hdc, f);
     };
     _ = win32.DrawTextW(hdc, glyph, 1, r, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_CENTER | win32.DT_NOPREFIX);
+}
+
+/// The most pixels across a tab's colour mark is drawn: past any scale
+/// Windows has (`Metrics.mark_size` at 500% is 50).
+const mark_max = 64;
+
+/// Draw a tab's colour mark, here and in the tab overview
+/// (`TabOverview`): a circle of `color` that fills `r`, a square, over
+/// `back`, the colour already there: each pixel the two
+/// mixed by how much of it the circle covers (`TabColor.coverage`), so
+/// that its edge is smooth, and whole pixels of `back` at the corners,
+/// which over Mica are then made transparent with the rest of the bar
+/// (`keyBuffer`) when `back` is the bar's colour.
+pub fn drawMark(hdc: win32.HDC, r: RECT, color: Window.Tab.Color, back: win32.COLORREF) void {
+    const size: u16 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
+    if (size == 0) return;
+    const bg: TabColor.TabColor.Rgb = .{ @truncate(back), @truncate(back >> 8), @truncate(back >> 16) };
+    const fg = color.rgb();
+    // Rows from the top down, a pixel blue, green, red and unused.
+    var pixels: [mark_max * mark_max][4]u8 = undefined;
+    for (0..size) |y| for (0..size) |x| {
+        const c = TabColor.blend(fg, bg, TabColor.coverage(size, @intCast(x), @intCast(y)));
+        pixels[y * size + x] = .{ c[2], c[1], c[0], 0 };
+    };
+    const header: win32.BITMAPINFOHEADER = .{
+        .biSize = @sizeOf(win32.BITMAPINFOHEADER),
+        .biWidth = size,
+        .biHeight = -@as(i32, size),
+        .biPlanes = 1,
+        .biBitCount = 32,
+        .biCompression = win32.BI_RGB,
+        .biSizeImage = 0,
+        .biXPelsPerMeter = 0,
+        .biYPelsPerMeter = 0,
+        .biClrUsed = 0,
+        .biClrImportant = 0,
+    };
+    _ = win32.StretchDIBits(hdc, r.left, r.top, size, size, 0, 0, size, size, &pixels, &header, win32.DIB_RGB_COLORS, win32.SRCCOPY);
 }
 
 fn fill(hdc: win32.HDC, r: RECT, color: win32.COLORREF) void {
@@ -1164,6 +1207,10 @@ pub const Metrics = struct {
     /// How wide the mark is that shows where a tab from another window
     /// would go (`Layout.markRect`).
     mark: i32,
+    /// How wide and high a tab's colour mark is (`markIn`): GTK's, a
+    /// circle 10 across in its 16 pixel indicator icon
+    /// (`tab_color_swatch.zig` in src/apprt/gtk/class).
+    mark_size: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -1175,6 +1222,7 @@ pub const Metrics = struct {
             .pad = scale(8, dpi),
             .edge = scale(32, dpi),
             .mark = scale(2, dpi),
+            .mark_size = scale(10, dpi),
         };
     }
 
@@ -1339,12 +1387,25 @@ fn closeIn(m: Metrics, r: RECT) RECT {
     };
 }
 
-/// Where a tab at `r` draws its title: from its padding to its close
-/// glyph, all of its height. Its title field goes there
-/// (`TabTitleEditor`).
-fn labelIn(m: Metrics, r: RECT) RECT {
+/// Where a tab at `r` draws its colour mark, if it has a colour: a
+/// square at its padding, half way down it.
+fn markIn(m: Metrics, r: RECT) RECT {
+    const top = r.top + @divTrunc(r.bottom - r.top - m.mark_size, 2);
     return .{
         .left = r.left + m.pad,
+        .top = top,
+        .right = r.left + m.pad + m.mark_size,
+        .bottom = top + m.mark_size,
+    };
+}
+
+/// Where a tab at `r` draws its title: from its padding, or with a
+/// colour (`colored`) from half a padding after its mark, to its close
+/// glyph, all of its height. Its title field goes there
+/// (`TabTitleEditor`). The close glyph is where it is either way.
+fn labelIn(m: Metrics, r: RECT, colored: bool) RECT {
+    return .{
+        .left = if (colored) markIn(m, r).right + @divTrunc(m.pad, 2) else r.left + m.pad,
         .top = r.top,
         .right = closeIn(m, r).left - @divTrunc(m.pad, 2),
         .bottom = r.bottom,
@@ -1360,6 +1421,36 @@ pub const Hit = union(enum) {
 
 fn contains(r: RECT, x: i32, y: i32) bool {
     return x >= r.left and x < r.right and y >= r.top and y < r.bottom;
+}
+
+test "win32: a tab's colour mark takes room from its title only" {
+    for ([_]u32{ 96, 120, 144, 168, 192, 240, 288, 480 }) |dpi| {
+        const m: Metrics = .init(dpi);
+        // The narrowest tab and the widest, and one away from the origin.
+        for ([_]RECT{
+            .{ .left = 0, .top = 0, .right = m.tab_min, .bottom = m.height },
+            .{ .left = 0, .top = 0, .right = m.tab_max, .bottom = m.height },
+            .{ .left = -37, .top = 0, .right = -37 + m.tab_max, .bottom = m.height },
+        }) |r| {
+            const plain = labelIn(m, r, false);
+            const colored = labelIn(m, r, true);
+            const mark = markIn(m, r);
+            // The title ends where it did, and starts after the mark.
+            try std.testing.expectEqual(plain.right, colored.right);
+            try std.testing.expectEqual(plain.top, colored.top);
+            try std.testing.expectEqual(plain.bottom, colored.bottom);
+            try std.testing.expect(colored.left > mark.right);
+            try std.testing.expect(colored.left < colored.right);
+            // The mark is a square where the title began, inside the
+            // tab, as far from its top as from its bottom to a pixel.
+            try std.testing.expectEqual(plain.left, mark.left);
+            try std.testing.expectEqual(m.mark_size, mark.right - mark.left);
+            try std.testing.expectEqual(m.mark_size, mark.bottom - mark.top);
+            try std.testing.expect(mark.top > r.top and mark.bottom < r.bottom);
+            try std.testing.expect(@abs((mark.top - r.top) - (r.bottom - mark.bottom)) <= 1);
+            try std.testing.expect(m.mark_size <= mark_max);
+        }
+    }
 }
 
 test "win32: the tab bar's tabs share its width, then scroll" {

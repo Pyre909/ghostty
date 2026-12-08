@@ -26,6 +26,7 @@ const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const messageFont = @import("TabBar.zig").messageFont;
+const drawMark = @import("TabBar.zig").drawMark;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 const Question = @import("dialog.zig").Question;
@@ -54,6 +55,9 @@ pub const Metrics = struct {
     inset: i32,
     /// How thick the selection's ring is.
     ring: i32,
+    /// How wide and high a tab's colour mark is, the tab bar's
+    /// (`TabBar.Metrics.mark_size`).
+    mark: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -66,6 +70,7 @@ pub const Metrics = struct {
             .close = scale(18, dpi),
             .inset = scale(8, dpi),
             .ring = scale(2, dpi),
+            .mark = scale(10, dpi),
         };
     }
 
@@ -365,12 +370,14 @@ pub var placeholder: Question = .{};
 
 /// What the overview shows of a tab: its label, as the bar's
 /// (`Window.labelText`), its focused terminal's directory, and the
-/// shortcut of its `goto_tab`, or ""; and which tab it is (`Tab.id`).
+/// shortcut of its `goto_tab`, or ""; its colour, if the user gave it
+/// one (`Tab.color`); and which tab it is (`Tab.id`).
 const Shown = struct {
     id: u64,
     title: []const u8,
     pwd: ?[]const u8,
     shortcut: []const u8,
+    color: ?Window.Tab.Color = null,
 };
 
 /// A window's tab overview (`Window.overview`): its windows while it is
@@ -650,6 +657,7 @@ fn read(window: *Window) !void {
             .title = try window.labelText(a, t),
             .pwd = if (t.focused) |s| if (s.pwd) |pwd| try a.dupe(u8, pwd) else null else null,
             .shortcut = shortcut,
+            .color = t.color,
         };
         card.* = .{ .title = tab.title, .pwd = tab.pwd };
     }
@@ -1151,6 +1159,13 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
         }
         // The shortcut's width first, as the label gives way to it.
         var text: RECT = .{ .left = title.left + m.inset, .top = title.top, .right = x.left - m.inset, .bottom = title.bottom };
+        // A tab's colour before its label, as in the bar, and as GTK's
+        // overview shows the tab's indicator.
+        if (tab.color) |color| {
+            const top = title.top + @divTrunc(m.title - m.mark, 2);
+            drawMark(mem, .{ .left = text.left, .top = top, .right = text.left + m.mark, .bottom = top + m.mark }, color, if (hovered) colors.hover else colors.field);
+            text.left += m.mark + @divTrunc(m.inset, 2);
+        }
         if (tab.shortcut.len > 0) if (wideFromUtf8(alloc, tab.shortcut)) |s| {
             defer alloc.free(s);
             var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
