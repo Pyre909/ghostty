@@ -844,7 +844,10 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
     for ([_]u32{ 96, 144, 192 }) |dpi| {
         const items = tabMenuItems(.{ .index = 1, .tabs = 3, .color = .pink }, &set);
         const menu = build(&items) orelse return error.TestUnexpectedResult;
+        // The menu first, then the bitmaps it showed, as `showTab` does.
         const swatches: Swatches = .init(menu, &items, dpi);
+        defer swatches.deinit();
+        defer _ = win32.DestroyMenu(menu);
 
         // Three closes, a line, the move, a line, the title and the colours.
         try testing.expectEqual(8, win32.GetMenuItemCount(menu));
@@ -886,8 +889,6 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
             const ring: usize = @intCast(@max(1, @divTrunc(box + 8, 16)));
             try testing.expectEqual(0, dib.pixels[(ring + 1) * @as(usize, @intCast(box)) + top][3]);
         }
-        _ = win32.DestroyMenu(menu);
-        swatches.deinit();
     }
     try testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));
 }
