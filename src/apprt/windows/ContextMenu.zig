@@ -668,7 +668,7 @@ fn fill(menu: win32.HMENU, items: []const Item) ?win32.Win32Error {
 /// colour a bitmap the size of a menu's check mark, clear but for a
 /// circle of the colour in GTK's proportion, 10 across in 16
 /// (`tab_color_swatch.zig` in src/apprt/gtk/class), its edge smooth
-/// (`TabColor.coverage`). The tab's own colour, the checked item, has a
+/// (`Dib.discCoverage`). The tab's own colour, the checked item, has a
 /// ring of it around the circle, as macOS rings the chosen swatch of
 /// its palette: a menu draws an item's bitmap where its check mark
 /// would be, so the check alone would not show. None has no swatch, and
@@ -681,32 +681,39 @@ const Swatches = struct {
 
     fn init(menu: win32.HMENU, items: []const Item, dpi: u32) Swatches {
         var self: Swatches = .{ .bitmaps = @splat(null) };
-        const base: u32 = win32.USER_DEFAULT_SCREEN_DPI;
-        const box: u16 = @intCast(std.math.clamp((16 * dpi + base / 2) / base, 8, 128));
-        const circle: u16 = @intCast((@as(u32, box) * 10 + 8) / 16);
-        const inset = (box - circle) / 2;
-        // The ring: as wide as a sixteenth of the box, a pixel at least.
-        const ring = @max(1, (box + 8) / 16);
+        const box = boxOf(dpi);
+        const half = @as(f32, @floatFromInt(box)) / 2;
+        // The circle's radius, and the ring's inner one: the ring is as
+        // wide as a sixteenth of the box, a pixel at least. All three
+        // are about the box's centre, so the circle is in the middle of
+        // its ring whatever the widths (`Dib.discIn`).
+        const dot_radius = half * 10 / 16;
+        const ring: f32 = @floatFromInt(@max(1, (box + 8) / 16));
         for (items) |*item| {
             const color = switch (item.action) {
                 .tab_color => |c| c orelse continue,
                 .binding, .notify_next_command => continue,
             };
-            const dib = Dib.init(null, box, box) orelse continue;
+            const dib = Dib.init(null, @intCast(box), @intCast(box)) orelse continue;
             const rgb = color.rgb();
             for (dib.pixels, 0..) |*px, i| {
-                const x: u16 = @intCast(i % box);
-                const y: u16 = @intCast(i / box);
-                // Outside the circle's square nothing is covered.
-                const dot = if (x < inset or y < inset) 0 else tab_color.coverage(circle, x - inset, y - inset);
-                // The ring is the box's own circle less the one `ring`
-                // inside it, which holds it wherever it holds anything.
-                const within = if (x < ring or y < ring) 0 else tab_color.coverage(box - 2 * ring, x - ring, y - ring);
-                const a = if (item.checked) @max(dot, tab_color.coverage(box, x, y) - within) else dot;
+                const x: u32 = @intCast(i % box);
+                const y: u32 = @intCast(i / box);
+                const dot = Dib.discIn(box, x, y, dot_radius);
+                // The ring is the disc that fills the box less the one
+                // `ring` inside it.
+                const around = Dib.discIn(box, x, y, half) - Dib.discIn(box, x, y, half - ring);
+                const cover = if (item.checked) @max(dot, around) else dot;
+                const a: u32 = @intFromFloat(@round(cover * 255));
                 // Blue, green, red and alpha, the colours multiplied by
-                // it, as a menu takes a bitmap with alpha.
-                const m = tab_color.blend(rgb, .{ 0, 0, 0 }, a);
-                px.* = .{ m[2], m[1], m[0], a };
+                // it, as a menu takes a bitmap with alpha: none of them
+                // more than it.
+                px.* = .{
+                    @intCast((rgb[2] * a + 127) / 255),
+                    @intCast((rgb[1] * a + 127) / 255),
+                    @intCast((rgb[0] * a + 127) / 255),
+                    @intCast(a),
+                };
             }
             const info: win32.MENUITEMINFOW = .{ .fMask = win32.MIIM_BITMAP, .hbmpItem = dib.bitmap };
             if (!win32.SetMenuItemInfoW(menu, item.id, .FALSE, &info).toBool()) {
@@ -720,6 +727,13 @@ const Swatches = struct {
 
     fn deinit(self: Swatches) void {
         for (self.bitmaps) |bitmap| if (bitmap) |dib| dib.deinit();
+    }
+
+    /// How wide and high a swatch is at `dpi`: a menu's check mark's,
+    /// 16 at 96 DPI.
+    fn boxOf(dpi: u32) u32 {
+        const base: u32 = win32.USER_DEFAULT_SCREEN_DPI;
+        return std.math.clamp((16 * dpi + base / 2) / base, 8, 128);
     }
 };
 
@@ -841,7 +855,7 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
     defer set.deinit(testing.allocator);
     const L = std.unicode.utf8ToUtf16LeStringLiteral;
     const gdi_before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
-    for ([_]u32{ 96, 144, 192 }) |dpi| {
+    for ([_]u32{ 96, 120, 144, 168, 192 }) |dpi| {
         const items = tabMenuItems(.{ .index = 1, .tabs = 3, .color = .pink }, &set);
         const menu = build(&items) orelse return error.TestUnexpectedResult;
         // The menu first, then the bitmaps it showed, as `showTab` does.
@@ -856,7 +870,8 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
         try testing.expectEqualSlices(u16, L("Tab Color"), testText(menu, 7, win32.MF_BYPOSITION, &buf));
         try testing.expectEqual(@as(c_int, tab_colors.len), win32.GetMenuItemCount(popup));
 
-        const box: i32 = @intCast((16 * dpi + 48) / 96);
+        const box: i32 = @intCast(Swatches.boxOf(dpi));
+        try testing.expectEqual(@as(i32, @intCast((16 * dpi + 48) / 96)), box);
         for (&items) |*item| {
             const color = switch (item.action) {
                 .tab_color => |c| c,
@@ -888,6 +903,14 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
             try testing.expectEqual(c == .pink, dib.pixels[top][3] > 127);
             const ring: usize = @intCast(@max(1, @divTrunc(box + 8, 16)));
             try testing.expectEqual(0, dib.pixels[(ring + 1) * @as(usize, @intCast(box)) + top][3]);
+            // The circle is in the middle of its box, and of its ring,
+            // at every scale: each row and each column reads the same
+            // from either end.
+            const side: usize = @intCast(box);
+            for (0..side) |y| for (0..side) |x| {
+                try testing.expectEqual(dib.pixels[y * side + x], dib.pixels[y * side + side - 1 - x]);
+                try testing.expectEqual(dib.pixels[y * side + x], dib.pixels[(side - 1 - y) * side + x]);
+            };
         }
     }
     try testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));

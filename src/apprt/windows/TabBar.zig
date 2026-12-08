@@ -32,8 +32,8 @@ const ContextMenu = @import("ContextMenu.zig");
 const DragHandle = @import("DragHandle.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
-const tab_color = @import("tab_color.zig");
-const TabColor = tab_color.TabColor;
+const TabColor = @import("tab_color.zig").TabColor;
+const Dib = @import("Dib.zig");
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -1168,36 +1168,27 @@ const mark_max = 64;
 
 /// Draw a tab's colour mark, here and in the tab overview
 /// (`TabOverview`): a circle of `color` that fills `r`, a square, over
-/// `back`, the colour already there: each pixel the two
-/// mixed by how much of it the circle covers (`tab_color.coverage`), so
-/// that its edge is smooth, and whole pixels of `back` at the corners,
-/// which over Mica are then made transparent with the rest of the bar
-/// (`keyBuffer`) when `back` is the bar's colour.
+/// `back`, the colour already there: each pixel the two mixed by how
+/// much of it the circle covers (`Dib.discIn`), so that its edge is
+/// smooth, and whole pixels of `back` at the corners, which over Mica
+/// are then made transparent with the rest of the bar (`keyBuffer`)
+/// when `back` is the bar's colour.
 pub fn drawMark(hdc: win32.HDC, r: RECT, color: TabColor, back: win32.COLORREF) void {
-    const size: u16 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
+    const size: u32 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
     if (size == 0) return;
-    const bg: TabColor.Rgb = .{ @truncate(back), @truncate(back >> 8), @truncate(back >> 16) };
-    const fg = color.rgb();
+    const rgb = color.rgb();
+    const fore = win32.rgb(rgb[0], rgb[1], rgb[2]);
+    const radius = @as(f32, @floatFromInt(size)) / 2;
     // Rows from the top down, a pixel blue, green, red and unused.
     var pixels: [mark_max * mark_max][4]u8 = undefined;
     for (0..size) |y| for (0..size) |x| {
-        const c = tab_color.blend(fg, bg, tab_color.coverage(size, @intCast(x), @intCast(y)));
-        pixels[y * size + x] = .{ c[2], c[1], c[0], 0 };
+        const cover = Dib.discIn(size, @intCast(x), @intCast(y), radius);
+        const c = win32.lerp(back, fore, @intFromFloat(@round(cover * 1000)));
+        pixels[y * size + x] = .{ @truncate(c >> 16), @truncate(c >> 8), @truncate(c), 0 };
     };
-    const header: win32.BITMAPINFOHEADER = .{
-        .biSize = @sizeOf(win32.BITMAPINFOHEADER),
-        .biWidth = size,
-        .biHeight = -@as(i32, size),
-        .biPlanes = 1,
-        .biBitCount = 32,
-        .biCompression = win32.BI_RGB,
-        .biSizeImage = 0,
-        .biXPelsPerMeter = 0,
-        .biYPelsPerMeter = 0,
-        .biClrUsed = 0,
-        .biClrImportant = 0,
-    };
-    _ = win32.StretchDIBits(hdc, r.left, r.top, size, size, 0, 0, size, size, &pixels, &header, win32.DIB_RGB_COLORS, win32.SRCCOPY);
+    const side: i32 = @intCast(size);
+    const header = Dib.headerOf(side, side);
+    _ = win32.StretchDIBits(hdc, r.left, r.top, side, side, 0, 0, side, side, &pixels, &header, win32.DIB_RGB_COLORS, win32.SRCCOPY);
 }
 
 fn fill(hdc: win32.HDC, r: RECT, color: win32.COLORREF) void {
