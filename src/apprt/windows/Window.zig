@@ -431,7 +431,7 @@ pub fn subtitleOf(
         .false => null,
         .@"working-directory" => {
             const dir = pwd orelse return null;
-            if (dir.len == 0) return null;
+            // An empty one is in every title, so it shows nothing either.
             if (std.mem.indexOf(u8, title, dir) != null) return null;
             return dir;
         },
