@@ -14484,6 +14484,9 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
         try std.testing.expect(corner != red);
     }
 
+    // Asked to print with no DC to print into, the bar draws nothing.
+    try std.testing.expectEqual(0, win32.SendMessageW(bar, win32.WM_PRINTCLIENT, 0, win32.PRF_CLIENT));
+
     // Its title field opens after the mark, as far as the label went;
     // a tab with no colour's opens where its label begins.
     for ([_]usize{ 1, 2 }) |i| {

@@ -747,9 +747,11 @@ pub fn wndProc(
         // WM_PRINT asks each child: what a paint draws, less the buffer
         // that shows it over Mica, which is for the screen.
         win32.WM_PRINTCLIENT => {
-            const hdc: win32.HDC = @ptrFromInt(wparam);
+            // No DC, nothing drawn: the check is the conversion's own,
+            // as a pointer that cannot be null is never made from 0.
+            const hdc = @as(?win32.HDC, @ptrFromInt(wparam)) orelse return 0;
             var client: RECT = undefined;
-            if (wparam == 0 or !win32.GetClientRect(hwnd, &client).toBool()) return 0;
+            if (!win32.GetClientRect(hwnd, &client).toBool()) return 0;
             const font = window.bar.fontFor(Window.dpiOf(window.app, hwnd), window.app.config.@"window-title-font-family");
             draw(window, hwnd, hdc, client, Colors.of(window), font);
             return 0;
