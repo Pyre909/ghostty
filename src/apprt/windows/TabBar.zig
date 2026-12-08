@@ -742,6 +742,18 @@ pub fn wndProc(
             return 0;
         },
 
+        // The bar drawn into a DC another window hands it, as a frame's
+        // WM_PRINT asks each child: what a paint draws, less the buffer
+        // that shows it over Mica, which is for the screen.
+        win32.WM_PRINTCLIENT => {
+            const hdc: win32.HDC = @ptrFromInt(wparam);
+            var client: RECT = undefined;
+            if (wparam == 0 or !win32.GetClientRect(hwnd, &client).toBool()) return 0;
+            const font = window.bar.fontFor(Window.dpiOf(window.app, hwnd), window.app.config.@"window-title-font-family");
+            draw(window, hwnd, hdc, client, Colors.of(window), font);
+            return 0;
+        },
+
         win32.WM_MOUSEMOVE => {
             // Asked once each time the pointer comes over the bar.
             if (bar.pointer == null) {
