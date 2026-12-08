@@ -175,7 +175,8 @@ test "com: succeeded and failed split at zero" {
 }
 
 test "com: values match the Windows headers" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    // The translated headers exist only in a MinGW Windows test build.
+    if (comptime !builtin.target.isMinGW()) return error.SkipZigTest;
     const testing = std.testing;
     const c = @import("windows-com-h");
     // The headers' values are C longs or unsigned longs by macro; compare
