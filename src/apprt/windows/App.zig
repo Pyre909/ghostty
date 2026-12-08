@@ -14507,6 +14507,26 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     try std.testing.expectEqual(3, window.overview.tabs.len);
     try std.testing.expectEqual(@as(?TabColor, .red), window.overview.tabs[1].color);
     try std.testing.expect(window.overview.tabs[0].color == null and window.overview.tabs[2].color == null);
+    // And draws it before the card's label, over the row's own colour.
+    {
+        const overview = window.overview.hwnd.?;
+        const client = try clientRect(overview);
+        const om: TabOverview.Metrics = .init(Window.dpiOf(&app, overview));
+        const cards = TabOverview.Layout.init(om, 3, client.right, client.bottom, 0) orelse return error.TestUnexpectedResult;
+        const printed: Printed = try .of(overview);
+        defer printed.deinit();
+        for (0..3) |i| {
+            const place = TabOverview.markPlace(om, cards.titleRect(i));
+            const mid_y = @divTrunc(place.mark.top + place.mark.bottom, 2);
+            const mid = printed.at(@divTrunc(place.mark.left + place.mark.right, 2), mid_y);
+            try std.testing.expectEqual(i == 1, mid == red);
+            if (i != 1) continue;
+            const field = printed.at(place.mark.left - 1, mid_y);
+            try std.testing.expect(field != red);
+            try std.testing.expectEqual(field, printed.at(place.mark.left, place.mark.top));
+        }
+        try std.testing.expectEqual(0, win32.SendMessageW(overview, win32.WM_PRINTCLIENT, 0, win32.PRF_CLIENT));
+    }
     try toggleOverview(&app, a);
     try std.testing.expect(!window.overview.open);
 

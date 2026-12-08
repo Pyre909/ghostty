@@ -26,7 +26,7 @@ const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const messageFont = @import("TabBar.zig").messageFont;
-const drawMark = @import("TabBar.zig").drawMark;
+const TabBar = @import("TabBar.zig");
 const TabColor = @import("tab_color.zig").TabColor;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
@@ -71,7 +71,7 @@ pub const Metrics = struct {
             .close = scale(18, dpi),
             .inset = scale(8, dpi),
             .ring = scale(2, dpi),
-            .mark = scale(10, dpi),
+            .mark = TabBar.Metrics.init(dpi).mark_size,
         };
     }
 
@@ -857,6 +857,13 @@ pub fn wndProc(
             return 0;
         },
 
+        // Drawn into the DC it is given, as WM_PRINT's default asks of a
+        // window's client area.
+        win32.WM_PRINTCLIENT => {
+            if (@as(?win32.HDC, @ptrFromInt(wparam))) |hdc| draw(window, hwnd, hdc);
+            return 0;
+        },
+
         win32.WM_CTLCOLOREDIT => {
             const colors = SearchBar.Colors.ofFrame(window);
             const hdc: win32.HDC = @ptrFromInt(wparam);
@@ -1095,10 +1102,23 @@ fn glyph(hdc: win32.HDC, r: RECT, cross: bool, color: win32.COLORREF, width: i32
 /// framed in the system's highlight colour, and the selected one has a
 /// ring around it.
 fn paint(window: *Window, hwnd: win32.HWND) void {
-    const o = &window.overview;
     var ps: win32.PAINTSTRUCT = undefined;
     const hdc = win32.BeginPaint(hwnd, &ps) orelse return;
     defer _ = win32.EndPaint(hwnd, &ps);
+    draw(window, hwnd, hdc);
+}
+
+/// Where a card whose title row is `title` has its tab's colour mark,
+/// if the tab has a colour: at the row's inset, where its label would
+/// begin, the label after it. Placed as the bar's (`TabBar.markBefore`).
+pub fn markPlace(m: Metrics, title: RECT) TabBar.MarkPlace {
+    return TabBar.markBefore(title, title.left + m.inset, m.mark, @divTrunc(m.inset, 2));
+}
+
+/// Draw the overview into `hdc`: a paint's, or the DC a WM_PRINTCLIENT
+/// hands it.
+fn draw(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
+    const o = &window.overview;
     if (o.hwnd != hwnd) return;
 
     var client: RECT = undefined;
@@ -1163,9 +1183,9 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
         // A tab's colour before its label, as in the bar, and as GTK's
         // overview shows the tab's indicator.
         if (tab.color) |color| {
-            const top = title.top + @divTrunc(m.title - m.mark, 2);
-            drawMark(mem, .{ .left = text.left, .top = top, .right = text.left + m.mark, .bottom = top + m.mark }, color, if (hovered) colors.hover else colors.field);
-            text.left += m.mark + @divTrunc(m.inset, 2);
+            const marked = markPlace(m, title);
+            TabBar.drawMark(mem, marked.mark, color, if (hovered) colors.hover else colors.field);
+            text.left = marked.text_left;
         }
         if (tab.shortcut.len > 0) if (wideFromUtf8(alloc, tab.shortcut)) |s| {
             defer alloc.free(s);
@@ -1202,6 +1222,29 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
     glyph(mem, plus, false, colors.text, line);
 
     _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
+}
+
+test "win32: the tab overview's card has its tab's colour mark at its inset, the bar's size, and its label after" {
+    const testing = std.testing;
+    for ([_]u32{ 96, 120, 144, 168, 192, 240, 288, 480 }) |dpi| {
+        const m: Metrics = .init(dpi);
+        try testing.expectEqual(TabBar.Metrics.init(dpi).mark_size, m.mark);
+        const l = Layout.init(m, 3, 3 * m.card_max, 4 * m.card_max, 0) orelse return error.TestUnexpectedResult;
+        for (0..3) |at| {
+            const title = l.titleRect(at);
+            const marked = markPlace(m, title);
+            // A square where the label would begin, inside the row, as
+            // far from its top as from its bottom to a pixel.
+            try testing.expectEqual(title.left + m.inset, marked.mark.left);
+            try testing.expectEqual(m.mark, marked.mark.right - marked.mark.left);
+            try testing.expectEqual(m.mark, marked.mark.bottom - marked.mark.top);
+            try testing.expect(marked.mark.top > title.top and marked.mark.bottom < title.bottom);
+            try testing.expect(@abs((marked.mark.top - title.top) - (title.bottom - marked.mark.bottom)) <= 1);
+            // The label after it, and before the close glyph.
+            try testing.expect(marked.text_left > marked.mark.right);
+            try testing.expect(marked.text_left < l.closeRect(at).left - m.inset);
+        }
+    }
 }
 
 test "win32: the tab overview's cards fill columns by its width, and scroll by rows" {

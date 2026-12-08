@@ -1393,16 +1393,34 @@ fn closeIn(m: Metrics, r: RECT) RECT {
     };
 }
 
+/// Where a row that begins with a colour mark has it, and where what
+/// follows it begins.
+pub const MarkPlace = struct {
+    mark: RECT,
+    text_left: i32,
+};
+
+/// A colour mark `size` wide and high from `left` in `row`, half way
+/// down it, and `gap` between it and what follows. The bar's tabs and
+/// the overview's cards (`TabOverview`) both place theirs with it.
+pub fn markBefore(row: RECT, left: i32, size: i32, gap: i32) MarkPlace {
+    const top = row.top + @divTrunc(row.bottom - row.top - size, 2);
+    return .{
+        .mark = .{ .left = left, .top = top, .right = left + size, .bottom = top + size },
+        .text_left = left + size + gap,
+    };
+}
+
+/// Where a tab at `r` has its colour mark, if it has a colour, at its
+/// padding, and its title after it.
+fn markPlace(m: Metrics, r: RECT) MarkPlace {
+    return markBefore(r, r.left + m.pad, m.mark_size, @divTrunc(m.pad, 2));
+}
+
 /// Where a tab at `r` draws its colour mark, if it has a colour: a
 /// square at its padding, half way down it.
 fn markIn(m: Metrics, r: RECT) RECT {
-    const top = r.top + @divTrunc(r.bottom - r.top - m.mark_size, 2);
-    return .{
-        .left = r.left + m.pad,
-        .top = top,
-        .right = r.left + m.pad + m.mark_size,
-        .bottom = top + m.mark_size,
-    };
+    return markPlace(m, r).mark;
 }
 
 /// Where a tab at `r` draws its title: from its padding, or with a
@@ -1411,7 +1429,7 @@ fn markIn(m: Metrics, r: RECT) RECT {
 /// (`TabTitleEditor`). The close glyph is where it is either way.
 fn labelIn(m: Metrics, r: RECT, colored: bool) RECT {
     return .{
-        .left = if (colored) markIn(m, r).right + @divTrunc(m.pad, 2) else r.left + m.pad,
+        .left = if (colored) markPlace(m, r).text_left else r.left + m.pad,
         .top = r.top,
         .right = closeIn(m, r).left - @divTrunc(m.pad, 2),
         .bottom = r.bottom,
