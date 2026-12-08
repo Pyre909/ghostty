@@ -2117,6 +2117,34 @@ pub extern "user32" fn GetMenuItemCount(menu: HMENU) callconv(.winapi) c_int;
 pub extern "user32" fn GetMenuItemID(menu: HMENU, pos: c_int) callconv(.winapi) UINT;
 pub extern "user32" fn GetSubMenu(menu: HMENU, pos: c_int) callconv(.winapi) ?HMENU;
 pub extern "user32" fn GetMenuState(menu: HMENU, item: UINT, flags: UINT) callconv(.winapi) UINT;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-menuiteminfow
+pub const MENUITEMINFOW = extern struct {
+    cbSize: UINT = @sizeOf(MENUITEMINFOW),
+    /// Which of the members below are set or asked for (MIIM_*).
+    fMask: UINT = 0,
+    fType: UINT = 0,
+    fState: UINT = 0,
+    wID: UINT = 0,
+    hSubMenu: ?HMENU = null,
+    hbmpChecked: ?HGDIOBJ = null,
+    hbmpUnchecked: ?HGDIOBJ = null,
+    dwItemData: usize = 0,
+    dwTypeData: ?[*:0]u16 = null,
+    cch: UINT = 0,
+    /// Shown before the item's text. The menu does not own it.
+    hbmpItem: ?HGDIOBJ = null,
+};
+comptime {
+    // cbSize: the SDK's sizeof(MENUITEMINFOW) in a 64-bit process.
+    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(MENUITEMINFOW) == 80);
+}
+/// `hbmpItem` is set or asked for.
+pub const MIIM_BITMAP: UINT = 0x00000080;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setmenuiteminfow
+/// `item` is a position if `by_position`, else an id.
+pub extern "user32" fn SetMenuItemInfoW(menu: HMENU, item: UINT, by_position: BOOL, info: *const MENUITEMINFOW) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmenuiteminfow
+pub extern "user32" fn GetMenuItemInfoW(menu: HMENU, item: UINT, by_position: BOOL, info: *MENUITEMINFOW) callconv(.winapi) BOOL;
 /// The window menu's copy that `hwnd` may change; `revert` puts the
 /// system's own back.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmenu
@@ -2124,6 +2152,8 @@ pub extern "user32" fn GetSystemMenu(hwnd: HWND, revert: BOOL) callconv(.winapi)
 pub extern "user32" fn GetMenuStringW(menu: HMENU, item: UINT, text: ?[*]u16, max: c_int, flags: UINT) callconv(.winapi) c_int;
 /// GetGuiResources' count of the process's USER objects, menus among them.
 pub const GR_USEROBJECTS: DWORD = 1;
+/// GetGuiResources' count of the process's GDI objects, bitmaps among them.
+pub const GR_GDIOBJECTS: DWORD = 0;
 pub extern "user32" fn GetGuiResources(process: HANDLE, flags: DWORD) callconv(.winapi) DWORD;
 /// GetCurrentProcess's pseudo handle, which needs no closing.
 pub const current_process: HANDLE = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));

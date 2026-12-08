@@ -36,6 +36,10 @@
 //! A tab has a menu of its own, for a right click on its label in the tab
 //! bar (`showTab`, `tab_layout`, `tabMenuItems`): built, shown and
 //! performed as the terminal's is, on the clicked tab's focused terminal.
+//! Its Tab Color submenu gives the tab a colour (`TabColor`), which GTK
+//! and macOS choose from swatches (GTK's dialog behind Change Tab
+//! Color…, macOS's palette in the menu itself): here each colour is an
+//! item with its swatch before its name, the tab's own one checked.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -49,16 +53,21 @@ const Window = @import("Window.zig");
 const SearchBar = @import("SearchBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const i18n = @import("../../os/main.zig").i18n;
+const tab_color = @import("TabColor.zig");
+const TabColor = tab_color.TabColor;
+const Dib = @import("Dib.zig");
 
 const Binding = input.Binding;
 const log = std.log.scoped(.win32);
 
-/// GTK's submenus.
+/// GTK's submenus, and a tab's menu's one of colours, under the title of
+/// GTK's dialog of them.
 pub const Submenu = enum {
     split,
     tab,
     window,
     config,
+    tab_color,
 
     /// As the source words it (`Wide.label` translates).
     pub fn label(self: Submenu) [:0]const u8 {
@@ -67,16 +76,19 @@ pub const Submenu = enum {
             .tab => "Tab",
             .window => "Window",
             .config => "Config",
+            .tab_color => "Tab Color",
         };
     }
 };
 
-/// What an item does: a binding's action, performed as a key's would be,
-/// or GTK's one item that is not one, which checks or clears the
-/// terminal's `notify_next_command`.
+/// What an item does: a binding's action, performed as a key's would be;
+/// GTK's one item that is not one, which checks or clears the
+/// terminal's `notify_next_command`; or, in a tab's menu, the colour it
+/// gives the tab, null for none, which no binding's action does either.
 pub const Command = union(enum) {
     binding: Binding.Action,
     notify_next_command,
+    tab_color: ?TabColor,
 };
 
 /// An item as the menu always lists it.
@@ -124,13 +136,26 @@ const layout = [_]Entry{
 /// and GTK's only tab menu item, Change Tab Title… (`tab_context_menu` in
 /// src/apprt/gtk/ui/1.4/window.blp), in place of macOS's Rename Tab…,
 /// whose title editor this runtime has on a double click instead
-/// (`TabBar`).
+/// (`TabBar`). After it, where GTK has Change Tab Color…, the colours
+/// themselves in a submenu, in the order of GTK's dialog: none, then
+/// each colour.
 const tab_layout = [_]Entry{
     .{ .label = "Close Tab", .action = .{ .binding = .{ .close_tab = .this } }, .section = 0 },
     .{ .label = "Close Other Tabs", .action = .{ .binding = .{ .close_tab = .other } }, .section = 0 },
     .{ .label = "Close Tabs to the Right", .action = .{ .binding = .{ .close_tab = .right } }, .section = 0 },
     .{ .label = "Move Tab to New Window", .action = .{ .binding = .move_tab_to_new_window }, .section = 1 },
     .{ .label = "Change Tab Title\u{2026}", .action = .{ .binding = .prompt_tab_title }, .section = 2 },
+} ++ tab_colors;
+
+const tab_colors = colors: {
+    const all = std.enums.values(TabColor);
+    var entries: [all.len + 1]Entry = undefined;
+    entries[0] = .{ .label = tab_color.none_label, .action = .{ .tab_color = null }, .section = 2, .submenu = .tab_color };
+    for (all, entries[1..]) |color, *entry| {
+        entry.* = .{ .label = color.label(), .action = .{ .tab_color = color }, .section = 2, .submenu = .tab_color };
+    }
+    const final = entries;
+    break :colors final;
 };
 
 comptime {
@@ -149,7 +174,7 @@ fn check(comptime entries: []const Entry) void {
                 if (!CommandPalette.supported(action)) @compileError("not carried out: " ++ entry.label);
                 if (action == .open_config and action.open_config != .os_open) @compileError("refused: " ++ entry.label);
             },
-            .notify_next_command => {},
+            .notify_next_command, .tab_color => {},
         }
         if (i == 0) continue;
         const prev = entries[i - 1];
@@ -189,8 +214,9 @@ pub const Item = struct {
     /// no other tab, and its Close Tabs to the Right with none to its
     /// right.
     enabled: bool,
-    /// Shown with a check: Read-only, while the terminal is, and Notify on
-    /// Next Command Finish, while it is set.
+    /// Shown with a check: Read-only, while the terminal is, Notify on
+    /// Next Command Finish, while it is set, and in a tab's menu the
+    /// colour the tab has, None when it has none.
     checked: bool,
     shortcut_buf: [shortcut_max]u8,
     shortcut_len: u8,
@@ -220,11 +246,12 @@ pub fn menuItems(state: State, set: *const Binding.Set) [count]Item {
     for (&items) |*item| {
         item.enabled = switch (item.action) {
             .binding => |action| action != .copy_to_clipboard or state.selection,
-            .notify_next_command => true,
+            .notify_next_command, .tab_color => true,
         };
         item.checked = switch (item.action) {
             .binding => |action| action == .toggle_readonly and state.readonly,
             .notify_next_command => state.notify_next_command,
+            .tab_color => false,
         };
     }
     return items;
@@ -236,6 +263,8 @@ pub const TabState = struct {
     index: usize,
     /// How many tabs the window has.
     tabs: usize,
+    /// The colour it has, null for none.
+    color: ?TabColor = null,
 };
 
 /// A tab's menu's items for the tab at `state`, with their shortcuts, as
@@ -243,13 +272,18 @@ pub const TabState = struct {
 /// macOS disables it (`validateMenuItem` in TerminalController.swift);
 /// so are Close Other Tabs and Move Tab to New Window for a window's only
 /// tab, where neither would do anything (`Window.moveTabTo` moves none of
-/// a window's only tab).
+/// a window's only tab). Of the colours, the tab's own is checked, as
+/// GTK's dialog opens with it chosen.
 pub fn tabMenuItems(state: TabState, set: *const Binding.Set) [tab_count]Item {
     var items = itemsOf(&tab_layout, set);
     for (&items) |*item| {
         const action = switch (item.action) {
             .binding => |action| action,
             .notify_next_command => continue,
+            .tab_color => |color| {
+                item.checked = color == state.color;
+                continue;
+            },
         };
         item.enabled = switch (action) {
             .close_tab => |mode| switch (mode) {
@@ -282,7 +316,7 @@ fn itemsOf(comptime entries: []const Entry, set: *const Binding.Set) [entries.le
         };
         const action = switch (entry.action) {
             .binding => |action| action,
-            .notify_next_command => continue,
+            .notify_next_command, .tab_color => continue,
         };
         const trigger = set.getTrigger(action) orelse continue;
         var w: std.Io.Writer = .fixed(&item.shortcut_buf);
@@ -451,8 +485,15 @@ pub fn showTab(window: *Window, index: usize, at: win32.POINT) void {
     if (index >= window.tabs.items.len) return;
     const surface = window.tabs.items[index].focused orelse return;
     if (surface.closing) return;
-    const items = tabMenuItems(.{ .index = index, .tabs = window.tabs.items.len }, &app.config.keybind.set);
+    const items = tabMenuItems(.{
+        .index = index,
+        .tabs = window.tabs.items.len,
+        .color = window.tabs.items[index].color,
+    }, &app.config.keybind.set);
     const menu = build(&items) orelse return;
+    // The menu shows them and does not own them: they outlive it.
+    const swatches: Swatches = .init(menu, &items, Window.dpiOf(app, window.hwnd));
+    defer swatches.deinit();
 
     app.beginTerminalLoop();
     const id = track(menu, window.hwnd, at);
@@ -524,6 +565,19 @@ fn perform(surface: *Surface, item: *const Item) void {
         .binding => |action| action,
         .notify_next_command => {
             surface.notify_next_command = !item.checked;
+            return;
+        },
+        // The tab the terminal is in now, which is the one clicked
+        // unless the terminal moved while the menu was open. Its mark is
+        // drawn, or gone, at the bar's next paint, which also moves the
+        // title field if the tab's title is being edited
+        // (`TabBar.Bar.placeEditor`).
+        .tab_color => |color| {
+            const window = surface.window;
+            const t = window.tabOf(surface) orelse return;
+            if (t.color == color) return;
+            t.color = color;
+            window.bar.invalidate();
             return;
         },
     };
@@ -610,6 +664,65 @@ fn fill(menu: win32.HMENU, items: []const Item) ?win32.Win32Error {
     return null;
 }
 
+/// The swatches a tab's menu shows before its colours' names: for each
+/// colour a bitmap the size of a menu's check mark, clear but for a
+/// circle of the colour in GTK's proportion, 10 across in 16
+/// (`tab_color_swatch.zig` in src/apprt/gtk/class), its edge smooth
+/// (`TabColor.coverage`). The tab's own colour, the checked item, has a
+/// ring of it around the circle, as macOS rings the chosen swatch of
+/// its palette: a menu draws an item's bitmap where its check mark
+/// would be, so the check alone would not show. None has no swatch, and
+/// so shows its check. A menu shows an item's bitmap and does not own
+/// it (MENUITEMINFOW's hbmpItem, Learn), so these are freed once the
+/// menu is destroyed (`deinit`). One that cannot be made, or given to
+/// its item, leaves the item its name alone.
+const Swatches = struct {
+    bitmaps: [std.enums.values(TabColor).len]?Dib,
+
+    fn init(menu: win32.HMENU, items: []const Item, dpi: u32) Swatches {
+        var self: Swatches = .{ .bitmaps = @splat(null) };
+        const base: u32 = win32.USER_DEFAULT_SCREEN_DPI;
+        const box: u16 = @intCast(std.math.clamp((16 * dpi + base / 2) / base, 8, 128));
+        const circle: u16 = @intCast((@as(u32, box) * 10 + 8) / 16);
+        const inset = (box - circle) / 2;
+        // The ring: as wide as a sixteenth of the box, a pixel at least.
+        const ring = @max(1, (box + 8) / 16);
+        for (items) |*item| {
+            const color = switch (item.action) {
+                .tab_color => |c| c orelse continue,
+                .binding, .notify_next_command => continue,
+            };
+            const dib = Dib.init(null, box, box) orelse continue;
+            const rgb = color.rgb();
+            for (dib.pixels, 0..) |*px, i| {
+                const x: u16 = @intCast(i % box);
+                const y: u16 = @intCast(i / box);
+                // Outside the circle's square nothing is covered.
+                const dot = if (x < inset or y < inset) 0 else tab_color.coverage(circle, x - inset, y - inset);
+                // The ring is the box's own circle less the one `ring`
+                // inside it, which holds it wherever it holds anything.
+                const within = if (x < ring or y < ring) 0 else tab_color.coverage(box - 2 * ring, x - ring, y - ring);
+                const a = if (item.checked) @max(dot, tab_color.coverage(box, x, y) - within) else dot;
+                // Blue, green, red and alpha, the colours multiplied by
+                // it, as a menu takes a bitmap with alpha.
+                const m = tab_color.blend(rgb, .{ 0, 0, 0 }, a);
+                px.* = .{ m[2], m[1], m[0], a };
+            }
+            const info: win32.MENUITEMINFOW = .{ .fMask = win32.MIIM_BITMAP, .hbmpItem = dib.bitmap };
+            if (!win32.SetMenuItemInfoW(menu, item.id, .FALSE, &info).toBool()) {
+                dib.deinit();
+                continue;
+            }
+            self.bitmaps[@backingInt(color)] = dib;
+        }
+        return self;
+    }
+
+    fn deinit(self: Swatches) void {
+        for (self.bitmaps) |bitmap| if (bitmap) |dib| dib.deinit();
+    }
+};
+
 fn appendItem(menu: win32.HMENU, item: *const Item) bool {
     var buf: [text_max:0]u16 = undefined;
     const text = itemText(&buf, item);
@@ -674,8 +787,8 @@ test "win32: a tab's menu greys what would do nothing where the tab is" {
     };
     for (states, 0..) |state, s| {
         const items = tabMenuItems(state, &set);
-        try testing.expectEqual(want.len, items.len);
-        for (want, &items, 1..) |w, *item, id| {
+        try testing.expectEqual(want.len + tab_colors.len, items.len);
+        for (want, items[0..want.len], 1..) |w, *item, id| {
             try testing.expectEqualStrings(w[0], item.label);
             try testing.expectEqual(w[1][s], item.enabled);
             try testing.expectEqual(id, item.id);
@@ -685,7 +798,98 @@ test "win32: a tab's menu greys what would do nothing where the tab is" {
         // Lines after the closes and after the move.
         try testing.expectEqual(items[2].section + 1, items[3].section);
         try testing.expectEqual(items[3].section + 1, items[4].section);
+        // The colours, wherever the tab is: none of them greyed.
+        for (items[want.len..]) |*item| try testing.expect(item.enabled);
     }
+}
+
+test "win32: a tab's menu lists GTK's colours after None, and checks the tab's own" {
+    var set: Binding.Set = .{};
+    defer set.deinit(testing.allocator);
+    // Bound to nothing, whatever the keys: no binding's action sets one.
+    try set.parseAndPut(testing.allocator, "ctrl+shift+c=copy_to_clipboard:mixed");
+    const names = [_][]const u8{ "None", "Blue", "Teal", "Green", "Yellow", "Orange", "Red", "Pink", "Purple", "Slate" };
+    const all = std.enums.values(TabColor);
+    var choices: [all.len + 1]?TabColor = undefined;
+    choices[0] = null;
+    for (all, choices[1..]) |c, *choice| choice.* = c;
+    for (choices) |own| {
+        const items = tabMenuItems(.{ .index = 0, .tabs = 2, .color = own }, &set);
+        const first = items.len - names.len;
+        var checked: usize = 0;
+        for (names, choices, items[first..]) |name, choice, *item| {
+            try testing.expectEqualStrings(name, item.label);
+            try testing.expectEqual(Command{ .tab_color = choice }, item.action);
+            try testing.expectEqual(Submenu.tab_color, item.submenu.?);
+            // In Change Tab Title…'s section, as GTK lists the two.
+            try testing.expectEqual(items[first - 1].section, item.section);
+            try testing.expectEqual(choice == own, item.checked);
+            try testing.expectEqual(0, item.shortcut().len);
+            if (item.checked) checked += 1;
+        }
+        try testing.expectEqual(1, checked);
+        // Nothing before them is checked or in the submenu.
+        for (items[0..first]) |*item| {
+            try testing.expect(!item.checked);
+            try testing.expect(item.submenu == null);
+        }
+    }
+}
+
+test "win32: a tab's menu as Windows shows it has the colours in a submenu, each with its swatch, freed after it" {
+    var set: Binding.Set = .{};
+    defer set.deinit(testing.allocator);
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const gdi_before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+    for ([_]u32{ 96, 144, 192 }) |dpi| {
+        const items = tabMenuItems(.{ .index = 1, .tabs = 3, .color = .pink }, &set);
+        const menu = build(&items) orelse return error.TestUnexpectedResult;
+        const swatches: Swatches = .init(menu, &items, dpi);
+
+        // Three closes, a line, the move, a line, the title and the colours.
+        try testing.expectEqual(8, win32.GetMenuItemCount(menu));
+        const popup = win32.GetSubMenu(menu, 7) orelse return error.TestUnexpectedResult;
+        var buf: [text_max]u16 = undefined;
+        try testing.expectEqualSlices(u16, L("Tab Color"), testText(menu, 7, win32.MF_BYPOSITION, &buf));
+        try testing.expectEqual(@as(c_int, tab_colors.len), win32.GetMenuItemCount(popup));
+
+        const box: i32 = @intCast((16 * dpi + 48) / 96);
+        for (&items) |*item| {
+            const color = switch (item.action) {
+                .tab_color => |c| c,
+                else => continue,
+            };
+            var info: win32.MENUITEMINFOW = .{ .fMask = win32.MIIM_BITMAP };
+            try testing.expect(win32.GetMenuItemInfoW(menu, item.id, .FALSE, &info).toBool());
+            const state = win32.GetMenuState(menu, item.id, 0);
+            try testing.expectEqual(color == .pink, state & win32.MF_CHECKED != 0);
+            const c = color orelse {
+                // None has no swatch.
+                try testing.expect(info.hbmpItem == null);
+                continue;
+            };
+            const dib = swatches.bitmaps[@backingInt(c)] orelse return error.TestUnexpectedResult;
+            try testing.expectEqual(dib.bitmap, info.hbmpItem.?);
+            try testing.expectEqual(@as(usize, @intCast(box * box)), dib.pixels.len);
+            // Its middle is the colour, whole; its corner is clear; and
+            // no pixel's colour is more than its alpha, as a bitmap with
+            // alpha has them.
+            const rgb = c.rgb();
+            const mid: usize = @intCast(@divTrunc(box, 2) * box + @divTrunc(box, 2));
+            try testing.expectEqual([4]u8{ rgb[2], rgb[1], rgb[0], 255 }, dib.pixels[mid]);
+            try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, dib.pixels[0]);
+            for (dib.pixels) |px| for (px[0..3]) |v| try testing.expect(v <= px[3]);
+            // Only the tab's own colour has the ring, at the box's edge,
+            // with a clear gap between it and the circle.
+            const top: usize = @intCast(@divTrunc(box, 2));
+            try testing.expectEqual(c == .pink, dib.pixels[top][3] > 127);
+            const ring: usize = @intCast(@max(1, @divTrunc(box + 8, 16)));
+            try testing.expectEqual(0, dib.pixels[(ring + 1) * @as(usize, @intCast(box)) + top][3]);
+        }
+        _ = win32.DestroyMenu(menu);
+        swatches.deinit();
+    }
+    try testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));
 }
 
 test "win32: the context menu is GTK's, less what this runtime does not carry out, and Read-only" {
@@ -724,6 +928,8 @@ test "win32: the context menu is GTK's, less what this runtime does not carry ou
         const name = switch (item.action) {
             .binding => |action| try std.fmt.bufPrint(&buf, "{f}", .{action}),
             .notify_next_command => @tagName(item.action),
+            // Only in a tab's menu.
+            .tab_color => return error.TestUnexpectedResult,
         };
         try testing.expectEqualStrings(w[1], name);
         try testing.expectEqual(w[2], item.submenu);
@@ -732,7 +938,7 @@ test "win32: the context menu is GTK's, less what this runtime does not carry ou
         // window.
         const action = switch (item.action) {
             .binding => |action| action,
-            .notify_next_command => continue,
+            .notify_next_command, .tab_color => continue,
         };
         try testing.expect(CommandPalette.supported(action));
         if (action == .open_config) try testing.expect(action.open_config == .os_open);

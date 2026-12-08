@@ -14398,6 +14398,95 @@ test "win32: a right click on a tab opens its menu, whose items act on that tab"
     try std.testing.expectEqual(2, window.tabs.items.len);
 }
 
+test "win32: a tab's menu gives the tab clicked a colour, checked there after, and saved with the tab" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    ContextMenu.test_track = &MenuSeen.track;
+    defer ContextMenu.test_track = null;
+    SearchBar.test_perform = &PaletteSeen.seen;
+    defer SearchBar.test_perform = null;
+    MenuSeen.reset();
+    defer MenuSeen.reset();
+    PaletteSeen.reset(null);
+
+    const window = try testFrame(&app);
+    testResize(window, 800, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    _ = try testTab(&app, window);
+    _ = try testTab(&app, window);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.selectTab(0);
+    window.relayout();
+    const bar = window.bar.hwnd.?;
+    defer _ = win32.ReleaseCapture();
+    const tabs = window.tabs.items;
+    const layout = testBarLayout(window);
+    const on_second = testMid(layout.tabRect(1));
+    const right = struct {
+        fn click(hwnd: win32.HWND, at: win32.LPARAM) void {
+            _ = win32.SendMessageW(hwnd, win32.WM_RBUTTONDOWN, win32.MK_RBUTTON, at);
+            _ = win32.SendMessageW(hwnd, win32.WM_RBUTTONUP, 0, at);
+        }
+    };
+
+    // No tab has a colour until it is given one, and none is checked
+    // but None.
+    for (tabs) |t| try std.testing.expect(t.color == null);
+    MenuSeen.choose = "None";
+    right.click(bar, on_second);
+    try std.testing.expect(MenuSeen.chosen_checked);
+    for (tabs) |t| try std.testing.expect(t.color == null);
+
+    // Red, on the second tab, which is not the one shown: that tab
+    // alone has it, no binding's action was performed for it, and the
+    // tab shown is the one that was.
+    MenuSeen.choose = "Red";
+    right.click(bar, on_second);
+    try std.testing.expect(!MenuSeen.chosen_checked);
+    try std.testing.expectEqual(Tab.Color.red, tabs[1].color.?);
+    try std.testing.expect(tabs[0].color == null and tabs[2].color == null);
+    try std.testing.expectEqualStrings("", PaletteSeen.take());
+    try std.testing.expectEqual(0, window.selected);
+
+    // The menu then opens with Red checked, and None not; choosing Red
+    // again leaves it.
+    right.click(bar, on_second);
+    try std.testing.expect(MenuSeen.chosen_checked);
+    try std.testing.expectEqual(Tab.Color.red, tabs[1].color.?);
+    MenuSeen.choose = "None";
+    right.click(bar, testMid(layout.tabRect(0)));
+    try std.testing.expect(MenuSeen.chosen_checked);
+
+    // It is saved with its tab, and no other tab's entry has one.
+    var arena_state: std.heap.ArenaAllocator = .init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
+    try std.testing.expectEqual(3, saved.len);
+    try std.testing.expect(saved[0].color == null and saved[2].color == null);
+    try std.testing.expectEqual(Tab.Color.red, saved[1].color.?);
+
+    // Another colour takes its place, and None takes it away.
+    MenuSeen.choose = "Slate";
+    right.click(bar, on_second);
+    try std.testing.expectEqual(Tab.Color.slate, tabs[1].color.?);
+    MenuSeen.choose = "None";
+    right.click(bar, on_second);
+    try std.testing.expect(tabs[1].color == null);
+    saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
+    try std.testing.expect(saved[1].color == null);
+    try std.testing.expectEqual(6, MenuSeen.count);
+    try std.testing.expectEqualStrings("", PaletteSeen.take());
+}
+
 test "win32: a tab that is closing is not shown in place of the shown one" {
     // Close Other Tabs from the last tab, the first shown: the first's
     // teardown takes it out first, and the second, closing as well, is
