@@ -147,8 +147,24 @@ test "win32: every tab colour has its own name and colour, GTK's" {
         try testing.expect(!std.mem.eql(u8, a.label(), b.label()));
         try testing.expect(!std.mem.eql(u8, &a.rgb(), &b.rgb()));
     };
-    try testing.expectEqualStrings("Blue", TabColor.blue.label());
-    try testing.expectEqual(TabColor.Rgb{ 0x35, 0x84, 0xe4 }, TabColor.blue.rgb());
-    try testing.expectEqualStrings("Slate", TabColor.slate.label());
-    try testing.expectEqual(TabColor.Rgb{ 0x6f, 0x83, 0x96 }, TabColor.slate.rgb());
+    // The names GTK's dialog shows and the colours libadwaita gives its
+    // accents, copied from the two sources apart from the table above.
+    const gtk = [_]struct { TabColor, []const u8, u24 }{
+        .{ .blue, "Blue", 0x3584e4 },
+        .{ .teal, "Teal", 0x2190a4 },
+        .{ .green, "Green", 0x3a944a },
+        .{ .yellow, "Yellow", 0xc88800 },
+        .{ .orange, "Orange", 0xed5b00 },
+        .{ .red, "Red", 0xe62d42 },
+        .{ .pink, "Pink", 0xd56199 },
+        .{ .purple, "Purple", 0x9141ac },
+        .{ .slate, "Slate", 0x6f8396 },
+    };
+    for (gtk, all) |g, color| {
+        // In the dialog's order.
+        try testing.expectEqual(g[0], color);
+        try testing.expectEqualStrings(g[1], color.label());
+        const rgb = color.rgb();
+        try testing.expectEqual(g[2], @as(u24, rgb[0]) << 16 | @as(u24, rgb[1]) << 8 | rgb[2]);
+    }
 }

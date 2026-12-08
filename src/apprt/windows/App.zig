@@ -14451,7 +14451,7 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     MenuSeen.choose = "Red";
     right.click(bar, on_second);
     try std.testing.expect(!MenuSeen.chosen_checked);
-    try std.testing.expectEqual(Tab.Color.red, tabs[1].color.?);
+    try std.testing.expectEqual(@as(?Tab.Color, .red), tabs[1].color);
     try std.testing.expect(tabs[0].color == null and tabs[2].color == null);
     try std.testing.expectEqualStrings("", PaletteSeen.take());
     try std.testing.expectEqual(0, window.selected);
@@ -14460,10 +14460,51 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     // again leaves it.
     right.click(bar, on_second);
     try std.testing.expect(MenuSeen.chosen_checked);
-    try std.testing.expectEqual(Tab.Color.red, tabs[1].color.?);
+    try std.testing.expectEqual(@as(?Tab.Color, .red), tabs[1].color);
     MenuSeen.choose = "None";
     right.click(bar, testMid(layout.tabRect(0)));
     try std.testing.expect(MenuSeen.chosen_checked);
+
+    // The bar draws its mark: the middle of a square `mark_size` wide,
+    // at the tab's padding and half way down it, is the colour itself,
+    // in the second tab only.
+    const m = layout.m;
+    const mark_y = @divTrunc(m.height, 2);
+    const red = win32.rgb(0xe6, 0x2d, 0x42);
+    {
+        const printed: Printed = try .of(bar);
+        defer printed.deinit();
+        for (0..3) |i| {
+            const x = layout.tabRect(i).left + m.pad + @divTrunc(m.mark_size, 2);
+            try std.testing.expectEqual(i == 1, printed.at(x, mark_y) == red);
+        }
+        // Its corner is the tab's own colour, the first tab's there too.
+        const corner = printed.at(layout.tabRect(1).left + m.pad, mark_y - @divTrunc(m.mark_size, 2));
+        try std.testing.expect(corner != red);
+    }
+
+    // Its title field opens after the mark, as far as the label went;
+    // a tab with no colour's opens where its label begins.
+    for ([_]usize{ 1, 2 }) |i| {
+        testDoubleClick(window, testMid(testLabel(window, i)));
+        const field = try testFieldRect(window);
+        const label = testLabel(window, i);
+        const after = if (i == 1) m.mark_size + @divTrunc(m.pad, 2) else 0;
+        try std.testing.expectEqual(label.left + after, field.left);
+        try std.testing.expectEqual(label.right, field.right);
+        _ = win32.SendMessageW(window.bar.editor.edit.?, win32.WM_KEYDOWN, win32.VK_ESCAPE, 0);
+        try std.testing.expect(window.bar.editor.edit == null);
+    }
+    window.selectTab(0);
+
+    // The tab overview has it for its card.
+    try toggleOverview(&app, a);
+    try std.testing.expect(window.overview.open);
+    try std.testing.expectEqual(3, window.overview.tabs.len);
+    try std.testing.expectEqual(@as(?Tab.Color, .red), window.overview.tabs[1].color);
+    try std.testing.expect(window.overview.tabs[0].color == null and window.overview.tabs[2].color == null);
+    try toggleOverview(&app, a);
+    try std.testing.expect(!window.overview.open);
 
     // It is saved with its tab, and no other tab's entry has one.
     var arena_state: std.heap.ArenaAllocator = .init(alloc);
@@ -14472,15 +14513,20 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     var saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
     try std.testing.expectEqual(3, saved.len);
     try std.testing.expect(saved[0].color == null and saved[2].color == null);
-    try std.testing.expectEqual(Tab.Color.red, saved[1].color.?);
+    try std.testing.expectEqual(@as(?Tab.Color, .red), saved[1].color);
 
     // Another colour takes its place, and None takes it away.
     MenuSeen.choose = "Slate";
     right.click(bar, on_second);
-    try std.testing.expectEqual(Tab.Color.slate, tabs[1].color.?);
+    try std.testing.expectEqual(@as(?Tab.Color, .slate), tabs[1].color);
     MenuSeen.choose = "None";
     right.click(bar, on_second);
     try std.testing.expect(tabs[1].color == null);
+    {
+        const printed: Printed = try .of(bar);
+        defer printed.deinit();
+        try std.testing.expect(printed.at(layout.tabRect(1).left + m.pad + @divTrunc(m.mark_size, 2), mark_y) != red);
+    }
     saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
     try std.testing.expect(saved[1].color == null);
     try std.testing.expectEqual(6, MenuSeen.count);
