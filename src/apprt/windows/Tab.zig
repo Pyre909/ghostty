@@ -6,6 +6,7 @@
 const Tab = @This();
 
 const Surface = @import("Surface.zig").Surface;
+pub const Color = @import("TabColor.zig").TabColor;
 const Window = @import("Window.zig");
 
 /// The next `id`. Tabs are made on the UI thread only.
@@ -77,6 +78,12 @@ unkept: bool = false,
 /// place of its focused terminal's (`Window.tabTitle`); null for none.
 /// Owned, from the app's allocator.
 title_override: ?[:0]u8 = null,
+
+/// The colour the user gave the tab from its menu (`ContextMenu`), shown
+/// before its title in the tab bar (`TabBar`), or null for none. It goes
+/// with the tab to another window and is kept between runs
+/// (`Session.snapshot`), as macOS keeps a tab's.
+color: ?Color = null,
 
 /// Whether the tab is still closing whole: it was marked so, and every
 /// terminal of it is closing. A mark left by a close that did not post
