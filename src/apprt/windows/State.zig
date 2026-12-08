@@ -32,6 +32,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const windows_pwd = @import("../../termio/windows_pwd.zig");
+const TabColor = @import("TabColor.zig").TabColor;
 
 /// The format's version. Another one's file is not read.
 pub const format_version = 1;
@@ -87,6 +88,12 @@ pub const Window = struct {
 pub const Tab = struct {
     /// The title the user gave the tab, or null.
     title: ?[]const u8 = null,
+
+    /// The colour the user gave the tab, by its name, or null. Added to
+    /// version 1: a file written before it has none, and a build from
+    /// before it passes it over. A name that is no colour's refuses the
+    /// state, as anything wrong does.
+    color: ?TabColor = null,
 
     /// The index in `nodes` of the terminal with the focus.
     focused: u32,
@@ -378,6 +385,7 @@ pub fn testRandom(
             }
             tab.* = .{
                 .title = pick(random, &titles),
+                .color = if (random.boolean()) null else random.enumValue(TabColor),
                 .focused = focus.items[random.uintLessThan(usize, focus.items.len)],
                 .nodes = nodes,
             };
@@ -418,7 +426,7 @@ test "win32: a window state read back is the one written" {
 /// One window with one tab of two terminals side by side: the smallest
 /// state with every kind of thing in it.
 const golden =
-    \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","focused":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
+    \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","color":"teal","focused":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
 ;
 
 fn testGolden() State {
@@ -430,6 +438,7 @@ fn testGolden() State {
         .selected = 0,
         .tabs = &.{.{
             .title = "work",
+            .color = .teal,
             .focused = 2,
             .nodes = &.{
                 .{ .split = .{ .layout = .horizontal, .ratio = 0.5, .left = 1, .right = 2 } },
@@ -450,6 +459,22 @@ test "win32: version 1 of the window state is this text" {
     const text = try encode(arena, testGolden(), &testIsLocal);
     try testing.expectEqualStrings(golden, text);
     try testing.expectEqualDeep(testGolden(), try decode(arena, golden, &testIsLocal));
+
+    // The text before a tab had a colour, which files on disk hold: read
+    // as it was, its tab with none.
+    const before_color =
+        \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","focused":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
+    ;
+    var plain = testGolden();
+    plain.windows = &.{blk: {
+        var w = plain.windows[0];
+        w.tabs = &.{.{ .title = "work", .focused = 2, .nodes = w.tabs[0].nodes }};
+        break :blk w;
+    }};
+    try testing.expectEqualDeep(plain, try decode(arena, before_color, &testIsLocal));
+    // A colour this version does not have refuses the state.
+    const unknown = try std.mem.replaceOwned(u8, arena, golden, "\"teal\"", "\"mauve\"");
+    try testing.expectError(error.Syntax, decode(arena, unknown, &testIsLocal));
 
     // A field a later version adds is passed over, wherever it is.
     const later =
@@ -576,7 +601,7 @@ test "win32: a window state that breaks a rule is refused whole" {
         .maximized = false,
         .fullscreen = false,
         .selected = 0,
-        .tabs = &.{.{ .title = tab.title, .focused = tab.focused, .nodes = nodes }},
+        .tabs = &.{.{ .title = tab.title, .color = tab.color, .focused = tab.focused, .nodes = nodes }},
     }} };
     try testing.expectEqualDeep(foreign, try testEdited(arena, "C:\\\\src", "\\\\\\\\other\\\\share"));
     // As is one just short of the longest (20 names are 4022 bytes).

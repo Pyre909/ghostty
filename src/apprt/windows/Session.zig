@@ -89,6 +89,7 @@ fn snapshotTab(arena: Allocator, t: *const Tab, isLocal: State.IsLocal) Allocato
     }
     return .{
         .title = State.titleOrNone(t.title_override),
+        .color = t.color,
         // The tab's focused terminal, or its first when that one is
         // closing: node 0 is a terminal only when it is the only node.
         .focused = focused orelse first: {
@@ -271,6 +272,9 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
     }
     t.focused = focused;
     if (tab.title) |title| setTitle(app.core_app.alloc, window, root, title);
+    // Before the bar is first drawn: the window shows once every tab is
+    // made (`apply`).
+    t.color = tab.color;
     // A tab that does not show is told so, as one hidden is
     // (`Window.selectTab`); its terminals were made hidden.
     if (t != window.tab()) {
