@@ -2485,8 +2485,16 @@ pub const Surface = struct {
         };
         if (self.pwd) |old| alloc.free(old);
         self.pwd = copy;
-        // The tab overview filters by it, and nothing else shows it.
+        // The tab overview filters by it.
         if (self.window.overview.hwnd) |hwnd| _ = win32.InvalidateRect(hwnd, null, .FALSE);
+        // The caption shows it under `window-subtitle`, for the focused
+        // terminal of the tab shown, paced as a program's title is: a
+        // program can report a directory as fast as it can print. With
+        // the option off the caption is left alone, since setting it
+        // again is a message to the taskbar for nothing.
+        if (self.app.config.@"window-subtitle" != .false and self.window.tab().focused == self) {
+            _ = self.window.titleChanged(.{ .caption = true });
+        }
         return true;
     }
 

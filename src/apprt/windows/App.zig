@@ -3774,6 +3774,8 @@ pub const App = struct {
             // `window-title-font-family` may have changed.
             window.bar.fontChanged();
             window.bar.invalidate();
+            // And `window-subtitle`, which the caption shows.
+            _ = window.showTitle();
         }
         self.applyInspectorThemes();
         for (self.surfaces.items) |surface| {
@@ -21363,6 +21365,88 @@ test "win32: a zoomed tab's label and caption say so until the zoom ends" {
     try std.testing.expect(pending(bar));
     try expectShown(window, t, "vim");
     try std.testing.expectEqualStrings("sh", try windowText(window.hwnd, &buf));
+}
+
+test "win32: window-subtitle shows the focused terminal's directory after the caption's title" {
+    // GTK's window binds its subtitle to the working directory of the
+    // selected tab's active surface (`closureSubtitle`). The caption is
+    // the one line a title bar has, so the directory follows the title.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    const b = try testTab(&app, window);
+    window.selectTab(0);
+    try std.testing.expect(a.setTitle("vim"));
+    try std.testing.expect(b.setTitle("cmd"));
+    const ta: apprt.Target = .{ .surface = &a.core_surface };
+    const tb: apprt.Target = .{ .surface = &b.core_surface };
+    var buf: [128]u8 = undefined;
+
+    // Off, the default: a directory reported changes no caption.
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src" }));
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
+
+    // A reload turns it on: the caption has the directory already known.
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    changed.@"window-subtitle" = .@"working-directory";
+    if (!try app.performAction(.app, .config_change, .{ .config = &changed })) return error.Reload1;
+    try std.testing.expectEqualStrings("vim - C:\\src", try windowText(window.hwnd, &buf));
+
+    // It follows the directory, and not a hidden tab's.
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
+    try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "D:\\other" }));
+    try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+
+    // A title that has the directory shows it once.
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "C:\\src\\ghostty" }));
+    try std.testing.expectEqualStrings("C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
+
+    // The other tab shown: its terminal's.
+    window.selectTab(1);
+    try std.testing.expectEqualStrings("cmd - D:\\other", try windowText(window.hwnd, &buf));
+    // None reported any more: the title alone.
+    try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "" }));
+    try std.testing.expectEqualStrings("cmd", try windowText(window.hwnd, &buf));
+    window.selectTab(0);
+
+    // After the window's own title too, as GTK's subtitle is under it.
+    try std.testing.expect(try app.performAction(ta, .set_window_title, .{ .title = "proj" }));
+    try std.testing.expectEqualStrings("proj - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    try std.testing.expect(try app.performAction(ta, .set_window_title, .{ .title = "" }));
+
+    // Paced as a program's title is: a second directory inside the
+    // interval waits for the timer.
+    defer Window.test_title_now = null;
+    Window.test_title_now = 1000;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\one" }));
+    try std.testing.expectEqualStrings("vim - C:\\one", try windowText(window.hwnd, &buf));
+    Window.test_title_now = 1010;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\two" }));
+    try std.testing.expectEqualStrings("vim - C:\\one", try windowText(window.hwnd, &buf));
+    Window.test_title_now = 1000 + Window.title_interval_ms;
+    _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
+    try std.testing.expectEqualStrings("vim - C:\\two", try windowText(window.hwnd, &buf));
+    Window.test_title_now = null;
+
+    // A reload turns it off again.
+    changed.@"window-subtitle" = .false;
+    if (!try app.performAction(.app, .config_change, .{ .config = &changed })) return error.Reload2;
+    try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
 }
 
 test "win32: a window's own title shows in its caption over every tab's, without the bell's prefix" {

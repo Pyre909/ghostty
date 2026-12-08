@@ -2259,7 +2259,9 @@ keybind: Keybinds = .{},
 ///   * `working-directory` - Set the subtitle to the working directory of the
 ///      surface.
 ///
-/// This feature is only supported on GTK.
+/// This feature is only supported on GTK and on Windows. A Windows title
+/// bar has one line, so the working directory follows the title there,
+/// after " - ", unless the title already has it.
 ///
 /// Available since: 1.1.0
 @"window-subtitle": WindowSubtitle = .false,

@@ -412,6 +412,47 @@ pub fn labelText(self: *const Window, alloc: std.mem.Allocator, t: *const Tab) !
     });
 }
 
+/// What stands between a caption's title and its subtitle: a title bar
+/// has one line here, where GTK's header bar has the subtitle below.
+pub const subtitle_separator = " - ";
+
+/// What `window-subtitle` adds to a caption that shows `title`, or null
+/// for nothing: under `working-directory`, the working directory the
+/// shown tab's focused terminal reported, the one GTK's window binds its
+/// subtitle to (`closureSubtitle`). A title that already has it shows it
+/// once: a shell that titles its window with its directory would
+/// otherwise name it twice on the one line.
+pub fn subtitleOf(
+    mode: configpkg.Config.WindowSubtitle,
+    title: []const u8,
+    pwd: ?[]const u8,
+) ?[]const u8 {
+    return switch (mode) {
+        .false => null,
+        .@"working-directory" => {
+            const dir = pwd orelse return null;
+            if (dir.len == 0) return null;
+            if (std.mem.indexOf(u8, title, dir) != null) return null;
+            return dir;
+        },
+    };
+}
+
+/// The window's caption, in UTF-8: its own title (`title_override`), else
+/// its shown tab's label (`labelText`), then `window-subtitle`'s
+/// (`subtitleOf`) after `subtitle_separator`. The caller frees it.
+pub fn captionText(self: *const Window, alloc: std.mem.Allocator) ![]u8 {
+    const t = self.tab();
+    const title: []u8 = if (self.title_override) |v|
+        try alloc.dupe(u8, v)
+    else
+        try self.labelText(alloc, t);
+    const pwd: ?[]const u8 = if (t.focused) |s| s.pwd else null;
+    const dir = subtitleOf(self.app.config.@"window-subtitle", title, pwd) orelse return title;
+    defer alloc.free(title);
+    return std.mem.concat(alloc, u8, &.{ title, subtitle_separator, dir });
+}
+
 /// `t`'s tree changed: if its zoom began or ended, show its label, and
 /// the caption if it is the tab shown (`showTitle`), with or without
 /// `zoom_prefix`. A hidden tab's sets no caption, so it sends no window
@@ -3637,13 +3678,16 @@ pub fn showTitleChange(self: *Window, change: TitleChange) bool {
 /// Show the window's own title (`title_override`), else its shown tab's
 /// (`shownTitle`), as its caption, as GTK's window computes its title
 /// (`closureTitle`): the bell's and the zoom's prefixes are the tab's, so
-/// its own title has none. Returns whether it is shown.
+/// its own title has none. `window-subtitle`'s text follows either
+/// (`captionText`). Returns whether it is shown.
 pub fn showTitle(self: *Window) bool {
     const alloc = self.app.core_app.alloc;
-    const wide = (if (self.title_override) |title|
-        wideFromUtf8(alloc, title)
-    else
-        self.shownTitle(alloc, self.tab())) catch |err| {
+    const text = self.captionText(alloc) catch |err| {
+        log.warn("failed to make the window title err={}", .{err});
+        return false;
+    };
+    defer alloc.free(text);
+    const wide = wideFromUtf8(alloc, text) catch |err| {
         log.warn("failed to encode the window title err={}", .{err});
         return false;
     };
@@ -5673,6 +5717,23 @@ test "win32: dividers take their colour from the config or the background" {
         terminal.color.RGB{ .r = 0x12, .g = 0x34, .b = 0x56 },
         dividerColor(&config),
     );
+}
+
+test "win32: window-subtitle adds a directory the title lacks, and nothing else" {
+    const dir = "C:\\src";
+    // Off, whatever was reported.
+    try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.false, "vim", dir));
+    // On: the directory, as it was reported.
+    try std.testing.expectEqualStrings(dir, subtitleOf(.@"working-directory", "vim", dir).?);
+    try std.testing.expectEqualStrings(dir, subtitleOf(.@"working-directory", "", dir).?);
+    // None reported, or one withdrawn.
+    try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.@"working-directory", "vim", null));
+    try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.@"working-directory", "vim", ""));
+    // A title that has it, alone or among more, shows it once.
+    try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.@"working-directory", dir, dir));
+    try std.testing.expectEqual(@as(?[]const u8, null), subtitleOf(.@"working-directory", "PS C:\\src>", dir));
+    // A title that has only part of it does not.
+    try std.testing.expectEqualStrings("C:\\src\\ghostty", subtitleOf(.@"working-directory", dir, "C:\\src\\ghostty").?);
 }
 
 test "win32: the title bar follows window-theme" {
