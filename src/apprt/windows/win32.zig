@@ -1226,7 +1226,8 @@ pub extern "advapi32" fn RegNotifyChangeKeyValue(
     asynchronous: BOOL,
 ) callconv(.winapi) LONG;
 
-// COM, shared by the runtime's own interfaces (taskbar.zig, toast.zig).
+// COM. The HRESULT values and IID_IUnknown are the ones the other COM
+// bindings in the tree use (src/os/com.zig); the rest is the runtime's own.
 pub const S_OK: HRESULT = internal_os.windows.S_OK;
 pub const E_NOINTERFACE: HRESULT = com.E_NOINTERFACE;
 pub const E_FAIL: HRESULT = com.E_FAIL;

@@ -24,9 +24,9 @@
 //! in a Windows run. No extern function lives here so that the host tests link
 //! everywhere; directwrite/main.zig declares DWriteCreateFactory.
 //!
-//! This mirrors src/renderer/d3d11/api.zig; the handful of helpers below
-//! are duplicated from it rather than imported, so the font package does
-//! not depend on the renderer.
+//! This mirrors src/renderer/d3d11/api.zig. Both take HRESULT, IUnknown
+//! and the release and queryInterface helpers from src/os/com.zig, so the
+//! font package does not depend on the renderer.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -39,7 +39,7 @@ pub const cc = com.cc;
 
 pub const UINT = u32;
 pub const INT = i32;
-/// 32 bits on every Windows target, so not c_long; see HRESULT.
+/// 32 bits on every Windows target, so not c_long; see `com.HRESULT`.
 pub const LONG = i32;
 pub const ULONG = com.ULONG;
 pub const UINT8 = u8;

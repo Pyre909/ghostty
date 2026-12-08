@@ -6,8 +6,10 @@
 //! of either still writes `api.release(x)`.
 //!
 //! Nothing here calls into Windows by name: these are types, constants and
-//! calls through an object's own vtable, so the file compiles and its
-//! layout can be checked on any host (src/os/com_abi.zig).
+//! calls through an object's own vtable, so the file compiles on any host
+//! and the bindings' layout tests analyze it there. The comparison with
+//! the Windows headers (src/os/com_abi.zig) runs in a MinGW Windows test
+//! build only.
 
 const std = @import("std");
 const builtin = @import("builtin");
