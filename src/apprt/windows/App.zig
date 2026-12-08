@@ -21418,6 +21418,10 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "D:\\other" }));
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
+    // An empty title: the directory alone, with nothing before it.
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "" }));
+    try std.testing.expectEqualStrings("C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+
     // A title that has the directory shows it once.
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "C:\\src\\ghostty" }));
     try std.testing.expectEqualStrings("C:\\src\\ghostty", try windowText(window.hwnd, &buf));

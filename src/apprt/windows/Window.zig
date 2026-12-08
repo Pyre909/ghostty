@@ -468,7 +468,9 @@ fn inPath(c: u8) bool {
 
 /// The window's caption, in UTF-8: its own title (`title_override`), else
 /// its shown tab's label (`labelText`), then `window-subtitle`'s
-/// (`subtitleOf`) after `subtitle_separator`. The caller frees it.
+/// (`subtitleOf`) after `subtitle_separator`, or alone after an empty
+/// title, as GTK's subtitle shows under an empty title with nothing
+/// between. The caller frees it.
 pub fn captionText(self: *const Window, alloc: std.mem.Allocator) ![]u8 {
     const t = self.tab();
     const title: []u8 = if (self.title_override) |v|
@@ -478,6 +480,7 @@ pub fn captionText(self: *const Window, alloc: std.mem.Allocator) ![]u8 {
     const pwd: ?[]const u8 = if (t.focused) |s| s.pwd else null;
     const dir = subtitleOf(self.app.config.@"window-subtitle", title, pwd) orelse return title;
     defer alloc.free(title);
+    if (title.len == 0) return alloc.dupe(u8, dir);
     return std.mem.concat(alloc, u8, &.{ title, subtitle_separator, dir });
 }
 
