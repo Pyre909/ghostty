@@ -384,8 +384,9 @@ pub const bell_prefix = "🔔 ";
 /// zoomed tab otherwise looks like one with no split.
 pub const zoom_prefix = "🔍 ";
 
-/// What `t`'s label shows, and the window's caption while `t` is shown
-/// and the window has no title of its own, in UTF-16: its title
+/// What `t`'s label shows, in UTF-16 (`labelText`), which the window's
+/// caption starts with while `t` is shown and the window has no title of
+/// its own (`captionText` adds `window-subtitle`'s text): its title
 /// (`tabTitle`), or "Ghostty" while it has none, after `bell_prefix`
 /// while its focused terminal's bell rings (`Surface.bell_ringing`) and
 /// `bell-features` has `title`, then `zoom_prefix` while one of its
