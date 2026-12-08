@@ -916,6 +916,20 @@ test "win32: a tab's menu as Windows shows it has the colours in a submenu, each
     try testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));
 }
 
+test "win32: a swatch its menu does not take is freed at once, and its item left its name alone" {
+    var set: Binding.Set = .{};
+    defer set.deinit(testing.allocator);
+    const items = tabMenuItems(.{ .index = 0, .tabs = 1, .color = .teal }, &set);
+    // A menu with none of the items in it: no bitmap can be given.
+    const menu = win32.CreatePopupMenu() orelse return error.TestUnexpectedResult;
+    defer _ = win32.DestroyMenu(menu);
+    const gdi_before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+    const swatches: Swatches = .init(menu, &items, 96);
+    try testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));
+    for (swatches.bitmaps) |bitmap| try testing.expect(bitmap == null);
+    swatches.deinit();
+}
+
 test "win32: the context menu is GTK's, less what this runtime does not carry out, and Read-only" {
     var set: Binding.Set = .{};
     defer set.deinit(testing.allocator);

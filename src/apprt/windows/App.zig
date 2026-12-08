@@ -14444,6 +14444,8 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     MenuSeen.choose = "None";
     right.click(bar, on_second);
     try std.testing.expect(MenuSeen.chosen_checked);
+    // None has no swatch; each colour has its own.
+    try std.testing.expect(!MenuSeen.chosen_bitmap);
     for (tabs) |t| try std.testing.expect(t.color == null);
 
     // Red, on the second tab, which is not the one shown: that tab
@@ -14452,15 +14454,20 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     MenuSeen.choose = "Red";
     right.click(bar, on_second);
     try std.testing.expect(!MenuSeen.chosen_checked);
+    try std.testing.expect(MenuSeen.chosen_bitmap);
     try std.testing.expectEqual(@as(?TabColor, .red), tabs[1].color);
     try std.testing.expect(tabs[0].color == null and tabs[2].color == null);
     try std.testing.expectEqualStrings("", PaletteSeen.take());
     try std.testing.expectEqual(0, window.selected);
 
     // The menu then opens with Red checked, and None not; choosing Red
-    // again leaves it.
+    // again leaves it. Its swatches are freed with it: the process has
+    // as many GDI objects after as before.
+    const gdi_before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
     right.click(bar, on_second);
+    try std.testing.expectEqual(gdi_before, win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS));
     try std.testing.expect(MenuSeen.chosen_checked);
+    try std.testing.expect(MenuSeen.chosen_bitmap);
     try std.testing.expectEqual(@as(?TabColor, .red), tabs[1].color);
     MenuSeen.choose = "None";
     right.click(bar, testMid(layout.tabRect(0)));
@@ -14479,10 +14486,32 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
             const x = layout.tabRect(i).left + m.pad + @divTrunc(m.mark_size, 2);
             try std.testing.expectEqual(i == 1, printed.at(x, mark_y) == red);
         }
-        // Its corner is the tab's own colour, the first tab's there too.
-        const corner = printed.at(layout.tabRect(1).left + m.pad, mark_y - @divTrunc(m.mark_size, 2));
-        try std.testing.expect(corner != red);
     }
+
+    // The first tab, the one shown, is given one too: each mark's
+    // corner, which its circle leaves, is the colour its own tab is
+    // filled with beside it, and the two tabs' are not the same.
+    MenuSeen.choose = "Blue";
+    right.click(bar, testMid(layout.tabRect(0)));
+    try std.testing.expectEqual(@as(?TabColor, .blue), tabs[0].color);
+    {
+        const printed: Printed = try .of(bar);
+        defer printed.deinit();
+        const mark_top = @divTrunc(m.height - m.mark_size, 2);
+        var fills: [2]win32.COLORREF = undefined;
+        for (&fills, [_]win32.COLORREF{ win32.rgb(0x35, 0x84, 0xe4), red }, 0..) |*fill, color, i| {
+            const left = layout.tabRect(i).left + m.pad;
+            try std.testing.expectEqual(color, printed.at(left + @divTrunc(m.mark_size, 2), mark_y));
+            fill.* = printed.at(left - 1, mark_y);
+            try std.testing.expect(fill.* != color);
+            try std.testing.expectEqual(fill.*, printed.at(left, mark_top));
+            try std.testing.expectEqual(fill.*, printed.at(left + m.mark_size - 1, mark_top + m.mark_size - 1));
+        }
+        try std.testing.expect(fills[0] != fills[1]);
+    }
+    MenuSeen.choose = "None";
+    right.click(bar, testMid(layout.tabRect(0)));
+    try std.testing.expect(tabs[0].color == null);
 
     // Asked to print with no DC to print into, the bar draws nothing.
     try std.testing.expectEqual(0, win32.SendMessageW(bar, win32.WM_PRINTCLIENT, 0, win32.PRF_CLIENT));
@@ -14553,7 +14582,7 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     }
     saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
     try std.testing.expect(saved[1].color == null);
-    try std.testing.expectEqual(6, MenuSeen.count);
+    try std.testing.expectEqual(8, MenuSeen.count);
     try std.testing.expectEqualStrings("", PaletteSeen.take());
 }
 
@@ -35776,6 +35805,9 @@ const MenuSeen = struct {
     var choose: ?[]const u8 = null;
     /// Whether the item chosen was shown checked.
     var chosen_checked: bool = false;
+    /// Whether the item chosen had a bitmap of its own, as a tab's
+    /// colour has its swatch.
+    var chosen_bitmap: bool = false;
     /// Run while the menu is open, as what its loop dispatches.
     var during: ?*const fn () void = null;
     fn track(menu: win32.HMENU, o: win32.HWND, pt: win32.POINT) u32 {
@@ -35788,6 +35820,8 @@ const MenuSeen = struct {
         const id = menuIdOf(menu, label) orelse return 0;
         // By its id (MF_BYCOMMAND, 0), in a submenu too.
         chosen_checked = win32.GetMenuState(menu, id, 0) & win32.MF_CHECKED != 0;
+        var info: win32.MENUITEMINFOW = .{ .fMask = win32.MIIM_BITMAP };
+        chosen_bitmap = win32.GetMenuItemInfoW(menu, id, .FALSE, &info).toBool() and info.hbmpItem != null;
         return id;
     }
     fn reset() void {
@@ -35795,6 +35829,7 @@ const MenuSeen = struct {
         owner = null;
         choose = null;
         chosen_checked = false;
+        chosen_bitmap = false;
         during = null;
     }
 };
