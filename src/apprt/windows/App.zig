@@ -21415,14 +21415,17 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     // It follows the directory, and not a hidden tab's.
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    // A hidden tab's sets no caption at all, which the time of the last
+    // one set shows: the text would be the same.
+    Window.test_title_now = 10_000;
+    var stamp = window.title_shown_at;
     try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "D:\\other" }));
+    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expect(!window.title_pending.any());
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
-    // The same directory again, which zsh reports at every prompt, sets
-    // no caption, which the time of the last one set shows: the title
-    // that follows it shows at once.
-    Window.test_title_now = 10_000;
-    const stamp = window.title_shown_at;
+    // Nor does the same directory again, which zsh reports at every
+    // prompt: the title that follows it shows at once.
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
     try std.testing.expectEqual(stamp, window.title_shown_at);
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "nvim" }));
@@ -21430,6 +21433,25 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     try std.testing.expectEqual(@as(?u64, 10_000), window.title_shown_at);
     Window.test_title_now = null;
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
+
+    // Of two splits, the focused one's: the other's report sets no
+    // caption, and shows once the focus is its own.
+    const a2 = try testPane(&app, window);
+    window.tab().tree.deinit();
+    window.tab().tree = try testRow(alloc, &.{ a, a2 });
+    try std.testing.expect(a2.setTitle("log"));
+    const ta2: apprt.Target = .{ .surface = &a2.core_surface };
+    Window.test_title_now = 20_000;
+    stamp = window.title_shown_at;
+    try std.testing.expect(try app.performAction(ta2, .pwd, .{ .pwd = "E:\\split" }));
+    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expect(!window.title_pending.any());
+    Window.test_title_now = null;
+    try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    _ = Surface.wndProc(a2.hwnd, win32.WM_SETFOCUS, 0, 0);
+    try std.testing.expectEqualStrings("log - E:\\split", try windowText(window.hwnd, &buf));
+    _ = Surface.wndProc(a.hwnd, win32.WM_SETFOCUS, 0, 0);
+    try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
     // An empty title: the directory alone, with nothing before it.
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "" }));
