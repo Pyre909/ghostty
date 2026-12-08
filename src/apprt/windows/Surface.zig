@@ -2479,6 +2479,11 @@ pub const Surface = struct {
     /// if it could not be stored, and the one before is then kept.
     pub fn setPwd(self: *Surface, path: []const u8) bool {
         const alloc = self.app.core_app.alloc;
+        // The same one again changes nothing: zsh's integration reports
+        // its directory at every prompt, moved or not, and the caption
+        // set for it would take the turn of the title that follows
+        // (`Window.titleChanged`).
+        if (std.mem.eql(u8, self.pwd orelse "", path)) return true;
         const copy: ?[]u8 = if (path.len == 0) null else alloc.dupe(u8, path) catch |err| {
             log.warn("failed to store the working directory err={}", .{err});
             return false;

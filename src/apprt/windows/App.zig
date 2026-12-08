@@ -21418,6 +21418,19 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "D:\\other" }));
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
+    // The same directory again, which zsh reports at every prompt, sets
+    // no caption, which the time of the last one set shows: the title
+    // that follows it shows at once.
+    Window.test_title_now = 10_000;
+    const stamp = window.title_shown_at;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
+    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "nvim" }));
+    try std.testing.expectEqualStrings("nvim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
+    try std.testing.expectEqual(@as(?u64, 10_000), window.title_shown_at);
+    Window.test_title_now = null;
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
+
     // An empty title: the directory alone, with nothing before it.
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "" }));
     try std.testing.expectEqualStrings("C:\\src\\ghostty", try windowText(window.hwnd, &buf));
@@ -21442,13 +21455,13 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
 
     // Paced as a program's title is: a second directory inside the
     // interval waits for the timer.
-    Window.test_title_now = 1000;
+    Window.test_title_now = 30_000;
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\one" }));
     try std.testing.expectEqualStrings("vim - C:\\one", try windowText(window.hwnd, &buf));
-    Window.test_title_now = 1010;
+    Window.test_title_now = 30_010;
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\two" }));
     try std.testing.expectEqualStrings("vim - C:\\one", try windowText(window.hwnd, &buf));
-    Window.test_title_now = 1000 + Window.title_interval_ms;
+    Window.test_title_now = 30_000 + Window.title_interval_ms;
     _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
     try std.testing.expectEqualStrings("vim - C:\\two", try windowText(window.hwnd, &buf));
     Window.test_title_now = null;
