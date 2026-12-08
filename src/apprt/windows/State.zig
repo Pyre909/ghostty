@@ -32,7 +32,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const windows_pwd = @import("../../termio/windows_pwd.zig");
-const TabColor = @import("TabColor.zig").TabColor;
+const TabColor = @import("tab_color.zig").TabColor;
 
 /// The format's version. Another one's file is not read.
 pub const format_version = 1;

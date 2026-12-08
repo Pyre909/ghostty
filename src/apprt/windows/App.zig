@@ -19,6 +19,7 @@ const com = @import("../../os/com.zig");
 const L = win32.L;
 const Surface = @import("Surface.zig").Surface;
 const Tab = @import("Tab.zig");
+const TabColor = @import("tab_color.zig").TabColor;
 const Window = @import("Window.zig");
 const taskbar = @import("taskbar.zig");
 const TabBar = @import("TabBar.zig");
@@ -14451,7 +14452,7 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     MenuSeen.choose = "Red";
     right.click(bar, on_second);
     try std.testing.expect(!MenuSeen.chosen_checked);
-    try std.testing.expectEqual(@as(?Tab.Color, .red), tabs[1].color);
+    try std.testing.expectEqual(@as(?TabColor, .red), tabs[1].color);
     try std.testing.expect(tabs[0].color == null and tabs[2].color == null);
     try std.testing.expectEqualStrings("", PaletteSeen.take());
     try std.testing.expectEqual(0, window.selected);
@@ -14460,7 +14461,7 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     // again leaves it.
     right.click(bar, on_second);
     try std.testing.expect(MenuSeen.chosen_checked);
-    try std.testing.expectEqual(@as(?Tab.Color, .red), tabs[1].color);
+    try std.testing.expectEqual(@as(?TabColor, .red), tabs[1].color);
     MenuSeen.choose = "None";
     right.click(bar, testMid(layout.tabRect(0)));
     try std.testing.expect(MenuSeen.chosen_checked);
@@ -14501,7 +14502,7 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     try toggleOverview(&app, a);
     try std.testing.expect(window.overview.open);
     try std.testing.expectEqual(3, window.overview.tabs.len);
-    try std.testing.expectEqual(@as(?Tab.Color, .red), window.overview.tabs[1].color);
+    try std.testing.expectEqual(@as(?TabColor, .red), window.overview.tabs[1].color);
     try std.testing.expect(window.overview.tabs[0].color == null and window.overview.tabs[2].color == null);
     try toggleOverview(&app, a);
     try std.testing.expect(!window.overview.open);
@@ -14513,12 +14514,12 @@ test "win32: a tab's menu gives the tab clicked a colour, checked there after, a
     var saved = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs;
     try std.testing.expectEqual(3, saved.len);
     try std.testing.expect(saved[0].color == null and saved[2].color == null);
-    try std.testing.expectEqual(@as(?Tab.Color, .red), saved[1].color);
+    try std.testing.expectEqual(@as(?TabColor, .red), saved[1].color);
 
     // Another colour takes its place, and None takes it away.
     MenuSeen.choose = "Slate";
     right.click(bar, on_second);
-    try std.testing.expectEqual(@as(?Tab.Color, .slate), tabs[1].color);
+    try std.testing.expectEqual(@as(?TabColor, .slate), tabs[1].color);
     MenuSeen.choose = "None";
     right.click(bar, on_second);
     try std.testing.expect(tabs[1].color == null);

@@ -32,7 +32,8 @@ const ContextMenu = @import("ContextMenu.zig");
 const DragHandle = @import("DragHandle.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
-const TabColor = @import("TabColor.zig");
+const tab_color = @import("tab_color.zig");
+const TabColor = tab_color.TabColor;
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -1166,19 +1167,19 @@ const mark_max = 64;
 /// Draw a tab's colour mark, here and in the tab overview
 /// (`TabOverview`): a circle of `color` that fills `r`, a square, over
 /// `back`, the colour already there: each pixel the two
-/// mixed by how much of it the circle covers (`TabColor.coverage`), so
+/// mixed by how much of it the circle covers (`tab_color.coverage`), so
 /// that its edge is smooth, and whole pixels of `back` at the corners,
 /// which over Mica are then made transparent with the rest of the bar
 /// (`keyBuffer`) when `back` is the bar's colour.
-pub fn drawMark(hdc: win32.HDC, r: RECT, color: Window.Tab.Color, back: win32.COLORREF) void {
+pub fn drawMark(hdc: win32.HDC, r: RECT, color: TabColor, back: win32.COLORREF) void {
     const size: u16 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
     if (size == 0) return;
-    const bg: TabColor.TabColor.Rgb = .{ @truncate(back), @truncate(back >> 8), @truncate(back >> 16) };
+    const bg: TabColor.Rgb = .{ @truncate(back), @truncate(back >> 8), @truncate(back >> 16) };
     const fg = color.rgb();
     // Rows from the top down, a pixel blue, green, red and unused.
     var pixels: [mark_max * mark_max][4]u8 = undefined;
     for (0..size) |y| for (0..size) |x| {
-        const c = TabColor.blend(fg, bg, TabColor.coverage(size, @intCast(x), @intCast(y)));
+        const c = tab_color.blend(fg, bg, tab_color.coverage(size, @intCast(x), @intCast(y)));
         pixels[y * size + x] = .{ c[2], c[1], c[0], 0 };
     };
     const header: win32.BITMAPINFOHEADER = .{

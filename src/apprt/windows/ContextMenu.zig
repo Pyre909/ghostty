@@ -53,7 +53,7 @@ const Window = @import("Window.zig");
 const SearchBar = @import("SearchBar.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const i18n = @import("../../os/main.zig").i18n;
-const tab_color = @import("TabColor.zig");
+const tab_color = @import("tab_color.zig");
 const TabColor = tab_color.TabColor;
 const Dib = @import("Dib.zig");
 

@@ -27,6 +27,7 @@ const Mica = @import("Mica.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const messageFont = @import("TabBar.zig").messageFont;
 const drawMark = @import("TabBar.zig").drawMark;
+const TabColor = @import("tab_color.zig").TabColor;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 const Question = @import("dialog.zig").Question;
@@ -377,7 +378,7 @@ const Shown = struct {
     title: []const u8,
     pwd: ?[]const u8,
     shortcut: []const u8,
-    color: ?Window.Tab.Color = null,
+    color: ?TabColor = null,
 };
 
 /// A window's tab overview (`Window.overview`): its windows while it is
