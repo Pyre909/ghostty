@@ -21394,8 +21394,15 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     const tb: apprt.Target = .{ .surface = &b.core_surface };
     var buf: [128]u8 = undefined;
 
-    // Off, the default: a directory reported changes no caption.
+    // Off, the default: a directory reported changes no caption, and
+    // sets none either, which the time of the last one set shows.
+    defer Window.test_title_now = null;
+    Window.test_title_now = 5000;
+    const shown_at = window.title_shown_at;
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src" }));
+    try std.testing.expectEqual(shown_at, window.title_shown_at);
+    try std.testing.expect(!window.title_pending.any());
+    Window.test_title_now = null;
     try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
 
     // A reload turns it on: the caption has the directory already known.
@@ -21431,7 +21438,6 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
 
     // Paced as a program's title is: a second directory inside the
     // interval waits for the timer.
-    defer Window.test_title_now = null;
     Window.test_title_now = 1000;
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\one" }));
     try std.testing.expectEqualStrings("vim - C:\\one", try windowText(window.hwnd, &buf));
