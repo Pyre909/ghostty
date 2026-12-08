@@ -21,7 +21,6 @@ const win32 = @import("win32.zig");
 const com = @import("../../os/com.zig");
 
 const HRESULT = win32.HRESULT;
-const ULONG = windows.ULONG;
 const HWND = windows.HWND;
 const GUID = windows.GUID;
 

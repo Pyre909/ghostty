@@ -22829,7 +22829,7 @@ const TestTaskbar = struct {
         for (info.field_names, info.field_types) |name, T| {
             if (T == *const anyopaque) @field(v, name) = @ptrCast(&unused);
         }
-        v.base = .{ .QueryInterface = @ptrCast(&unused), .AddRef = @ptrCast(&unused), .Release = @ptrCast(&release) };
+        v.base = .{ .QueryInterface = @ptrCast(&unused), .AddRef = @ptrCast(&unused), .Release = release };
         v.HrInit = hrInit;
         v.SetProgressValue = setProgressValue;
         v.SetProgressState = setProgressState;
@@ -22841,7 +22841,7 @@ const TestTaskbar = struct {
         unreachable;
     }
 
-    fn release(_: *taskbar.ITaskbarList3) callconv(.winapi) std.os.windows.ULONG {
+    fn release(_: *com.IUnknown) callconv(com.cc) com.ULONG {
         return 1;
     }
 

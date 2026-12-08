@@ -161,7 +161,7 @@ test "com: queryInterface asks for the type's IID and gives no object on failure
     const got = try queryInterface(&obj, TestObject);
     try testing.expectEqual(&obj, got);
     try testing.expectEqual(2, obj.refs);
-    try testing.expect(std.mem.eql(u8, std.mem.asBytes(&TestObject.IID), std.mem.asBytes(&obj.asked)));
+    try testing.expectEqual(TestObject.IID, obj.asked);
 
     obj.answer = .fails;
     try testing.expectError(error.QueryInterfaceFailed, queryInterface(&obj, TestObject));
