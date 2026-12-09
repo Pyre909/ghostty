@@ -3066,25 +3066,15 @@ pub fn keyCallback(
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
-        // We only queue a render if we cleared a selection or moved
-        // the viewport. Most keys do neither, and a frame drawn for
-        // them goes to the display ahead of the frame with the key's
-        // echo, which is then shown a refresh later.
-        var changed = false;
-
         if (self.config.selection_clear_on_typing or
             event.key == .escape)
         {
-            changed = self.io.terminal.screens.active.selection != null;
             try self.setSelection(null);
         }
 
-        if (self.config.scroll_to_bottom.keystroke) {
-            if (!self.io.terminal.screens.active.viewportIsBottom()) changed = true;
-            self.io.terminal.scrollViewport(.bottom);
-        }
+        if (self.config.scroll_to_bottom.keystroke) self.io.terminal.scrollViewport(.bottom);
 
-        if (changed) try self.queueRender();
+        try self.queueRender();
     }
 
     return .consumed;
@@ -3808,10 +3798,6 @@ pub fn scrollCallback(
         // The selection can occur if the user uses the shift mod key to
         // override mouse grabbing from the window.
         if (self.isMouseReporting()) {
-            // The reports written below queue no render of their own.
-            if (self.io.terminal.screens.active.selection != null) {
-                try self.queueRender();
-            }
             try self.setSelection(null);
         }
 
@@ -3825,11 +3811,7 @@ pub fn scrollCallback(
         {
             if (y.delta != 0) {
                 // When we send mouse events as cursor keys we always
-                // clear the selection. The keys written below queue no
-                // render of their own.
-                if (self.io.terminal.screens.active.selection != null) {
-                    try self.queueRender();
-                }
+                // clear the selection.
                 try self.setSelection(null);
 
                 const seq = if (self.io.terminal.modes.get(.cursor_keys)) seq: {
@@ -4196,11 +4178,7 @@ pub fn mouseButtonCallback(
 
             // In any other mouse button scenario without shift pressed we
             // clear the selection since the underlying application can handle
-            // that in any way (i.e. "scrolling"). The report written
-            // below queues no render of its own.
-            if (self.io.terminal.screens.active.selection != null) {
-                try self.queueRender();
-            }
+            // that in any way (i.e. "scrolling").
             try self.setSelection(null);
 
             // We also set the left click count to 0 so that if mouse reporting
