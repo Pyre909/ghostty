@@ -21398,9 +21398,9 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     // sets none either, which the time of the last one set shows.
     defer Window.test_title_now = null;
     Window.test_title_now = 5000;
-    const shown_at = window.title_shown_at;
+    const shown_at = window.directory_shown_at;
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src" }));
-    try std.testing.expectEqual(shown_at, window.title_shown_at);
+    try std.testing.expectEqual(shown_at, window.directory_shown_at);
     try std.testing.expect(!window.title_pending.any());
     Window.test_title_now = null;
     try std.testing.expectEqualStrings("vim", try windowText(window.hwnd, &buf));
@@ -21418,16 +21418,16 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     // A hidden tab's sets no caption at all, which the time of the last
     // one set shows: the text would be the same.
     Window.test_title_now = 10_000;
-    var stamp = window.title_shown_at;
+    var stamp = window.directory_shown_at;
     try std.testing.expect(try app.performAction(tb, .pwd, .{ .pwd = "D:\\other" }));
-    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expectEqual(stamp, window.directory_shown_at);
     try std.testing.expect(!window.title_pending.any());
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
     // Nor does the same directory again, which zsh reports at every
     // prompt: the title that follows it shows at once.
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
-    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expectEqual(stamp, window.directory_shown_at);
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "nvim" }));
     try std.testing.expectEqualStrings("nvim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
     try std.testing.expectEqual(@as(?u64, 10_000), window.title_shown_at);
@@ -21442,9 +21442,9 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     try std.testing.expect(a2.setTitle("log"));
     const ta2: apprt.Target = .{ .surface = &a2.core_surface };
     Window.test_title_now = 20_000;
-    stamp = window.title_shown_at;
+    stamp = window.directory_shown_at;
     try std.testing.expect(try app.performAction(ta2, .pwd, .{ .pwd = "E:\\split" }));
-    try std.testing.expectEqual(stamp, window.title_shown_at);
+    try std.testing.expectEqual(stamp, window.directory_shown_at);
     try std.testing.expect(!window.title_pending.any());
     Window.test_title_now = null;
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
