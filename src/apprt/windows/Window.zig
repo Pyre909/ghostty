@@ -115,16 +115,17 @@ selected: usize,
 /// (`setTitleOverride` in src/apprt/gtk/class/window.zig).
 title_override: ?[:0]u8,
 
-/// What a program's title changes have yet to show, while
-/// `title_timer_id` runs (`titleChanged`); nothing otherwise.
+/// What title changes and reported directories have yet to show,
+/// while `title_timer_id` runs (`titleChanged`, `directoryChanged`);
+/// nothing otherwise.
 title_pending: TitleChange = .{},
 
-/// When a program's title change was last shown (`titleNow`), or null
-/// if none has been.
+/// When a program's title change was last shown (`titleChanged`,
+/// `titleTimer`; the time is `titleNow`'s), or null if none has been.
 title_shown_at: ?u64 = null,
 
 /// When a directory a terminal reported was last shown in the caption
-/// (`directoryChanged`), or null if none has been.
+/// (`directoryChanged`, `titleTimer`), or null if none has been.
 directory_shown_at: ?u64 = null,
 
 /// The tab bar over the terminals, shown as `window-show-tab-bar` asks
