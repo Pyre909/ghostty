@@ -14750,16 +14750,23 @@ test "win32: window-close-tab-focus names the tab shown after a tab kept for und
     const t = try TestUndo.init(&app);
     const window = t.window;
     app.config.@"window-new-tab-position" = .end;
-    _ = try testTab(&app, window);
-    _ = try testTab(&app, window);
+    for (0..3) |_| _ = try testTab(&app, window);
     const tabs = try alloc.dupe(*Window.Tab, window.tabs.items);
     defer alloc.free(tabs);
 
-    app.config.@"window-close-tab-focus" = .left;
+    // The default: the one after the closed tab.
+    try std.testing.expectEqual(.right, app.config.@"window-close-tab-focus");
     window.selectTab(1);
     try std.testing.expect(window.closeTabs(1, .this));
     testPump();
     try std.testing.expectEqual(1, app.undo.entries.items.len);
+    try std.testing.expect(window.tab() == tabs[2]);
+
+    // `left`: the one before it.
+    app.config.@"window-close-tab-focus" = .left;
+    try std.testing.expect(window.closeTabs(1, .this));
+    testPump();
+    try std.testing.expectEqual(2, app.undo.entries.items.len);
     try std.testing.expectEqual(2, window.tabs.items.len);
     try std.testing.expect(window.tab() == tabs[0]);
 }

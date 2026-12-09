@@ -679,9 +679,8 @@ fn hideTab(t: *Tab) void {
 }
 
 /// Take `t`, whose last terminal is closing, out of the window. A shown
-/// tab gives its place to the one `window-close-tab-focus` names: the one
-/// after it, or else the one before, as a browser's do, or the one before
-/// it first.
+/// tab gives its place to the one `nextShown` picks for
+/// `window-close-tab-focus`.
 pub fn removeTab(self: *Window, t: *Tab) void {
     const index = self.tabIndex(t) orelse return;
     // Its title prompt goes with it, before it is freed, and so does
@@ -785,11 +784,11 @@ pub fn relinkTab(self: *Window, t: *Tab, index: usize) void {
     BellBadge.sync(self);
 }
 
-/// Take the tab at `index` out of `tabs`, for `removeTab` and `takeTab`,
-/// and return whether it was the one shown, whose place then goes to
-/// another (`nextShown`), the one on the `focus` side first; the caller
-/// shows that one. The bar's press is cancelled, as its indexes now name
-/// other tabs, and so is a divider's drag in the tab.
+/// Take the tab at `index` out of `tabs`, for `removeTab`, `parkTab` and
+/// `takeTab`, and return whether it was the one shown, whose place then
+/// goes to another (`nextShown`), the one on the `focus` side first; the
+/// caller shows that one. The bar's press is cancelled, as its indexes
+/// now name other tabs, and so is a divider's drag in the tab.
 fn unlinkTab(self: *Window, index: usize, focus: configpkg.Config.WindowCloseTabFocus) bool {
     assert(self.tabs.items.len > 1);
     Dividers.tabChanged(self, self.tabs.orderedRemove(index));
