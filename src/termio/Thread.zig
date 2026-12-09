@@ -306,14 +306,12 @@ fn drainMailbox(
     // ENOUGH to not mess up throughput on producers.
     var redraw: bool = false;
     while (mailbox.pop(global.io())) |message| {
-        // Every message but a write asks for a redraw. Bytes sent to
-        // the child change nothing the renderer draws, and a frame
-        // drawn for them goes to the display ahead of the frame with
-        // the child's reply, which is then shown a refresh later.
-        switch (message) {
-            .write_small, .write_stable, .write_alloc => {},
-            else => redraw = true,
-        }
+        // Writes to the pty don't change anything we draw, and whatever
+        // the child prints in response queues its own redraw.
+        redraw = redraw or switch (message) {
+            .write_small, .write_stable, .write_alloc => false,
+            else => true,
+        };
 
         log.debug("mailbox message={s}", .{@tagName(message)});
         switch (message) {

@@ -1988,9 +1988,9 @@ pub const App = struct {
             }
             if (self.quit) break;
 
-            // drainMailbox returns early after dispatching `.quit`, so the
-            // queue is not necessarily empty here. The next loop iteration
-            // ticks again; `.quit` will have set self.quit if it was seen.
+            // A tick handles a bounded number of the core mailbox's
+            // messages and asks to be woken for the rest, so the mailbox is
+            // not necessarily empty after it.
             //
             // `run` is never itself inside a core frame, so `ticking` is
             // always false here and this tick always runs.

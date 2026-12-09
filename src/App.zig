@@ -150,7 +150,6 @@ pub fn deinit(self: *App) void {
     // else can be pushed.
     while (self.mailbox.pop(global.io())) |message| switch (message) {
         .surface_message => |msg| msg.message.deinit(),
-        else => {},
     };
 
     // Clean up our render device. This must happen after all surfaces
@@ -299,27 +298,7 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
             }
         }
         switch (message) {
-            .open_config => |v| try self.performAction(
-                rt_app,
-                .{
-                    .open_config = switch (v) {
-                        .os_open => .os_open,
-                        .new_window => .new_window,
-                    },
-                },
-            ),
-            .new_window => |msg| try self.newWindow(rt_app, msg),
             .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
-
-            // If we're quitting, then we set the quit flag and stop
-            // draining the mailbox immediately. This lets us defer
-            // mailbox processing to the next tick so that the apprt
-            // can try to quit as quickly as possible.
-            .quit => {
-                log.info("quit message received, short circuiting mailbox drain", .{});
-                try self.performAction(rt_app, .quit);
-                return;
-            },
         }
 
         handled += 1;
@@ -336,9 +315,9 @@ pub fn focusSurface(self: *App, surface: *Surface) void {
 }
 
 /// Create a new window
-pub fn newWindow(self: *App, rt_app: *apprt.App, msg: Message.NewWindow) !void {
+pub fn newWindow(self: *App, rt_app: *apprt.App, parent_: ?*Surface) !void {
     const target: apprt.Target = target: {
-        const parent = msg.parent orelse break :target .app;
+        const parent = parent_ orelse break :target .app;
         if (self.hasSurface(parent)) break :target .{ .surface = parent };
         break :target .app;
     };
@@ -470,7 +449,7 @@ pub fn performAction(
         .unbind => unreachable,
         .ignore => {},
         .quit => _ = try rt_app.performAction(.app, .quit, {}),
-        .new_window => _ = try self.newWindow(rt_app, .{ .parent = null }),
+        .new_window => _ = try self.newWindow(rt_app, null),
         .open_config => |v| _ = try rt_app.performAction(
             .app,
             .open_config,
@@ -578,36 +557,12 @@ pub fn findSurfaceByID(self: *const App, id: u64) ?*Surface {
 
 /// The message types that can be sent to the app thread.
 pub const Message = union(enum) {
-    // Open the configuration file
-    open_config: OpenConfig,
-
-    /// Create a new terminal window.
-    new_window: NewWindow,
-
-    /// Quit
-    quit: void,
-
     /// A message for a specific surface. The surface may be freed, and its
     /// address reused, before the message is handled.
     surface_message: struct {
         surface_id: u64,
         message: apprt.surface.Message,
     },
-
-    const NewWindow = struct {
-        /// The parent surface. It must be alive when the message is
-        /// handled, so only set it when calling `newWindow` directly. A
-        /// message in the mailbox can outlive its surface, and the
-        /// surface's address can be reused by a new one.
-        parent: ?*Surface = null,
-    };
-
-    pub const OpenConfig = enum {
-        /// Open the config in the OS default editor.
-        os_open,
-        /// Open the config in a new window using $EDITOR or $VISUAL
-        new_window,
-    };
 };
 
 /// Mailbox is the way that other threads send the app thread messages.

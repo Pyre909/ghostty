@@ -8,7 +8,6 @@
 //! to ensure all our various types and logic remain in sync.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
 const ComptimeIntSet = @import("../datastruct/main.zig").ComptimeIntSet;
 const checkGhosttyVtHMacroExists = @import("../lib/enum.zig").checkGhosttyVtHMacroExists;
@@ -365,9 +364,7 @@ pub fn defaultConfigurable(mode: Mode) bool {
 ///
 /// NOTE: When adding a new mode entry, also add a corresponding
 /// GHOSTTY_MODE_* macro in include/ghostty/vt/modes.h.
-const entries: []const ModeEntry = shared_entries ++ windows_entries;
-
-const shared_entries: []const ModeEntry = &.{
+const entries: []const ModeEntry = &.{
     // ANSI
     .{ .name = "disable_keyboard", .value = 2, .ansi = true }, // KAM
     .{ .name = "insert", .value = 4, .ansi = true },
@@ -422,38 +419,12 @@ const shared_entries: []const ModeEntry = &.{
     // one-time password instead of pasting the text.
     // See https://sw.kovidgoyal.net/kitty/clipboard/
     .{ .name = "kitty_paste_events", .value = 5522 },
+    // Win32 input mode. The Windows console host (conhost or OpenConsole)
+    // sets this when it starts, to ask for every key as a full Windows key
+    // event, and resets it when it exits.
+    // See https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
+    .{ .name = "win32_input", .value = 9001 },
 };
-
-/// Modes that exist only when Ghostty is built for Windows. They are not
-/// entries with `disabled` set elsewhere because every entry is a bit of
-/// ModePacked, whose layout is the snapshot format's mode registry
-/// (terminal/snapshot/terminal.zig): on other systems the registry stays
-/// exactly as it is, and the snapshot leaves these bits out on Windows.
-const windows_entries: []const ModeEntry = if (builtin.target.os.tag == .windows) &.{
-    // win32-input-mode: keys are sent as Windows key records
-    // (KEY_EVENT_RECORD), so that the console host a Windows program
-    // sits behind can give the program the key that was pressed. The
-    // console host asks for it at startup, and only a terminal on
-    // Windows has the records to send.
-    // See https://github.com/microsoft/terminal/blob/v1.25.3131.0/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
-    //
-    // Its default cannot be configured: the snapshot format, which
-    // carries the default modes, leaves this one out, and the console
-    // host sets it itself when it starts.
-    .{ .name = "win32_input", .value = 9001, .default_configurable = false },
-} else &.{};
-
-/// The number of modes in the snapshot format's mode registry. They are
-/// the low bits of ModePacked.
-pub const snapshot_mode_count = shared_entries.len;
-
-/// `modes` without the modes that are not part of the snapshot format's
-/// mode registry (`windows_entries`).
-pub fn snapshotModes(modes: ModePacked) ModePacked {
-    var result = modes;
-    inline for (windows_entries) |entry| @field(result, entry.name) = false;
-    return result;
-}
 
 test {
     _ = Mode;
@@ -469,32 +440,6 @@ test modeFromInt {
     // Numbers too large for the tag must not be mistaken for an ANSI mode.
     try testing.expect(modeFromInt(4 | 0x8000, false) == null);
     try testing.expect(modeFromInt(std.math.maxInt(u16), true) == null);
-}
-
-test "win32-input-mode exists only on Windows" {
-    var state: ModeState = .{};
-    const report = state.getReport(.{ .value = 9001 }).state;
-    try testing.expect(modeFromInt(9001, true) == null);
-
-    if (comptime builtin.target.os.tag != .windows) {
-        // Not a mode at all: the mode set is the size it is upstream.
-        try testing.expect(modeFromInt(9001, false) == null);
-        try testing.expect(!@hasField(ModePacked, "win32_input"));
-        try testing.expectEqual(Report.State.not_recognized, report);
-        return;
-    }
-
-    const mode = modeFromInt(9001, false).?;
-    try testing.expectEqual(Report.State.reset, report);
-    state.set(mode, true);
-    try testing.expectEqual(Report.State.set, state.getReport(.{ .value = 9001 }).state);
-
-    // It is not part of a snapshot; the modes that are stay.
-    state.set(.bracketed_paste, true);
-    const kept = snapshotModes(state.values);
-    try testing.expect(kept.bracketed_paste);
-    try testing.expect(!kept.win32_input);
-    try testing.expect(!defaultConfigurable(mode));
 }
 
 test "modeFromInt matches entries exhaustively" {
