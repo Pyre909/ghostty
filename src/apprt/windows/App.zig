@@ -14631,6 +14631,91 @@ test "win32: a tab that is closing is not shown in place of the shown one" {
     try std.testing.expectEqual(0, window.selected);
 }
 
+test "win32: window-close-tab-focus names the tab shown after the shown one closes" {
+    // `left` shows the tab before the closed one, or the one after it
+    // where there is none before; `right`, the default, the one after it.
+    // A tab that moves to another window does not close: the option is
+    // not asked.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var closing: ?win32.HWND = null;
+        var given: bool = false;
+        fn seen(hwnd: win32.HWND) void {
+            if (hwnd == closing) given = true;
+        }
+    };
+    Seen.given = false;
+    Window.test_set_focus = &Seen.seen;
+    defer Window.test_set_focus = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 800, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    app.config.@"window-new-tab-position" = .end;
+    try std.testing.expectEqual(.right, app.config.@"window-close-tab-focus");
+    for (0..5) |_| _ = try testTab(&app, window);
+    window.relayout();
+    const tabs = try alloc.dupe(*Window.Tab, window.tabs.items);
+    defer alloc.free(tabs);
+
+    // The default: the one after the closed tab.
+    window.selectTab(1);
+    try std.testing.expect(window.closeTabs(1, .this));
+    testTeardowns();
+    try std.testing.expect(window.tab() == tabs[2]);
+
+    // `left`: the one before it.
+    app.config.@"window-close-tab-focus" = .left;
+    try std.testing.expect(window.closeTabs(1, .this));
+    testTeardowns();
+    try std.testing.expect(window.tab() == tabs[0]);
+
+    // With none before it, the one after it.
+    try std.testing.expect(window.closeTabs(0, .this));
+    testTeardowns();
+    try std.testing.expect(window.tab() == tabs[3]);
+    try std.testing.expectEqual(3, window.tabs.items.len);
+
+    // A tab that is not shown closes: the shown one stays.
+    try std.testing.expect(window.closeTabs(1, .this));
+    testTeardowns();
+    try std.testing.expect(window.tab() == tabs[3]);
+
+    // The one before it is closing too, and goes after it: it is neither
+    // shown nor given the focus, and the one after it is.
+    {
+        _ = try testTab(&app, window);
+        _ = try testTab(&app, window);
+        const now = try alloc.dupe(*Window.Tab, window.tabs.items);
+        defer alloc.free(now);
+        window.selectTab(2);
+        Seen.closing = now[1].focused.?.hwnd;
+        try std.testing.expect(window.closeTabs(2, .this));
+        try std.testing.expect(window.closeTabs(1, .this));
+        testTeardowns();
+        try std.testing.expect(!Seen.given);
+        try std.testing.expect(window.tab() == now[0]);
+        try std.testing.expectEqual(2, window.tabs.items.len);
+
+        // The shown tab moved to another window: the one after it shows.
+        _ = try testTab(&app, window);
+        window.selectTab(1);
+        const to = try testFrame(&app);
+        try std.testing.expect(try window.moveTabTo(1, to) == .whole);
+        try std.testing.expect(window.tab() != now[0]);
+        try std.testing.expectEqual(1, window.selected);
+    }
+}
+
 /// For tests: the label of the tab at `index` of `window`'s bar, in its
 /// client area, as the bar draws it.
 fn testLabel(window: *Window, index: usize) win32.RECT {

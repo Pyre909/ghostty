@@ -679,8 +679,9 @@ fn hideTab(t: *Tab) void {
 }
 
 /// Take `t`, whose last terminal is closing, out of the window. A shown
-/// tab gives its place to the one after it, or else the one before, as a
-/// browser's do.
+/// tab gives its place to the one `window-close-tab-focus` names: the one
+/// after it, or else the one before, as a browser's do, or the one before
+/// it first.
 pub fn removeTab(self: *Window, t: *Tab) void {
     const index = self.tabIndex(t) orelse return;
     // Its title prompt goes with it, before it is freed, and so does
@@ -689,7 +690,7 @@ pub fn removeTab(self: *Window, t: *Tab) void {
     self.app.undo.forgetTab(self.app, t);
     // The next tab first, then the closing terminal hidden, so that it is
     // not shown, nor clicked, while its core stops (`Surface.destroy`).
-    if (self.unlinkTab(index)) {
+    if (self.unlinkTab(index, self.app.config.@"window-close-tab-focus")) {
         self.showTab();
         hideTab(t);
     } else {
@@ -706,7 +707,7 @@ pub fn parkTab(self: *Window, t: *Tab) void {
     const index = self.tabIndex(t).?;
     // Its title prompt goes; the title it has stays with it.
     TitleDialog.tabRemoved(self, t);
-    if (self.unlinkTab(index)) {
+    if (self.unlinkTab(index, self.app.config.@"window-close-tab-focus")) {
         self.showTab();
         hideTab(t);
     } else {
@@ -786,15 +787,15 @@ pub fn relinkTab(self: *Window, t: *Tab, index: usize) void {
 
 /// Take the tab at `index` out of `tabs`, for `removeTab` and `takeTab`,
 /// and return whether it was the one shown, whose place then goes to
-/// another (`nextShown`); the caller shows that one. The bar's press is
-/// cancelled, as its indexes now name other tabs, and so is a divider's
-/// drag in the tab.
-fn unlinkTab(self: *Window, index: usize) bool {
+/// another (`nextShown`), the one on the `focus` side first; the caller
+/// shows that one. The bar's press is cancelled, as its indexes now name
+/// other tabs, and so is a divider's drag in the tab.
+fn unlinkTab(self: *Window, index: usize, focus: configpkg.Config.WindowCloseTabFocus) bool {
     assert(self.tabs.items.len > 1);
     Dividers.tabChanged(self, self.tabs.orderedRemove(index));
     const shown = index == self.selected;
     if (shown) {
-        self.selected = nextShown(self.tabs.items, index);
+        self.selected = nextShown(self.tabs.items, index, focus);
     } else if (index < self.selected) self.selected -= 1;
     self.bar.tabsChanged(self);
     BellBadge.sync(self);
@@ -802,20 +803,36 @@ fn unlinkTab(self: *Window, index: usize) bool {
 }
 
 /// The tab to show in place of the shown one, which left `tabs` from
-/// `index`: the nearest not closing whole, the one after it first, then
-/// the one before, as a browser's; else the one after it, or the last.
-/// Several tabs close at once (Close Other Tabs, a tab's menu on another
-/// tab, close glyphs clicked before a teardown), one teardown at a time:
-/// a tab about to go would otherwise be shown and given the focus.
-fn nextShown(tabs: []const *Tab, index: usize) usize {
+/// `index`: the nearest not closing whole on the `focus` side, then the
+/// nearest on the other (`window-close-tab-focus`: `right` is the one
+/// after it first, as a browser's, `left` the one before; the bar is not
+/// mirrored in a right-to-left locale, so before is left); else the one
+/// after it, or the last. Several tabs close at once (Close Other Tabs, a
+/// tab's menu on another tab, close glyphs clicked before a teardown), one
+/// teardown at a time: a tab about to go would otherwise be shown and
+/// given the focus.
+fn nextShown(tabs: []const *Tab, index: usize, focus: configpkg.Config.WindowCloseTabFocus) usize {
     assert(tabs.len > 0);
-    for (index..tabs.len) |i| if (!tabs[i].closingWhole()) return i;
-    var i = @min(index, tabs.len);
-    while (i > 0) {
-        i -= 1;
-        if (!tabs[i].closingWhole()) return i;
-    }
-    return @min(index, tabs.len - 1);
+    // Each side is asked only when it is needed: asking a tab whether it
+    // closes whole may end its close (`Tab.closingWhole`).
+    const side = struct {
+        fn after(ts: []const *Tab, at: usize) ?usize {
+            for (at..ts.len) |i| if (!ts[i].closingWhole()) return i;
+            return null;
+        }
+        fn before(ts: []const *Tab, at: usize) ?usize {
+            var i = @min(at, ts.len);
+            while (i > 0) {
+                i -= 1;
+                if (!ts[i].closingWhole()) return i;
+            }
+            return null;
+        }
+    };
+    return switch (focus) {
+        .right => side.after(tabs, index) orelse side.before(tabs, index),
+        .left => side.before(tabs, index) orelse side.after(tabs, index),
+    } orelse @min(index, tabs.len - 1);
 }
 
 /// `move_tab_to_new_window`: move the tab at `index`, whole, into `to`, a
@@ -1114,7 +1131,9 @@ fn takeTab(self: *Window, index: usize) *Tab {
     // What `undo` would put back in it was parked in this frame, which
     // the tab leaves.
     self.app.undo.forgetTab(self.app, t);
-    if (self.unlinkTab(index)) self.showTab() else self.relayout();
+    // The tab moves, it does not close: `window-close-tab-focus` is not
+    // asked, and the one after it shows, as before the option.
+    if (self.unlinkTab(index, .right)) self.showTab() else self.relayout();
     t.pending_focus = null;
     return t;
 }
