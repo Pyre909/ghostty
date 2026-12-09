@@ -21486,7 +21486,38 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     Window.test_title_now = 30_000 + Window.title_interval_ms;
     _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
     try std.testing.expectEqualStrings("vim - C:\\two", try windowText(window.hwnd, &buf));
+
+    // A directory does not take its title's turn: a shell reports where
+    // it is and then sets its title, and both show at once, in either
+    // order.
+    Window.test_title_now = 40_000;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\three" }));
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "nvim" }));
+    try std.testing.expectEqualStrings("nvim - C:\\three", try windowText(window.hwnd, &buf));
+    try std.testing.expect(!window.title_pending.any());
+    Window.test_title_now = 50_000;
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\four" }));
+    try std.testing.expectEqualStrings("vim - C:\\four", try windowText(window.hwnd, &buf));
+    try std.testing.expect(!window.title_pending.any());
+    // Each still waits behind one of its own kind, and the timer's
+    // caption is a turn for both.
+    Window.test_title_now = 50_010;
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "less" }));
+    try std.testing.expectEqualStrings("vim - C:\\four", try windowText(window.hwnd, &buf));
+    Window.test_title_now = 50_000 + Window.title_interval_ms;
+    _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
+    try std.testing.expectEqualStrings("less - C:\\four", try windowText(window.hwnd, &buf));
+    Window.test_title_now = 50_010 + Window.title_interval_ms;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\five" }));
+    try std.testing.expectEqualStrings("less - C:\\four", try windowText(window.hwnd, &buf));
+    try std.testing.expect(window.title_pending.caption);
+    Window.test_title_now = 50_000 + 2 * Window.title_interval_ms;
+    _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
+    try std.testing.expectEqualStrings("less - C:\\five", try windowText(window.hwnd, &buf));
     Window.test_title_now = null;
+    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
+    try std.testing.expectEqualStrings("vim - C:\\five", try windowText(window.hwnd, &buf));
 
     // A reload turns it off again.
     changed.@"window-subtitle" = .false;

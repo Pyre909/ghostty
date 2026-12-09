@@ -2480,9 +2480,8 @@ pub const Surface = struct {
     pub fn setPwd(self: *Surface, path: []const u8) bool {
         const alloc = self.app.core_app.alloc;
         // The same one again changes nothing: zsh's integration reports
-        // its directory at every prompt, moved or not, and the caption
-        // set for it would take the turn of the title that follows
-        // (`Window.titleChanged`).
+        // its directory at every prompt, moved or not, and each would
+        // set the caption again for nothing.
         if (std.mem.eql(u8, self.pwd orelse "", path)) return true;
         const copy: ?[]u8 = if (path.len == 0) null else alloc.dupe(u8, path) catch |err| {
             log.warn("failed to store the working directory err={}", .{err});
@@ -2493,12 +2492,12 @@ pub const Surface = struct {
         // The tab overview filters by it.
         if (self.window.overview.hwnd) |hwnd| _ = win32.InvalidateRect(hwnd, null, .FALSE);
         // The caption shows it under `window-subtitle`, for the focused
-        // terminal of the tab shown, paced as a program's title is: a
-        // program can report a directory as fast as it can print. With
-        // the option off the caption is left alone, since setting it
-        // again is a message to the taskbar for nothing.
+        // terminal of the tab shown, paced as a program's title is but
+        // apart from it (`Window.directoryChanged`). With the option off
+        // the caption is left alone, since setting it again is a message
+        // to the taskbar for nothing.
         if (self.app.config.@"window-subtitle" != .false and self.window.tab().focused == self) {
-            _ = self.window.titleChanged(.{ .caption = true });
+            _ = self.window.directoryChanged();
         }
         return true;
     }

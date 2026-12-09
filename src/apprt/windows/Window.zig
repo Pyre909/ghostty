@@ -123,6 +123,10 @@ title_pending: TitleChange = .{},
 /// if none has been.
 title_shown_at: ?u64 = null,
 
+/// When a directory a terminal reported was last shown in the caption
+/// (`directoryChanged`), or null if none has been.
+directory_shown_at: ?u64 = null,
+
 /// The tab bar over the terminals, shown as `window-show-tab-bar` asks
 /// (`barShown`).
 bar: TabBar.Bar,
@@ -3662,6 +3666,26 @@ fn titleNow() ?u64 {
 /// still shows at once. Returns false if a change shown now could not
 /// be shown.
 pub fn titleChanged(self: *Window, change: TitleChange) bool {
+    return self.paceTitle(change, &self.title_shown_at);
+}
+
+/// The focused terminal of the shown tab reported another directory,
+/// which the caption shows under `window-subtitle`. Paced as a title
+/// change is, since a program can report directories as fast as it can
+/// print, but with a turn of its own (`directory_shown_at`): a shell
+/// reports its directory and then sets its title, at every `cd`, and
+/// the core titles a terminal no program has titled with the directory
+/// just after reporting it. Were the two to share a turn, the title
+/// would wait out the interval behind its own directory. Returns false
+/// if a change shown now could not be shown.
+pub fn directoryChanged(self: *Window) bool {
+    return self.paceTitle(.{ .caption = true }, &self.directory_shown_at);
+}
+
+/// Show `change` now if `shown_at`, the time the last of its kind
+/// showed, is at least `title_interval_ms` back, and otherwise with the
+/// timer, which one of either kind may have started already.
+fn paceTitle(self: *Window, change: TitleChange, shown_at: *?u64) bool {
     if (!change.any()) return true;
     const now = titleNow() orelse return self.showTitleChange(change);
     if (self.title_pending.any()) {
@@ -3670,7 +3694,7 @@ pub fn titleChanged(self: *Window, change: TitleChange) bool {
         return true;
     }
 
-    if (self.title_shown_at) |at| {
+    if (shown_at.*) |at| {
         const since = now -| at;
         // Without a timer the change shows now: late is the one thing
         // a title must not be.
@@ -3685,19 +3709,22 @@ pub fn titleChanged(self: *Window, change: TitleChange) bool {
             return true;
         }
     }
-    self.title_shown_at = now;
+    shown_at.* = now;
     return self.showTitleChange(change);
 }
 
 /// `title_timer_id` fired: show what the title changes since the last
 /// one shown asked for. The titles are read now, so what shows is the
-/// latest of each.
+/// latest of each, and of the directory, whichever kind the timer was
+/// set for: both have had their turn.
 fn titleTimer(self: *Window) void {
     _ = win32.KillTimer(self.hwnd, title_timer_id);
     const change = self.title_pending;
     self.title_pending = .{};
     if (!change.any()) return;
-    self.title_shown_at = titleNow();
+    const now = titleNow();
+    self.title_shown_at = now;
+    if (change.caption) self.directory_shown_at = now;
     _ = self.showTitleChange(change);
 }
 
