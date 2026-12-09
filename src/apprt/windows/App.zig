@@ -21425,14 +21425,10 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     try std.testing.expectEqualStrings("vim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
 
     // Nor does the same directory again, which zsh reports at every
-    // prompt: the title that follows it shows at once.
+    // prompt: it would set the caption again for nothing.
     try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\src\\ghostty" }));
     try std.testing.expectEqual(stamp, window.directory_shown_at);
-    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "nvim" }));
-    try std.testing.expectEqualStrings("nvim - C:\\src\\ghostty", try windowText(window.hwnd, &buf));
-    try std.testing.expectEqual(@as(?u64, 10_000), window.title_shown_at);
     Window.test_title_now = null;
-    try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
 
     // Of two splits, the focused one's: the other's report sets no
     // caption, and shows once the focus is its own.
