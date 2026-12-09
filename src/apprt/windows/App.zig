@@ -14714,6 +14714,54 @@ test "win32: window-close-tab-focus names the tab shown after the shown one clos
         try std.testing.expect(window.tab() != now[0]);
         try std.testing.expectEqual(1, window.selected);
     }
+
+    // None before it, and the one after it is closing too: the nearest
+    // after that one shows.
+    {
+        _ = try testTab(&app, window);
+        _ = try testTab(&app, window);
+        const now = try alloc.dupe(*Window.Tab, window.tabs.items);
+        defer alloc.free(now);
+        try std.testing.expectEqual(4, now.len);
+        window.selectTab(0);
+        Seen.closing = now[1].focused.?.hwnd;
+        Seen.given = false;
+        try std.testing.expect(window.closeTabs(0, .this));
+        try std.testing.expect(window.closeTabs(1, .this));
+        testTeardowns();
+        try std.testing.expect(!Seen.given);
+        try std.testing.expect(window.tab() == now[2]);
+        try std.testing.expectEqual(2, window.tabs.items.len);
+    }
+}
+
+test "win32: window-close-tab-focus names the tab shown after a tab kept for undo closes" {
+    // A tab closed where undo is bound is parked, not torn down
+    // (`Window.parkTab`): the option names the tab shown then too.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const t = try TestUndo.init(&app);
+    const window = t.window;
+    app.config.@"window-new-tab-position" = .end;
+    _ = try testTab(&app, window);
+    _ = try testTab(&app, window);
+    const tabs = try alloc.dupe(*Window.Tab, window.tabs.items);
+    defer alloc.free(tabs);
+
+    app.config.@"window-close-tab-focus" = .left;
+    window.selectTab(1);
+    try std.testing.expect(window.closeTabs(1, .this));
+    testPump();
+    try std.testing.expectEqual(1, app.undo.entries.items.len);
+    try std.testing.expectEqual(2, window.tabs.items.len);
+    try std.testing.expect(window.tab() == tabs[0]);
 }
 
 /// For tests: the label of the tab at `index` of `window`'s bar, in its
