@@ -21511,9 +21511,24 @@ test "win32: window-subtitle shows the focused terminal's directory after the ca
     Window.test_title_now = 50_000 + 2 * Window.title_interval_ms;
     _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
     try std.testing.expectEqualStrings("less - C:\\five", try windowText(window.hwnd, &buf));
+
+    // A timer that shows a hidden tab's label and no caption is no turn
+    // for the directory: one reported just after it shows at once.
+    Window.test_title_now = 60_000;
+    try std.testing.expect(try app.performAction(tb, .set_title, .{ .title = "one" }));
+    Window.test_title_now = 60_010;
+    try std.testing.expect(try app.performAction(tb, .set_title, .{ .title = "two" }));
+    try std.testing.expect(window.title_pending.label);
+    try std.testing.expect(!window.title_pending.caption);
+    Window.test_title_now = 60_000 + Window.title_interval_ms;
+    _ = Window.wndProc(window.hwnd, win32.WM_TIMER, Window.title_timer_id, 0);
+    Window.test_title_now = 60_005 + Window.title_interval_ms;
+    try std.testing.expect(try app.performAction(ta, .pwd, .{ .pwd = "C:\\six" }));
+    try std.testing.expectEqualStrings("less - C:\\six", try windowText(window.hwnd, &buf));
+    try std.testing.expect(!window.title_pending.any());
     Window.test_title_now = null;
     try std.testing.expect(try app.performAction(ta, .set_title, .{ .title = "vim" }));
-    try std.testing.expectEqualStrings("vim - C:\\five", try windowText(window.hwnd, &buf));
+    try std.testing.expectEqualStrings("vim - C:\\six", try windowText(window.hwnd, &buf));
 
     // A reload turns it off again.
     changed.@"window-subtitle" = .false;
