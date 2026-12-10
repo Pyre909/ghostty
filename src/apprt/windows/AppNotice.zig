@@ -157,6 +157,10 @@ pub const Notice = struct {
 /// `utf8` in UTF-16 in `buf`; how many code units, or null if it is not
 /// UTF-8 or is longer than the buffer.
 fn wide(buf: *[max_text:0]u16, utf8: []const u8) ?usize {
+    // Validated first: calcUtf16LeLen slices the sequence a lead byte
+    // announces without checking that the input holds it, so a text that
+    // ends partway through a character would be read past its end.
+    if (!std.unicode.utf8ValidateSlice(utf8)) return null;
     const len = std.unicode.calcUtf16LeLen(utf8) catch return null;
     if (len > max_text) return null;
     return std.unicode.utf8ToUtf16Le(buf, utf8) catch null;
@@ -296,6 +300,9 @@ test "win32: a notice is in the user's language, or GTK's English for a translat
     // As long as it holds: taken whole.
     var buf: [max_text:0]u16 = undefined;
     try testing.expectEqual(max_text, wide(&buf, long[0..max_text]).?);
+    // A text that ends partway through a character is not UTF-8.
+    try testing.expect(wide(&buf, "a\xc3") == null);
+    try testing.expect(wide(&buf, "\xf0\x9f\x98") == null);
     try testing.expect(wide(&buf, &long) == null);
     // Not UTF-8, which the catalog's writer refuses: not taken.
     try testing.expect(wide(&buf, "\xff") == null);
