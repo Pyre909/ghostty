@@ -358,8 +358,10 @@ fn win32(
 
     // A Windows apprt has the key record Windows itself made for the
     // event, so it is sent as it is. The record built below is the US
-    // layout's for a key that does not type its text, and Windows also
-    // knows the right-hand modifiers, Scroll Lock and the repeat count.
+    // layout's for a key that does not type its text. Windows' record
+    // has the layout's own key, scan code and character, and also both
+    // keys of a modifier pair held together, Scroll Lock and the repeat
+    // count.
     if (comptime builtin.target.os.tag == .windows) {
         if (event.win32) |record| return try win32Record(
             writer,
