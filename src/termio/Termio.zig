@@ -114,21 +114,23 @@ const ThreadEnterState = struct {
         self.arena.deinit();
     }
 
-    /// Prepare the inputs for use. Allocations happen on the arena.
+    /// Prepare the inputs for use: every input as the bytes to send, in
+    /// order. Files are read here, whole, so that one that is missing,
+    /// unreadable or too big fails before the command and pty are
+    /// started. Allocations happen on the arena.
     pub fn prepareInput(
         self: *ThreadEnterState,
-    ) (Allocator.Error || error{InputNotFound})![]const Input {
+    ) (Allocator.Error || error{ InputNotFound, InputFailed })![]const []const u8 {
         const alloc = self.arena.allocator();
 
-        var inputs: std.ArrayList(Input) = try .initCapacity(
+        var inputs: std.ArrayList([]const u8) = try .initCapacity(
             alloc,
             self.input.list.items.len,
         );
-        errdefer for (inputs.items) |item| item.deinit();
 
         for (self.input.list.items) |item| {
             inputs.appendAssumeCapacity(switch (item) {
-                .raw => |v| .{ .string = v },
+                .raw => |v| v,
                 .path => |path| file: {
                     const f = std.Io.Dir.cwd().openFile(
                         global.io(),
@@ -141,26 +143,22 @@ const ThreadEnterState = struct {
                         });
                         return error.InputNotFound;
                     };
+                    defer f.close(global.io());
 
-                    break :file .{ .file = f };
+                    break :file compat_file.readToEndAlloc(
+                        f,
+                        alloc,
+                        10 * 1024 * 1024, // 10 MiB max
+                    ) catch |err| {
+                        log.warn("failed to read input file err={}", .{err});
+                        return error.InputFailed;
+                    };
                 },
             });
         }
 
         return inputs.items;
     }
-
-    const Input = union(enum) {
-        string: []const u8,
-        file: std.Io.File,
-
-        fn deinit(self: Input) void {
-            switch (self) {
-                .string => {},
-                .file => |f| f.close(global.io()),
-            }
-        }
-    };
 };
 
 /// The configuration for this IO that is derived from the main
@@ -379,13 +377,10 @@ pub fn threadEnter(
     // If we have thread enter state then we're going to validate
     // and set that all up now so that we can error before we actually
     // start the command and pty.
-    const inputs: ?[]const ThreadEnterState.Input = if (self.thread_enter_state) |v|
+    const inputs: []const []const u8 = if (self.thread_enter_state) |v|
         try v.prepareInput()
     else
-        null;
-    defer if (inputs) |items| {
-        for (items) |input| input.deinit();
-    };
+        &.{};
 
     data.* = .{
         .alloc = self.alloc,
@@ -401,27 +396,9 @@ pub fn threadEnter(
     errdefer self.backend.threadExit(data);
 
     // If we have inputs, then queue them all up.
-    for (inputs orelse &.{}) |input| switch (input) {
-        .string => |v| self.queueWrite(data, v, false) catch |err| {
-            log.warn("failed to queue input string err={}", .{err});
-            return error.InputFailed;
-        },
-        .file => |f| {
-            const contents = compat_file.readToEndAlloc(
-                f,
-                self.alloc,
-                10 * 1024 * 1024, // 10 MiB max
-            ) catch |err| {
-                log.warn("failed to read input file err={}", .{err});
-                return error.InputFailed;
-            };
-            defer self.alloc.free(contents);
-
-            self.queueWrite(data, contents, false) catch |err| {
-                log.warn("failed to queue input file err={}", .{err});
-                return error.InputFailed;
-            };
-        },
+    for (inputs) |input| self.queueWrite(data, input, false) catch |err| {
+        log.warn("failed to queue input err={}", .{err});
+        return error.InputFailed;
     };
 }
 
