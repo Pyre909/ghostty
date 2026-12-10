@@ -3669,6 +3669,11 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
         // Release any modifiers if set
         if (pressed_key.mods.empty()) break :unfocused;
 
+        // The record Windows made for the key is that key's alone. A
+        // modifier's release must not be sent as it, so these have none
+        // and are encoded like any event without one.
+        if (comptime builtin.target.os.tag == .windows) pressed_key.win32 = null;
+
         // This is kind of nasty comptime meta programming but all we're doing
         // here is going through all the modifiers and if they're set, releasing
         // both the left and right sides of the modifier. This may not match
