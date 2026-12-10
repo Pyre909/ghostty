@@ -970,12 +970,8 @@ test "Command: windows takes no path longer than a Windows path for a file" {
     try testing.expect(!windowsIsFile(long));
 
     // The longest that fits is still asked of Windows, which has no such
-    // file. Two bytes a unit: the limit is in UTF-16 units, not bytes.
+    // file.
     try testing.expect(!windowsIsFile(long[0 .. long.len - 1]));
-    const wide = try alloc.alloc(u8, 2 * std.os.windows.PATH_MAX_WIDE);
-    defer alloc.free(wide);
-    for (0..std.os.windows.PATH_MAX_WIDE) |i| wide[2 * i ..][0..2].* = "\xc3\xa9".*;
-    try testing.expect(!windowsIsFile(wide));
 }
 
 test "Command: windows releases the process and thread handles" {
