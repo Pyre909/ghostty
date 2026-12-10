@@ -804,15 +804,28 @@ fn windowsProgramDirs(arena: Allocator) Allocator.Error![]const []const u8 {
 /// stat of it fails, yet CreateProcessW starts it.
 fn windowsIsFile(path: []const u8) bool {
     var buf: [std.os.windows.PATH_MAX_WIDE + 1]u16 = undefined;
-    // The conversion assumes its output fits, so the length is asked for
-    // first: a path longer than Windows takes names no file.
-    const units = std.unicode.calcUtf16LeLen(path) catch return false;
-    if (units > buf.len - 1) return false;
-    const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], path) catch return false;
-    buf[len] = 0;
-    const attrs = windows.exp.kernel32.GetFileAttributesW(buf[0..len :0]);
+    const wide = windowsWidePath(&buf, path) orelse return false;
+    const attrs = windows.exp.kernel32.GetFileAttributesW(wide);
     if (attrs == windows.INVALID_FILE_ATTRIBUTES) return false;
     return attrs & windows.FILE_ATTRIBUTE_DIRECTORY == 0;
+}
+
+/// `path` in UTF-16 in `buf`, or null for one that is not UTF-8 or is
+/// longer than a Windows path: neither names a file.
+fn windowsWidePath(
+    buf: *[std.os.windows.PATH_MAX_WIDE + 1]u16,
+    path: []const u8,
+) ?[:0]const u16 {
+    // Validated first: calcUtf16LeLen slices the sequence a lead byte
+    // announces without checking that the input holds it, so a path that
+    // ends partway through a character would be read past its end. And
+    // the length before the conversion, which assumes its output fits.
+    if (!std.unicode.utf8ValidateSlice(path)) return null;
+    const units = std.unicode.calcUtf16LeLen(path) catch return null;
+    if (units > buf.len - 1) return null;
+    const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], path) catch return null;
+    buf[len] = 0;
+    return buf[0..len :0];
 }
 
 test windowsCreateCommandLine {
@@ -968,10 +981,19 @@ test "Command: windows takes no path longer than a Windows path for a file" {
     defer alloc.free(long);
     @memset(long, 'a');
     try testing.expect(!windowsIsFile(long));
+    var buf: [std.os.windows.PATH_MAX_WIDE + 1]u16 = undefined;
+    try testing.expect(windowsWidePath(&buf, long) == null);
 
-    // The longest that fits is still asked of Windows, which has no such
-    // file.
-    try testing.expect(!windowsIsFile(long[0 .. long.len - 1]));
+    // The longest that fits is converted whole.
+    const fits = windowsWidePath(&buf, long[0 .. long.len - 1]).?;
+    try testing.expectEqual(std.os.windows.PATH_MAX_WIDE, fits.len);
+    try testing.expectEqual('a', fits[fits.len - 1]);
+
+    // A path that ends partway through a character is not UTF-8: no
+    // file, and nothing read past its end.
+    try testing.expect(!windowsIsFile("C:\\a\xc3"));
+    try testing.expect(windowsWidePath(&buf, "C:\\a\xc3") == null);
+    try testing.expect(windowsWidePath(&buf, "\xf0\x9f") == null);
 }
 
 test "Command: windows releases the process and thread handles" {
