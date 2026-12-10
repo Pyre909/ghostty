@@ -804,6 +804,10 @@ fn windowsProgramDirs(arena: Allocator) Allocator.Error![]const []const u8 {
 /// stat of it fails, yet CreateProcessW starts it.
 fn windowsIsFile(path: []const u8) bool {
     var buf: [std.os.windows.PATH_MAX_WIDE + 1]u16 = undefined;
+    // The conversion assumes its output fits, so the length is asked for
+    // first: a path longer than Windows takes names no file.
+    const units = std.unicode.calcUtf16LeLen(path) catch return false;
+    if (units > buf.len - 1) return false;
     const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], path) catch return false;
     buf[len] = 0;
     const attrs = windows.exp.kernel32.GetFileAttributesW(buf[0..len :0]);
@@ -952,6 +956,26 @@ test "Command: windows finds an app execution alias" {
     try testing.expect(std.ascii.endsWithIgnoreCase(found, ".exe"));
     try testing.expect(!windowsIsFile(apps));
     try testing.expect(!windowsIsFile(try std.fmt.allocPrint(alloc, "{s}\\no-such-program.exe", .{apps})));
+}
+
+test "Command: windows takes no path longer than a Windows path for a file" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const alloc = testing.allocator;
+
+    // One unit more than the conversion's buffer holds: no file, and
+    // nothing written past the buffer.
+    const long = try alloc.alloc(u8, std.os.windows.PATH_MAX_WIDE + 1);
+    defer alloc.free(long);
+    @memset(long, 'a');
+    try testing.expect(!windowsIsFile(long));
+
+    // The longest that fits is still asked of Windows, which has no such
+    // file. Two bytes a unit: the limit is in UTF-16 units, not bytes.
+    try testing.expect(!windowsIsFile(long[0 .. long.len - 1]));
+    const wide = try alloc.alloc(u8, 2 * std.os.windows.PATH_MAX_WIDE);
+    defer alloc.free(wide);
+    for (0..std.os.windows.PATH_MAX_WIDE) |i| wide[2 * i ..][0..2].* = "\xc3\xa9".*;
+    try testing.expect(!windowsIsFile(wide));
 }
 
 test "Command: windows releases the process and thread handles" {
