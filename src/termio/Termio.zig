@@ -87,6 +87,9 @@ const ThreadEnterState = struct {
     /// What `prepareInput` made of `input`, for `queueInitialInput`.
     prepared: []const []const u8 = &.{},
 
+    /// The most an input file may hold: 10 MiB.
+    const input_file_max = 10 * 1024 * 1024;
+
     pub fn create(
         alloc: Allocator,
         config: *const configpkg.Config,
@@ -151,7 +154,7 @@ const ThreadEnterState = struct {
                     break :file compat_file.readToEndAlloc(
                         f,
                         alloc,
-                        10 * 1024 * 1024, // 10 MiB max
+                        input_file_max,
                     ) catch |err| {
                         log.warn("failed to read input file err={}", .{err});
                         return error.InputFailed;
@@ -690,6 +693,66 @@ const HostModes = struct {
         t.modes.set(.win32_input, self.win32_input);
     }
 };
+
+test "input files are read, and refused, before anything is started" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const dir = try tmp_dir.dir.realPathFileAlloc(testing.io, ".", alloc);
+    defer alloc.free(dir);
+
+    try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = "ok", .data = "echo hi\n" });
+    const ok = try std.fs.path.joinZ(alloc, &.{ dir, "ok" });
+    defer alloc.free(ok);
+
+    {
+        const data = try alloc.alloc(u8, ThreadEnterState.input_file_max + 1);
+        defer alloc.free(data);
+        @memset(data, 'a');
+        try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = "big", .data = data });
+    }
+    const big = try std.fs.path.joinZ(alloc, &.{ dir, "big" });
+    defer alloc.free(big);
+
+    const missing = try std.fs.path.joinZ(alloc, &.{ dir, "missing" });
+    defer alloc.free(missing);
+
+    // Every input comes back as its bytes, in order.
+    {
+        var state: ThreadEnterState = .{ .arena = .init(alloc), .input = .{} };
+        defer state.destroy();
+        const arena = state.arena.allocator();
+        try state.input.list.append(arena, .{ .raw = "a" });
+        try state.input.list.append(arena, .{ .path = ok });
+        try state.input.list.append(arena, .{ .raw = "b" });
+
+        const inputs = try state.prepareInput();
+        try testing.expectEqual(3, inputs.len);
+        try testing.expectEqualStrings("a", inputs[0]);
+        try testing.expectEqualStrings("echo hi\n", inputs[1]);
+        try testing.expectEqualStrings("b", inputs[2]);
+    }
+
+    // A file over the limit fails here, not once the command runs.
+    {
+        var state: ThreadEnterState = .{ .arena = .init(alloc), .input = .{} };
+        defer state.destroy();
+        const arena = state.arena.allocator();
+        try state.input.list.append(arena, .{ .path = ok });
+        try state.input.list.append(arena, .{ .path = big });
+        try testing.expectError(error.InputFailed, state.prepareInput());
+    }
+
+    // As does one that isn't there.
+    {
+        var state: ThreadEnterState = .{ .arena = .init(alloc), .input = .{} };
+        defer state.destroy();
+        try state.input.list.append(state.arena.allocator(), .{ .path = missing });
+        try testing.expectError(error.InputNotFound, state.prepareInput());
+    }
+}
 
 test "a reset the console host does not see keeps win32-input-mode" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
