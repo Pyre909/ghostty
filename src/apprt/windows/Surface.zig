@@ -785,14 +785,13 @@ pub const Surface = struct {
         /// (`Surface.scrollCallback`), and other settings scale the ticks:
         /// 6 is two ticks a notch, 1 is one tick every third notch.
         ///
-        /// The core cannot take fractions of a tick
-        /// (`Surface.scrollCallback`): for x it rounds each event and keeps
-        /// no remainder, and for y it drops the remainder whenever an event
-        /// crosses a row (it stores `poff - amount * cell_size` with the
-        /// untruncated `amount`). Settings that are not a multiple of 3
-        /// would lose rows either way, so only whole ticks are passed on.
-        /// A change of direction drops the remainder, so a reversal counts
-        /// from its own first delta.
+        /// Only whole ticks are passed on. For x the core rounds each
+        /// event's ticks and keeps no remainder (`Surface.scrollCallback`),
+        /// so a setting that is not a multiple of 3 would lose columns
+        /// there. For y it keeps the fraction of a row for the next event
+        /// and lets the opposite direction undo it; here a change of
+        /// direction drops the remainder, so a reversal counts from its
+        /// own first delta.
         const Notches = struct {
             /// In 1/WHEEL_DELTA of a line (or character).
             rem: i64 = 0,
@@ -816,8 +815,8 @@ pub const Surface = struct {
         /// many lines as a notch is, and on the horizontal one, whose
         /// ticks the core takes as a column each with no multiplier, a
         /// column for each of a tick's characters (`unit`). Only whole
-        /// lines are passed on, for the reason only whole ticks are, and
-        /// a change of direction drops the remainder as there.
+        /// lines are passed on, and a change of direction drops the
+        /// remainder, as with ticks.
         const Lines = struct {
             /// In 1/WHEEL_DELTA of a line (or character).
             rem: i64 = 0,
@@ -882,9 +881,9 @@ pub const Surface = struct {
             /// for each cell's worth, the rows times
             /// `mouse-scroll-multiplier`'s precision value. A whole
             /// number of cells, so that with a whole precision value, as
-            /// the default of 1 is, the core has no remainder to drop;
-            /// with any other it drops part of a row whenever an event
-            /// crosses one, as it does for every runtime.
+            /// the default of 1 is, the core scrolls them all and keeps
+            /// nothing; with any other it keeps the fraction of a row for
+            /// the next event, as it does for every runtime.
             fn scrollBy(turn: Turn, cell: u32) struct { f64, input.ScrollMods } {
                 return switch (turn) {
                     .ticks => |n| .{ @floatFromInt(n), .{} },
