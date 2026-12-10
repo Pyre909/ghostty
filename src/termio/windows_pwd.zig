@@ -238,7 +238,12 @@ fn validName(name: []const u8) bool {
     var components = std.mem.splitAny(u8, name, "\\/");
     while (components.next()) |component| {
         if (isDeviceName(component)) return false;
-        // Also refuses what is not UTF-8, an encoded surrogate included.
+        // What is not UTF-8 is refused, an encoded surrogate included,
+        // and before its length is asked for: calcUtf16LeLen slices the
+        // sequence a lead byte announces without checking that the input
+        // holds it, so a name that ends partway through a character
+        // would be read past its end.
+        if (!std.unicode.utf8ValidateSlice(component)) return false;
         const units = std.unicode.calcUtf16LeLen(component) catch return false;
         if (units > 255) return false;
         var it = std.unicode.Utf8View.initUnchecked(component).iterator();
@@ -346,6 +351,12 @@ test "windows pwd: kitty-shell-cwd URLs keep their raw path" {
     try expectPath("C:\\a#b", "kitty-shell-cwd://ME/C:/a#b");
     // Kept raw, so a '?' is the path's, which no name can hold.
     try expectRefused(.invalid_name, "kitty-shell-cwd://ME/C:/a?b");
+    // A name that ends partway through a character, as a program can
+    // print it, raw or percent-encoded.
+    try expectRefused(.invalid_name, "kitty-shell-cwd://ME/C:/a\xc3");
+    try expectRefused(.invalid_name, "file://localhost/C:/a%C3");
+    try expectRefused(.invalid_name, "file://localhost/C:/a%F0%9F/b");
+    try expectRefused(.invalid_name, "C:\\a\xe2\x82");
 }
 
 test "windows pwd: OSC 9;9 paths, bare and quoted" {
