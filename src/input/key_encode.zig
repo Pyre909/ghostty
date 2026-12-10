@@ -8,6 +8,7 @@ const function_keys = @import("function_keys.zig");
 const key = @import("key.zig");
 const KittyEntry = @import("kitty.zig").Entry;
 const kitty_entries = @import("kitty.zig").entries;
+const win32_input = @import("win32.zig");
 
 /// Options that affect key encoding behavior. This is a mix of behavior
 /// from terminal state as well as application configuration.
@@ -37,15 +38,26 @@ pub const Options = struct {
     /// Kitty keyboard protocol flags.
     kitty_flags: KittyFlags = .disabled,
 
-    /// win32-input-mode (terminal DEC mode 9001, which only exists on
-    /// Windows): an event that has a Windows key record is sent as that
-    /// record, unless the Kitty keyboard protocol is in use.
-    win32_input: bool = false,
-
     /// Determines whether the "option" key on macOS is treated
     /// as "alt" or not. See the Ghostty `macos_option-as-alt` config
     /// docs for a more detailed description of why this is needed.
     macos_option_as_alt: OptionAsAlt = .false,
+
+    /// Encode every key event as a win32-input-mode key record,
+    /// `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
+    ///
+    /// Nonzero `kitty_flags` take precedence matching Windows Terminal.
+    /// ConPTY keeps mode 9001 set for the life of the console so otherwise a
+    /// program could never use the Kitty protocol.
+    ///
+    /// fromTerminal doesn't set this, because mode 9001 is set unconditionally
+    /// on Windows consoles and erroneously unconditionally by some programs
+    /// (such as Turbo Vision). On Windows, a program could set
+    /// ENABLE_VIRTUAL_TERMINAL_INPUT on a console to request raw bytes
+    /// and get higher fidelity keyboard input and pty modes alone don't
+    /// tell us enough. The caller should read the console flags on Windows
+    /// and set this manually.
+    win32_input: bool = false,
 
     pub const default: Options = .{
         .cursor_key_application = false,
@@ -55,6 +67,7 @@ pub const Options = struct {
         .modify_other_keys_state_2 = false,
         .kitty_flags = .disabled,
         .macos_option_as_alt = .false,
+        .win32_input = false,
     };
 
     /// Initialize our options from the terminal state.
@@ -70,13 +83,10 @@ pub const Options = struct {
             .ignore_keypad_with_numlock = t.modes.get(.ignore_keypad_with_numlock),
             .modify_other_keys_state_2 = t.flags.modify_other_keys_2,
             .kitty_flags = t.screens.active.kitty_keyboard.current(),
-            .win32_input = if (comptime builtin.target.os.tag == .windows)
-                t.modes.get(.win32_input)
-            else
-                false,
 
             // These can't be known from the terminal state.
             .macos_option_as_alt = .false,
+            .win32_input = false,
         };
     }
 };
@@ -94,52 +104,22 @@ pub fn encode(
     opts: Options,
 ) std.Io.Writer.Error!void {
     //std.log.warn("KEYENCODER event={} opts={}", .{ event, opts });
+
+    // Kitty being enabled always wins.
     if (opts.kitty_flags.int() != 0) return try kitty(
         writer,
         event,
         opts,
     );
 
-    // The console host that asks for win32-input-mode leaves it on for
-    // as long as it runs, so a program that asked for the Kitty keyboard
-    // protocol has to come first or it would never get it. This is the
-    // order Windows Terminal uses.
-    // Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/src/terminal/input/terminalInput.cpp#L226-L234
-    if (comptime builtin.target.os.tag == .windows) {
-        if (opts.win32_input and !event.composing) {
-            if (event.win32) |record| return try win32Input(
-                writer,
-                event.action,
-                record,
-            );
-        }
-    }
-
-    return try legacy(
+    // If win32 mode was requested, encode according to that spec
+    if (opts.win32_input) return try win32(
         writer,
         event,
         opts,
     );
-}
 
-/// Write a key event as its Windows key record, the form of
-/// win32-input-mode: `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`. Every field is
-/// written, as Windows Terminal does, and each is a number, so nothing
-/// in the event can end the sequence early.
-/// Ref: https://github.com/microsoft/terminal/blob/v1.25.3131.0/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md#win32-input-mode-sequences
-fn win32Input(
-    writer: *std.Io.Writer,
-    action: key.Action,
-    record: key.KeyEvent.Win32Record,
-) std.Io.Writer.Error!void {
-    try writer.print("\x1B[{};{};{};{};{};{}_", .{
-        record.virtual_key,
-        record.scan_code,
-        record.unit,
-        @intFromBool(action != .release),
-        record.control_key_state,
-        record.repeat_count,
-    });
+    return try legacy(writer, event, opts);
 }
 
 /// Perform Kitty keyboard protocol encoding of the key event.
@@ -362,6 +342,95 @@ fn kitty(
     };
 
     return try seq.encode(writer);
+}
+
+/// Perform win32-input-mode encoding of the key event. Each press, repeat
+/// and release becomes one key record, `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
+/// Releases are encoded too because the console host doesn't create
+/// them on its own.
+fn win32(
+    writer: *std.Io.Writer,
+    event: key.KeyEvent,
+    opts: Options,
+) std.Io.Writer.Error!void {
+    // Keys pressed while composing belong to the input method.
+    if (event.composing) return;
+
+    // A Windows apprt has the key record Windows itself made for the
+    // event, so it is sent as it is. The record built below is the US
+    // layout's for a key that does not type its text, and Windows also
+    // knows the right-hand modifiers, Scroll Lock and the repeat count.
+    if (comptime builtin.target.os.tag == .windows) {
+        if (event.win32) |record| return try win32Record(
+            writer,
+            event.action,
+            record,
+        );
+    }
+
+    // Composed text and function keys send text directly, no key event.
+    if (event.action != .release and
+        event.utf8.len > 0 and
+        !win32_input.isKeyText(event))
+    {
+        return try writer.writeAll(event.utf8);
+    }
+
+    // A key with no virtual key code, such as an unidentified key, has no
+    // record. Any text it typed is written as plain text.
+    const rec = win32_input.Record.fromEvent(
+        event,
+        opts.macos_option_as_alt,
+    ) orelse {
+        if (event.action != .release) try writer.writeAll(event.utf8);
+        return;
+    };
+
+    // A record carries one UTF-16 code unit, so a character outside the
+    // Basic Multilingual Plane is written as two press records, one per
+    // surrogate. This matches how Windows natively delivers the event, too.
+    // Its release has no character.
+    var units_buf: [2]u16 = undefined;
+    const units: []const u16 = if (rec.char <= 0xFFFF) units: {
+        units_buf[0] = @intCast(rec.char);
+        break :units units_buf[0..1];
+    } else if (rec.down) units: {
+        const v = rec.char - 0x10000;
+        units_buf = .{
+            @intCast(0xD800 + (v >> 10)),
+            @intCast(0xDC00 + (v & 0x3FF)),
+        };
+        break :units &units_buf;
+    } else &.{0};
+
+    for (units) |unit| try writer.print(
+        "\x1b[{};{};{};{};{};1_",
+        .{
+            rec.vk,
+            rec.sc,
+            unit,
+            @intFromBool(rec.down),
+            rec.state.int(),
+        },
+    );
+}
+
+/// Write a key event as the Windows key record its apprt has for it.
+/// Every field is a number, so nothing in the event can end the
+/// sequence early.
+fn win32Record(
+    writer: *std.Io.Writer,
+    action: key.Action,
+    record: key.KeyEvent.Win32Record,
+) std.Io.Writer.Error!void {
+    try writer.print("\x1B[{};{};{};{};{};{}_", .{
+        record.virtual_key,
+        record.scan_code,
+        record.unit,
+        @intFromBool(action != .release),
+        record.control_key_state,
+        record.repeat_count,
+    });
 }
 
 /// Perform legacy encoding of the key event. "Legacy" in this case
@@ -2454,101 +2523,6 @@ test "legacy: alt+digit with modify other state 2 and macos-option-as-alt = fals
     try testing.expectEqualStrings("[", writer.buffered());
 }
 
-test "win32 input: a key record's fields in order" {
-    var buf: [64]u8 = undefined;
-
-    // Ctrl+I as Windows Terminal sends it: the key, the control
-    // character Windows gave it, down, left Ctrl.
-    var writer: std.Io.Writer = .fixed(&buf);
-    try win32Input(&writer, .press, .{
-        .virtual_key = 0x49,
-        .scan_code = 0x17,
-        .unit = 0x09,
-        .control_key_state = 0x08,
-    });
-    try testing.expectEqualStrings("\x1b[73;23;9;1;8;1_", writer.buffered());
-
-    // A repeat is down too, with its count; a release is up.
-    writer = .fixed(&buf);
-    try win32Input(&writer, .repeat, .{
-        .virtual_key = 0x0D,
-        .scan_code = 0x1C,
-        .unit = 0x0D,
-        .control_key_state = 0x10,
-        .repeat_count = 3,
-    });
-    try testing.expectEqualStrings("\x1b[13;28;13;1;16;3_", writer.buffered());
-    writer = .fixed(&buf);
-    try win32Input(&writer, .release, .{ .virtual_key = 0x10, .scan_code = 0x2A });
-    try testing.expectEqualStrings("\x1b[16;42;0;0;0;1_", writer.buffered());
-
-    // The largest record fits a small write.
-    writer = .fixed(&buf);
-    try win32Input(&writer, .press, .{
-        .virtual_key = 0xFFFF,
-        .scan_code = 0xFFFF,
-        .unit = 0xFFFF,
-        .control_key_state = 0xFFFF,
-        .repeat_count = 0xFFFF,
-    });
-    try testing.expectEqualStrings("\x1b[65535;65535;65535;1;65535;65535_", writer.buffered());
-}
-
-test "win32 input: used for an event with a record unless kitty is on" {
-    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
-
-    var buf: [64]u8 = undefined;
-    const event: key.KeyEvent = .{
-        .key = .enter,
-        .mods = .{ .shift = true },
-        .win32 = .{
-            .virtual_key = 0x0D,
-            .scan_code = 0x1C,
-            .unit = 0x0D,
-            .control_key_state = 0x10,
-        },
-    };
-    var release = event;
-    release.action = .release;
-
-    // The mode on: the record, for the press and for the release.
-    var writer: std.Io.Writer = .fixed(&buf);
-    try encode(&writer, event, .{ .win32_input = true });
-    try testing.expectEqualStrings("\x1b[13;28;13;1;16;1_", writer.buffered());
-    writer = .fixed(&buf);
-    try encode(&writer, release, .{ .win32_input = true });
-    try testing.expectEqualStrings("\x1b[13;28;13;0;16;1_", writer.buffered());
-
-    // The mode off: the legacy form, and nothing for the release.
-    writer = .fixed(&buf);
-    try encode(&writer, event, .{});
-    try testing.expectEqualStrings("\x1b[27;2;13~", writer.buffered());
-    writer = .fixed(&buf);
-    try encode(&writer, release, .{});
-    try testing.expectEqualStrings("", writer.buffered());
-
-    // A program that asked for the Kitty protocol gets it.
-    writer = .fixed(&buf);
-    try encode(&writer, event, .{
-        .win32_input = true,
-        .kitty_flags = .{ .disambiguate = true },
-    });
-    try testing.expectEqualStrings("\x1b[13;2u", writer.buffered());
-
-    // An event without a record keeps its legacy form: text from an
-    // input method, or a dead key's composed character.
-    writer = .fixed(&buf);
-    try encode(&writer, .{ .key = .unidentified, .utf8 = "\u{E9}" }, .{ .win32_input = true });
-    try testing.expectEqualStrings("\u{E9}", writer.buffered());
-
-    // A dead key in progress sends nothing, as in the legacy form.
-    var composing = event;
-    composing.composing = true;
-    writer = .fixed(&buf);
-    try encode(&writer, composing, .{ .win32_input = true });
-    try testing.expectEqualStrings("", writer.buffered());
-}
-
 test "legacy: fixterm awkward letters" {
     var buf: [128]u8 = undefined;
     {
@@ -2998,4 +2972,511 @@ test "ctrlseq: right ctrl c" {
         .sides = .{ .ctrl = .right },
     });
     try testing.expectEqual(@as(u8, 0x03), seq.?);
+}
+
+// win32-input-mode test vectors. Unless a comment says otherwise, each
+// expected record is one that a real keyboard produced in a Windows 11
+// console window (conhost) on a US layout, with Num Lock off.
+//
+// These options treat Alt as Alt, as on Windows. On macOS, an Option key
+// that types text is reported as AltGr instead. The "win32: macOS Option"
+// test covers that.
+const win32_test_opts: Options = .{
+    .win32_input = true,
+    .macos_option_as_alt = .true,
+};
+
+test "win32: letters with modifiers" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        .{ .{ .key = .key_a, .utf8 = "a", .unshifted_codepoint = 'a' }, "\x1b[65;30;97;1;0;1_" },
+        .{ .{ .action = .release, .key = .key_a, .unshifted_codepoint = 'a' }, "\x1b[65;30;97;0;0;1_" },
+        .{ .{ .key = .key_z, .utf8 = "z", .unshifted_codepoint = 'z' }, "\x1b[90;44;122;1;0;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .shift = true }, .consumed_mods = .{ .shift = true }, .utf8 = "A", .unshifted_codepoint = 'a' }, "\x1b[65;30;65;1;16;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .shift = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;65;0;16;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .ctrl = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;1;1;8;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .ctrl = true }, .utf8 = "\x01", .unshifted_codepoint = 'a' }, "\x1b[65;30;1;1;8;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .ctrl = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;1;0;8;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;1;1;24;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .ctrl = true, .sides = .{ .ctrl = .right } }, .unshifted_codepoint = 'a' }, "\x1b[65;30;1;1;4;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .alt = true }, .utf8 = "a", .unshifted_codepoint = 'a' }, "\x1b[65;30;97;1;2;1_" },
+        // A key released with Alt held carries no character.
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .alt = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;0;0;2;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .alt = true, .shift = true }, .consumed_mods = .{ .shift = true }, .utf8 = "A", .unshifted_codepoint = 'a' }, "\x1b[65;30;65;1;18;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .alt = true, .shift = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;0;0;18;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .alt = true, .sides = .{ .alt = .right } }, .utf8 = "a", .unshifted_codepoint = 'a' }, "\x1b[65;30;97;1;1;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .alt = true, .sides = .{ .alt = .right } }, .unshifted_codepoint = 'a' }, "\x1b[65;30;0;0;1;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .ctrl = true, .alt = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;0;1;10;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .ctrl = true, .alt = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;0;0;10;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .caps_lock = true }, .utf8 = "A", .unshifted_codepoint = 'a' }, "\x1b[65;30;65;1;128;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .caps_lock = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;65;0;128;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .caps_lock = true, .shift = true }, .consumed_mods = .{ .shift = true }, .utf8 = "a", .unshifted_codepoint = 'a' }, "\x1b[65;30;97;1;144;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .caps_lock = true, .shift = true }, .unshifted_codepoint = 'a' }, "\x1b[65;30;97;0;144;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .num_lock = true }, .utf8 = "a", .unshifted_codepoint = 'a' }, "\x1b[65;30;97;1;32;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: digits and punctuation" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        .{ .{ .key = .digit_1, .utf8 = "1", .unshifted_codepoint = '1' }, "\x1b[49;2;49;1;0;1_" },
+        .{ .{ .key = .digit_1, .mods = .{ .shift = true }, .consumed_mods = .{ .shift = true }, .utf8 = "!", .unshifted_codepoint = '1' }, "\x1b[49;2;33;1;16;1_" },
+        .{ .{ .action = .release, .key = .digit_1, .mods = .{ .shift = true }, .unshifted_codepoint = '1' }, "\x1b[49;2;33;0;16;1_" },
+        .{ .{ .key = .digit_1, .mods = .{ .caps_lock = true }, .utf8 = "1", .unshifted_codepoint = '1' }, "\x1b[49;2;49;1;128;1_" },
+        .{ .{ .key = .digit_1, .mods = .{ .ctrl = true }, .unshifted_codepoint = '1' }, "\x1b[49;2;0;1;8;1_" },
+        .{ .{ .key = .digit_1, .mods = .{ .alt = true }, .utf8 = "1", .unshifted_codepoint = '1' }, "\x1b[49;2;49;1;2;1_" },
+        .{ .{ .action = .release, .key = .digit_1, .mods = .{ .alt = true }, .unshifted_codepoint = '1' }, "\x1b[49;2;0;0;2;1_" },
+        .{ .{ .key = .digit_2, .mods = .{ .ctrl = true }, .unshifted_codepoint = '2' }, "\x1b[50;3;0;1;8;1_" },
+        .{ .{ .key = .digit_2, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '2' }, "\x1b[50;3;0;1;24;1_" },
+        .{ .{ .key = .digit_6, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '6' }, "\x1b[54;7;30;1;24;1_" },
+        .{ .{ .key = .minus, .utf8 = "-", .unshifted_codepoint = '-' }, "\x1b[189;12;45;1;0;1_" },
+        .{ .{ .key = .minus, .mods = .{ .ctrl = true }, .unshifted_codepoint = '-' }, "\x1b[189;12;0;1;8;1_" },
+        .{ .{ .key = .minus, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '-' }, "\x1b[189;12;31;1;24;1_" },
+        .{ .{ .key = .bracket_left, .utf8 = "[", .unshifted_codepoint = '[' }, "\x1b[219;26;91;1;0;1_" },
+        .{ .{ .key = .bracket_left, .mods = .{ .ctrl = true }, .unshifted_codepoint = '[' }, "\x1b[219;26;27;1;8;1_" },
+        .{ .{ .key = .bracket_left, .mods = .{ .alt = true }, .utf8 = "[", .unshifted_codepoint = '[' }, "\x1b[219;26;91;1;2;1_" },
+        .{ .{ .key = .backslash, .mods = .{ .ctrl = true }, .unshifted_codepoint = '\\' }, "\x1b[220;43;28;1;8;1_" },
+        .{ .{ .key = .bracket_right, .mods = .{ .ctrl = true }, .unshifted_codepoint = ']' }, "\x1b[221;27;29;1;8;1_" },
+        .{ .{ .key = .quote, .utf8 = "'", .unshifted_codepoint = '\'' }, "\x1b[222;40;39;1;0;1_" },
+        .{ .{ .key = .quote, .mods = .{ .shift = true }, .consumed_mods = .{ .shift = true }, .utf8 = "\"", .unshifted_codepoint = '\'' }, "\x1b[222;40;34;1;16;1_" },
+        .{ .{ .key = .backquote, .utf8 = "`", .unshifted_codepoint = '`' }, "\x1b[192;41;96;1;0;1_" },
+        .{ .{ .key = .semicolon, .utf8 = ";", .unshifted_codepoint = ';' }, "\x1b[186;39;59;1;0;1_" },
+        .{ .{ .key = .slash, .utf8 = "/", .unshifted_codepoint = '/' }, "\x1b[191;53;47;1;0;1_" },
+        .{ .{ .key = .comma, .utf8 = ",", .unshifted_codepoint = ',' }, "\x1b[188;51;44;1;0;1_" },
+        .{ .{ .key = .period, .utf8 = ".", .unshifted_codepoint = '.' }, "\x1b[190;52;46;1;0;1_" },
+        .{ .{ .key = .equal, .utf8 = "=", .unshifted_codepoint = '=' }, "\x1b[187;13;61;1;0;1_" },
+        .{ .{ .key = .intl_backslash, .utf8 = "\\", .unshifted_codepoint = '\\' }, "\x1b[226;86;92;1;0;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: enter, tab, escape, backspace and space" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        .{ .{ .key = .enter, .utf8 = "\r" }, "\x1b[13;28;13;1;0;1_" },
+        .{ .{ .action = .release, .key = .enter }, "\x1b[13;28;13;0;0;1_" },
+        .{ .{ .key = .enter, .mods = .{ .ctrl = true } }, "\x1b[13;28;10;1;8;1_" },
+        .{ .{ .key = .enter, .mods = .{ .ctrl = true, .sides = .{ .ctrl = .right } } }, "\x1b[13;28;10;1;4;1_" },
+        .{ .{ .key = .enter, .mods = .{ .shift = true } }, "\x1b[13;28;13;1;16;1_" },
+        .{ .{ .key = .enter, .mods = .{ .ctrl = true, .shift = true } }, "\x1b[13;28;0;1;24;1_" },
+        .{ .{ .key = .enter, .mods = .{ .ctrl = true, .alt = true } }, "\x1b[13;28;0;1;10;1_" },
+        .{ .{ .key = .enter, .mods = .{ .ctrl = true, .alt = true, .shift = true } }, "\x1b[13;28;0;1;26;1_" },
+        .{ .{ .key = .enter, .mods = .{ .caps_lock = true } }, "\x1b[13;28;13;1;128;1_" },
+        .{ .{ .key = .enter, .mods = .{ .caps_lock = true, .shift = true } }, "\x1b[13;28;13;1;144;1_" },
+        .{ .{ .key = .numpad_enter }, "\x1b[13;28;13;1;256;1_" },
+        .{ .{ .key = .numpad_enter, .mods = .{ .ctrl = true } }, "\x1b[13;28;10;1;264;1_" },
+        .{ .{ .key = .numpad_enter, .mods = .{ .shift = true } }, "\x1b[13;28;13;1;272;1_" },
+        .{ .{ .key = .numpad_enter, .mods = .{ .ctrl = true, .shift = true } }, "\x1b[13;28;0;1;280;1_" },
+        .{ .{ .key = .numpad_enter, .mods = .{ .ctrl = true, .alt = true } }, "\x1b[13;28;0;1;266;1_" },
+        .{ .{ .key = .tab, .utf8 = "\t" }, "\x1b[9;15;9;1;0;1_" },
+        .{ .{ .key = .tab, .mods = .{ .shift = true } }, "\x1b[9;15;9;1;16;1_" },
+        .{ .{ .key = .tab, .mods = .{ .ctrl = true } }, "\x1b[9;15;0;1;8;1_" },
+        .{ .{ .key = .tab, .mods = .{ .ctrl = true, .shift = true } }, "\x1b[9;15;0;1;24;1_" },
+        .{ .{ .key = .escape, .utf8 = "\x1b" }, "\x1b[27;1;27;1;0;1_" },
+        .{ .{ .action = .release, .key = .escape }, "\x1b[27;1;27;0;0;1_" },
+        .{ .{ .key = .escape, .mods = .{ .shift = true } }, "\x1b[27;1;27;1;16;1_" },
+        .{ .{ .key = .backspace, .utf8 = "\x7f" }, "\x1b[8;14;8;1;0;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .shift = true } }, "\x1b[8;14;8;1;16;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .ctrl = true } }, "\x1b[8;14;127;1;8;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .ctrl = true, .shift = true } }, "\x1b[8;14;0;1;24;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .alt = true } }, "\x1b[8;14;8;1;2;1_" },
+        .{ .{ .action = .release, .key = .backspace, .mods = .{ .alt = true } }, "\x1b[8;14;0;0;2;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .alt = true, .shift = true } }, "\x1b[8;14;8;1;18;1_" },
+        .{ .{ .key = .backspace, .mods = .{ .ctrl = true, .alt = true } }, "\x1b[8;14;0;1;10;1_" },
+        .{ .{ .key = .space, .utf8 = " ", .unshifted_codepoint = ' ' }, "\x1b[32;57;32;1;0;1_" },
+        .{ .{ .key = .space, .mods = .{ .shift = true }, .utf8 = " ", .unshifted_codepoint = ' ' }, "\x1b[32;57;32;1;16;1_" },
+        .{ .{ .key = .space, .mods = .{ .ctrl = true }, .unshifted_codepoint = ' ' }, "\x1b[32;57;32;1;8;1_" },
+        .{ .{ .key = .space, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = ' ' }, "\x1b[32;57;0;1;24;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: arrow, editing and function keys" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        .{ .{ .key = .arrow_up }, "\x1b[38;72;0;1;256;1_" },
+        .{ .{ .action = .release, .key = .arrow_up }, "\x1b[38;72;0;0;256;1_" },
+        .{ .{ .key = .arrow_down }, "\x1b[40;80;0;1;256;1_" },
+        .{ .{ .key = .arrow_left }, "\x1b[37;75;0;1;256;1_" },
+        .{ .{ .key = .arrow_right }, "\x1b[39;77;0;1;256;1_" },
+        .{ .{ .key = .arrow_up, .mods = .{ .ctrl = true } }, "\x1b[38;72;0;1;264;1_" },
+        .{ .{ .key = .arrow_left, .mods = .{ .shift = true } }, "\x1b[37;75;0;1;272;1_" },
+        .{ .{ .key = .arrow_right, .mods = .{ .alt = true } }, "\x1b[39;77;0;1;258;1_" },
+        .{ .{ .action = .release, .key = .arrow_right, .mods = .{ .alt = true } }, "\x1b[39;77;0;0;258;1_" },
+        .{ .{ .key = .insert }, "\x1b[45;82;0;1;256;1_" },
+        .{ .{ .key = .delete }, "\x1b[46;83;0;1;256;1_" },
+        .{ .{ .key = .home }, "\x1b[36;71;0;1;256;1_" },
+        .{ .{ .key = .end }, "\x1b[35;79;0;1;256;1_" },
+        .{ .{ .key = .page_up }, "\x1b[33;73;0;1;256;1_" },
+        .{ .{ .key = .page_down }, "\x1b[34;81;0;1;256;1_" },
+        .{ .{ .key = .delete, .mods = .{ .ctrl = true } }, "\x1b[46;83;0;1;264;1_" },
+        .{ .{ .key = .delete, .mods = .{ .shift = true } }, "\x1b[46;83;0;1;272;1_" },
+        .{ .{ .key = .context_menu }, "\x1b[93;93;0;1;256;1_" },
+        .{ .{ .key = .f1 }, "\x1b[112;59;0;1;0;1_" },
+        .{ .{ .key = .f2 }, "\x1b[113;60;0;1;0;1_" },
+        .{ .{ .key = .f5 }, "\x1b[116;63;0;1;0;1_" },
+        .{ .{ .key = .f10 }, "\x1b[121;68;0;1;0;1_" },
+        .{ .{ .key = .f12 }, "\x1b[123;88;0;1;0;1_" },
+        .{ .{ .key = .f13 }, "\x1b[124;100;0;1;0;1_" },
+        .{ .{ .key = .f1, .mods = .{ .shift = true } }, "\x1b[112;59;0;1;16;1_" },
+        .{ .{ .key = .f5, .mods = .{ .ctrl = true } }, "\x1b[116;63;0;1;8;1_" },
+        // Not captured.
+        .{ .{ .key = .pause }, "\x1b[19;69;0;1;0;1_" },
+        // Ctrl+Pause is Break. These were captured by sending the
+        // keyboard's scan codes (Ctrl, then E0 46) with SendInput, which
+        // Windows maps the same way as a real keyboard. The console never
+        // showed the press because the host raised CTRL_BREAK_EVENT for
+        // it and dropped it.
+        .{ .{ .key = .pause, .mods = .{ .ctrl = true } }, "\x1b[3;70;3;1;264;1_" },
+        .{ .{ .action = .release, .key = .pause, .mods = .{ .ctrl = true } }, "\x1b[3;70;3;0;264;1_" },
+        .{ .{ .action = .release, .key = .pause, .mods = .{ .ctrl = true, .sides = .{ .ctrl = .right } } }, "\x1b[3;70;3;0;260;1_" },
+        .{ .{ .key = .pause, .mods = .{ .ctrl = true, .alt = true } }, "\x1b[3;70;0;1;266;1_" },
+        .{ .{ .action = .release, .key = .pause, .mods = .{ .ctrl = true, .alt = true } }, "\x1b[3;70;0;0;266;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: keypad" {
+    const num: key.Mods = .{ .num_lock = true };
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        // With Num Lock off, the digits are navigation keys.
+        .{ .{ .key = .numpad_0 }, "\x1b[45;82;0;1;0;1_" },
+        .{ .{ .key = .numpad_1 }, "\x1b[35;79;0;1;0;1_" },
+        .{ .{ .key = .numpad_5 }, "\x1b[12;76;0;1;0;1_" },
+        .{ .{ .key = .numpad_8 }, "\x1b[38;72;0;1;0;1_" },
+        .{ .{ .key = .numpad_decimal }, "\x1b[46;83;0;1;0;1_" },
+        .{ .{ .key = .numpad_add, .utf8 = "+" }, "\x1b[107;78;43;1;0;1_" },
+        .{ .{ .key = .numpad_subtract, .utf8 = "-" }, "\x1b[109;74;45;1;0;1_" },
+        .{ .{ .key = .numpad_multiply, .utf8 = "*" }, "\x1b[106;55;42;1;0;1_" },
+        .{ .{ .key = .numpad_divide, .utf8 = "/" }, "\x1b[111;53;47;1;256;1_" },
+        .{ .{ .key = .numpad_equal }, "\x1b[12;89;0;1;0;1_" },
+        // Ghostty's own keypad navigation keys, which Windows reports
+        // as the digit keys with Num Lock off. Not captured.
+        .{ .{ .key = .numpad_up }, "\x1b[38;72;0;1;0;1_" },
+        .{ .{ .key = .numpad_insert, .mods = num }, "\x1b[45;82;0;1;32;1_" },
+
+        // Num Lock on.
+        .{ .{ .key = .numpad_0, .mods = num, .utf8 = "0" }, "\x1b[96;82;48;1;32;1_" },
+        .{ .{ .action = .release, .key = .numpad_0, .mods = num }, "\x1b[96;82;48;0;32;1_" },
+        .{ .{ .key = .numpad_1, .mods = num, .utf8 = "1" }, "\x1b[97;79;49;1;32;1_" },
+        .{ .{ .key = .numpad_5, .mods = num, .utf8 = "5" }, "\x1b[101;76;53;1;32;1_" },
+        .{ .{ .key = .numpad_8, .mods = num, .utf8 = "8" }, "\x1b[104;72;56;1;32;1_" },
+        .{ .{ .key = .numpad_decimal, .mods = num, .utf8 = "." }, "\x1b[110;83;46;1;32;1_" },
+        .{ .{ .key = .numpad_add, .mods = num, .utf8 = "+" }, "\x1b[107;78;43;1;32;1_" },
+        .{ .{ .key = .numpad_divide, .mods = num, .utf8 = "/" }, "\x1b[111;53;47;1;288;1_" },
+        .{ .{ .key = .numpad_enter, .mods = num }, "\x1b[13;28;13;1;288;1_" },
+        .{ .{ .key = .arrow_up, .mods = num }, "\x1b[38;72;0;1;288;1_" },
+        // Shift with Num Lock on types the navigation key, and Windows
+        // clears the Shift bit in its record.
+        .{ .{ .key = .numpad_8, .mods = .{ .num_lock = true, .shift = true } }, "\x1b[38;72;0;1;32;1_" },
+        .{ .{ .key = .numpad_8, .mods = .{ .num_lock = true, .ctrl = true } }, "\x1b[104;72;0;1;40;1_" },
+
+        // A keypad digit key whose text or unshifted codepoint is its
+        // digit means Num Lock is on, even if the mods don't say so.
+        // macOS never reports Num Lock. Not captured.
+        .{ .{ .key = .numpad_8, .utf8 = "8", .unshifted_codepoint = '8' }, "\x1b[104;72;56;1;32;1_" },
+        .{ .{ .action = .release, .key = .numpad_8, .unshifted_codepoint = '8' }, "\x1b[104;72;56;0;32;1_" },
+        .{ .{ .key = .numpad_8, .mods = .{ .shift = true }, .utf8 = "8", .unshifted_codepoint = '8' }, "\x1b[104;72;56;1;48;1_" },
+        .{ .{ .key = .numpad_decimal, .utf8 = ",", .unshifted_codepoint = ',' }, "\x1b[110;83;44;1;32;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: modifier and lock keys alone" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        .{ .{ .key = .shift_left, .mods = .{ .shift = true } }, "\x1b[16;42;0;1;16;1_" },
+        .{ .{ .action = .release, .key = .shift_left }, "\x1b[16;42;0;0;0;1_" },
+        // A platform that still reports the modifier in its release.
+        .{ .{ .action = .release, .key = .shift_left, .mods = .{ .shift = true } }, "\x1b[16;42;0;0;0;1_" },
+        .{ .{ .key = .shift_right, .mods = .{ .shift = true, .sides = .{ .shift = .right } } }, "\x1b[16;54;0;1;16;1_" },
+        .{ .{ .key = .control_left, .mods = .{ .ctrl = true } }, "\x1b[17;29;0;1;8;1_" },
+        .{ .{ .action = .release, .key = .control_left }, "\x1b[17;29;0;0;0;1_" },
+        // A platform that doesn't report sides.
+        .{ .{ .key = .control_right, .mods = .{ .ctrl = true } }, "\x1b[17;29;0;1;260;1_" },
+        .{ .{ .action = .release, .key = .control_right, .mods = .{ .ctrl = true } }, "\x1b[17;29;0;0;256;1_" },
+        .{ .{ .key = .alt_left, .mods = .{ .alt = true } }, "\x1b[18;56;0;1;2;1_" },
+        .{ .{ .action = .release, .key = .alt_left }, "\x1b[18;56;0;0;0;1_" },
+        .{ .{ .key = .alt_right, .mods = .{ .alt = true, .sides = .{ .alt = .right } } }, "\x1b[18;56;0;1;257;1_" },
+        .{ .{ .action = .release, .key = .alt_right }, "\x1b[18;56;0;0;256;1_" },
+        // Shift pressed and released while Ctrl is held.
+        .{ .{ .key = .shift_left, .mods = .{ .ctrl = true, .shift = true } }, "\x1b[16;42;0;1;24;1_" },
+        .{ .{ .action = .release, .key = .shift_left, .mods = .{ .ctrl = true } }, "\x1b[16;42;0;0;8;1_" },
+        .{ .{ .key = .meta_left, .mods = .{ .super = true } }, "\x1b[91;91;0;1;256;1_" },
+        // Not captured, because the release opened the Start menu.
+        .{ .{ .action = .release, .key = .meta_left }, "\x1b[91;91;0;0;256;1_" },
+        // A lock key's record carries the state it leaves behind.
+        .{ .{ .key = .caps_lock, .mods = .{ .caps_lock = true } }, "\x1b[20;58;0;1;128;1_" },
+        .{ .{ .key = .caps_lock }, "\x1b[20;58;0;1;0;1_" },
+        .{ .{ .key = .num_lock, .mods = .{ .num_lock = true } }, "\x1b[144;69;0;1;288;1_" },
+        .{ .{ .key = .num_lock }, "\x1b[144;69;0;1;256;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: repeat" {
+    // Windows reports a held key as more press records, each with a
+    // repeat count of 1.
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, .{
+        .action = .repeat,
+        .key = .key_b,
+        .utf8 = "b",
+        .unshifted_codepoint = 'b',
+    }, win32_test_opts);
+    try testing.expectEqualStrings("\x1b[66;48;98;1;0;1_", writer.buffered());
+}
+
+test "win32: other layouts" {
+    // Not captured. These follow Windows' rule that a letter or digit
+    // takes its virtual key from the layout, and every other key from
+    // its position, with the character from the event.
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        // German: Z is where Y is on a US keyboard.
+        .{ .{ .key = .key_y, .utf8 = "z", .unshifted_codepoint = 'z' }, "\x1b[90;21;122;1;0;1_" },
+        // French: the 1 key types &.
+        .{ .{ .key = .digit_1, .utf8 = "&", .unshifted_codepoint = '&' }, "\x1b[49;2;38;1;0;1_" },
+        .{ .{ .action = .release, .key = .digit_1, .unshifted_codepoint = '&' }, "\x1b[49;2;38;0;0;1_" },
+        // French: A is where Q is on a US keyboard, shifted on release.
+        .{ .{ .action = .release, .key = .key_q, .mods = .{ .shift = true }, .unshifted_codepoint = 'a' }, "\x1b[65;16;65;0;16;1_" },
+        // Russian: the F key types а. Ctrl uses the virtual key.
+        .{ .{ .key = .key_f, .utf8 = "а", .unshifted_codepoint = 0x0430 }, "\x1b[70;33;1072;1;0;1_" },
+        .{ .{ .key = .key_f, .mods = .{ .ctrl = true }, .unshifted_codepoint = 0x0430 }, "\x1b[70;33;6;1;8;1_" },
+        // German AltGr+Q types @. Windows reports AltGr as right Alt with
+        // left Ctrl, both used by the layout.
+        .{ .{
+            .key = .key_q,
+            .mods = .{ .ctrl = true, .alt = true, .sides = .{ .alt = .right } },
+            .consumed_mods = .{ .ctrl = true, .alt = true },
+            .utf8 = "@",
+            .unshifted_codepoint = 'q',
+        }, "\x1b[81;16;64;1;9;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: text that no single key typed" {
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        // Input method text arrives without a key and is written as
+        // plain text.
+        .{ .{ .utf8 = "日本語" }, "日本語" },
+        .{ .{ .key = .enter, .utf8 = "あ" }, "あ" },
+        .{ .{ .key = .key_e, .utf8 = "e\u{301}", .unshifted_codepoint = 'e' }, "e\u{301}" },
+        // Nothing while composing, and nothing for a key with no code.
+        .{ .{ .key = .key_a, .composing = true, .utf8 = "a", .unshifted_codepoint = 'a' }, "" },
+        .{ .{ .key = .shift_left, .composing = true, .mods = .{ .shift = true } }, "" },
+        .{ .{}, "" },
+        .{ .{ .action = .release, .utf8 = "日" }, "" },
+        // A key with no virtual key code writes its text, even a
+        // control character.
+        .{ .{ .utf8 = "\r" }, "\r" },
+        .{ .{ .key = .@"fn" }, "" },
+        // One key that types a character outside the Basic Multilingual
+        // Plane writes two press records, one per surrogate, as
+        // Windows Terminal does. The release carries no character.
+        .{ .{ .key = .key_a, .utf8 = "😀", .unshifted_codepoint = 0x1F600 }, "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_" },
+        .{ .{ .action = .release, .key = .key_a, .unshifted_codepoint = 0x1F600 }, "\x1b[65;30;0;0;0;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
+test "win32: macOS Option" {
+    // A macOS Option key that types text is reported as AltGr, which is
+    // right Alt with left Ctrl. On other platforms Alt is always Alt.
+    // Not captured.
+    const mac = comptime builtin.target.os.tag.isDarwin();
+    const option_a: key.KeyEvent = .{
+        .key = .key_a,
+        .mods = .{ .alt = true },
+        .consumed_mods = .{ .alt = true },
+        .utf8 = "å",
+        .unshifted_codepoint = 'a',
+    };
+    const cases = [_]struct { key.KeyEvent, OptionAsAlt, []const u8 }{
+        .{ option_a, .false, if (mac) "\x1b[65;30;229;1;9;1_" else "\x1b[65;30;229;1;2;1_" },
+        .{ option_a, .right, if (mac) "\x1b[65;30;229;1;9;1_" else "\x1b[65;30;229;1;2;1_" },
+        .{ .{ .action = .release, .key = .key_a, .mods = .{ .alt = true }, .unshifted_codepoint = 'a' }, .false, if (mac) "\x1b[65;30;0;0;9;1_" else "\x1b[65;30;0;0;2;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .alt = true }, .utf8 = "a", .unshifted_codepoint = 'a' }, .true, "\x1b[65;30;97;1;2;1_" },
+        .{ .{ .key = .key_a, .mods = .{ .alt = true }, .utf8 = "a", .unshifted_codepoint = 'a' }, .left, "\x1b[65;30;97;1;2;1_" },
+        // The Option keys themselves.
+        .{ .{ .key = .alt_left, .mods = .{ .alt = true } }, .false, if (mac) "\x1b[18;56;0;1;9;1_" else "\x1b[18;56;0;1;2;1_" },
+        .{ .{ .action = .release, .key = .alt_left }, .false, "\x1b[18;56;0;0;0;1_" },
+        .{ .{ .action = .release, .key = .alt_left, .mods = .{ .ctrl = true } }, .false, "\x1b[18;56;0;0;8;1_" },
+        .{ .{ .key = .alt_right, .mods = .{ .alt = true, .sides = .{ .alt = .right } } }, .left, if (mac) "\x1b[18;56;0;1;265;1_" else "\x1b[18;56;0;1;257;1_" },
+        .{ .{ .key = .alt_left, .mods = .{ .alt = true } }, .left, "\x1b[18;56;0;1;2;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], .{ .win32_input = true, .macos_option_as_alt = case[1] });
+        try testing.expectEqualStrings(case[2], writer.buffered());
+    }
+}
+
+test "win32: an apprt's key record, its fields in order" {
+    var buf: [64]u8 = undefined;
+
+    // Ctrl+I as Windows Terminal sends it: the key, the control
+    // character Windows gave it, down, left Ctrl.
+    var writer: std.Io.Writer = .fixed(&buf);
+    try win32Record(&writer, .press, .{
+        .virtual_key = 0x49,
+        .scan_code = 0x17,
+        .unit = 0x09,
+        .control_key_state = 0x08,
+    });
+    try testing.expectEqualStrings("\x1b[73;23;9;1;8;1_", writer.buffered());
+
+    // A repeat is down too, with its count; a release is up.
+    writer = .fixed(&buf);
+    try win32Record(&writer, .repeat, .{
+        .virtual_key = 0x0D,
+        .scan_code = 0x1C,
+        .unit = 0x0D,
+        .control_key_state = 0x10,
+        .repeat_count = 3,
+    });
+    try testing.expectEqualStrings("\x1b[13;28;13;1;16;3_", writer.buffered());
+    writer = .fixed(&buf);
+    try win32Record(&writer, .release, .{ .virtual_key = 0x10, .scan_code = 0x2A });
+    try testing.expectEqualStrings("\x1b[16;42;0;0;0;1_", writer.buffered());
+
+    // The largest record fits a small write.
+    writer = .fixed(&buf);
+    try win32Record(&writer, .press, .{
+        .virtual_key = 0xFFFF,
+        .scan_code = 0xFFFF,
+        .unit = 0xFFFF,
+        .control_key_state = 0xFFFF,
+        .repeat_count = 0xFFFF,
+    });
+    try testing.expectEqualStrings("\x1b[65535;65535;65535;1;65535;65535_", writer.buffered());
+}
+
+test "win32: an apprt's key record is sent unless kitty is on" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    var buf: [64]u8 = undefined;
+    const event: key.KeyEvent = .{
+        .key = .enter,
+        .mods = .{ .shift = true },
+        .win32 = .{
+            .virtual_key = 0x0D,
+            .scan_code = 0x1C,
+            .unit = 0x0D,
+            .control_key_state = 0x10,
+        },
+    };
+    var release = event;
+    release.action = .release;
+
+    // The mode on: the record, for the press and for the release.
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, event, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;13;1;16;1_", writer.buffered());
+    writer = .fixed(&buf);
+    try encode(&writer, release, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;13;0;16;1_", writer.buffered());
+
+    // What Windows said is sent, not what the event alone would give:
+    // the right Ctrl, Scroll Lock and a repeat count are only there.
+    var held = event;
+    held.action = .repeat;
+    held.win32.?.control_key_state = 0x10 | 0x04 | 0x40;
+    held.win32.?.repeat_count = 3;
+    writer = .fixed(&buf);
+    try encode(&writer, held, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;13;1;84;3_", writer.buffered());
+
+    // The mode off: the legacy form, and nothing for the release.
+    writer = .fixed(&buf);
+    try encode(&writer, event, .{});
+    try testing.expectEqualStrings("\x1b[27;2;13~", writer.buffered());
+    writer = .fixed(&buf);
+    try encode(&writer, release, .{});
+    try testing.expectEqualStrings("", writer.buffered());
+
+    // A program that asked for the Kitty protocol gets it.
+    writer = .fixed(&buf);
+    try encode(&writer, event, .{
+        .win32_input = true,
+        .kitty_flags = .{ .disambiguate = true },
+    });
+    try testing.expectEqualStrings("\x1b[13;2u", writer.buffered());
+
+    // An event without a record is text from an input method, or a
+    // dead key's composed character: written as it is.
+    writer = .fixed(&buf);
+    try encode(&writer, .{ .key = .unidentified, .utf8 = "\u{E9}" }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\u{E9}", writer.buffered());
+
+    // A dead key in progress sends nothing, as in the legacy form.
+    var composing = event;
+    composing.composing = true;
+    writer = .fixed(&buf);
+    try encode(&writer, composing, .{ .win32_input = true });
+    try testing.expectEqualStrings("", writer.buffered());
+}
+
+test "win32: kitty flags take precedence" {
+    // With any Kitty flag set, the option changes nothing, as in Windows
+    // Terminal, which ignores win32-input-mode while a program uses the
+    // Kitty keyboard protocol.
+    const flags: KittyFlags = .{ .disambiguate = true, .report_events = true };
+    var buf: [128]u8 = undefined;
+    var win32_buf: [128]u8 = undefined;
+    for (std.enums.values(key.Key)) |k| {
+        for ([_]key.Action{ .press, .repeat, .release }) |action| {
+            for ([_]key.Mods{ .{}, .{ .ctrl = true }, .{ .shift = true, .alt = true } }) |mods| {
+                const event: key.KeyEvent = .{
+                    .action = action,
+                    .key = k,
+                    .mods = mods,
+                    .unshifted_codepoint = k.codepoint() orelse 0,
+                };
+                var writer: std.Io.Writer = .fixed(&buf);
+                try encode(&writer, event, .{ .kitty_flags = flags });
+                var win32_writer: std.Io.Writer = .fixed(&win32_buf);
+                try encode(&win32_writer, event, .{ .kitty_flags = flags, .win32_input = true });
+                try testing.expectEqualStrings(writer.buffered(), win32_writer.buffered());
+            }
+        }
+    }
 }

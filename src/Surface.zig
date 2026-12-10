@@ -1733,6 +1733,31 @@ fn modsChanged(self: *Surface, mods: input.Mods) void {
     }
 }
 
+/// Call this with the mods a mouse event carries. They only differ from
+/// ours if we missed the key event that changed them: a release can go to
+/// another app after a global hotkey takes focus, or be held back while an
+/// input method is composing. A mouse shape that a modifier key set would
+/// then be stale, so set it again from the mods.
+///
+/// The renderer state mutex MUST NOT be held.
+fn mouseModsChanged(self: *Surface, mods: input.Mods) !void {
+    if (self.mouse.mods.equal(mods.binding())) return;
+    self.modsChanged(mods);
+
+    if ((SurfaceMouse{
+        .physical_key = .unidentified,
+        .mouse_event = self.io.terminal.flags.mouse_event,
+        .mouse_shape = self.io.terminal.mouse_shape,
+        .mods = self.mouse.mods,
+        .over_link = self.mouse.over_link,
+        .hidden = self.mouse.hidden,
+    }).modsToMouseShape()) |shape| _ = try self.rt_app.performAction(
+        .{ .surface = self },
+        .mouse_shape,
+        shape,
+    );
+}
+
 /// Call this whenever the mouse moves or mods changed. The time
 /// at which this is called may matter for the correctness of other
 /// mouse events (see cursorPosCallback) but this is shared logic
@@ -3444,7 +3469,7 @@ fn encodeKey(
 ) !?termio.Message.WriteReq {
     const write_req: termio.Message.WriteReq = req: {
         // Build our encoding options, which requires the lock.
-        const encoding_opts = self.encodeKeyOpts();
+        const encoding_opts = self.encodeKeyOpts(event);
 
         // Try to write the input into a small array. This fits almost
         // every scenario. Larger situations can happen due to long
@@ -3510,19 +3535,38 @@ fn encodeKey(
     return write_req;
 }
 
-fn encodeKeyOpts(self: *const Surface) input.key_encode.Options {
+fn encodeKeyOpts(
+    self: *const Surface,
+    event: input.KeyEvent,
+) input.key_encode.Options {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     const t = &self.io.terminal;
 
     var opts: input.key_encode.Options = .fromTerminal(t);
 
+    // The terminal's modes do not turn win32-input-mode on by themselves
+    // (see the option). On Windows the program behind the pty is the
+    // console host: it asks for mode 9001 when it wants key records and
+    // turns them into what each console program asked for, so here the
+    // mode alone is the answer.
+    //
+    // Only an event that has the record Windows made for it is sent as
+    // one. The runtime leaves the record out of what a record cannot
+    // hold (a chord with the Windows key, text of more than one UTF-16
+    // unit, injected text) and out of a release whose press had none,
+    // and those keep the encoding they have without the mode.
+    //
     // Once the process has exited, a key that encodes to anything closes
     // the surface (keyCallback). As key records, releases and modifier
     // keys encode too, and letting go of the key that was held when the
     // process exited would close it. Without the records only a press
     // of a key that sends something does, as everywhere else.
-    if (self.child_exited) opts.win32_input = false;
+    if (comptime builtin.target.os.tag == .windows) {
+        opts.win32_input = t.modes.get(.win32_input) and
+            event.win32 != null and
+            !self.child_exited;
+    }
 
     if (comptime builtin.target.os.tag != .macos) return opts;
 
@@ -3696,7 +3740,64 @@ const ScrollAmount = struct {
     pub fn magnitude(self: ScrollAmount) usize {
         return @abs(self.delta);
     }
+
+    /// Adds `offset` to `pending` and returns the whole cells to scroll,
+    /// rounded towards zero. The fraction of a cell left over stays in
+    /// `pending` for the next event.
+    fn accumulate(pending: *f64, offset: f64, cell_size: f64) ScrollAmount {
+        // The signs of the pending and offset should match so that we move
+        // further away from zero, but we don't assert this because in
+        // theory a user could scroll in the opposite direction and undo a
+        // pending scroll.
+        const total = pending.* + offset;
+        const cells = @trunc(total / cell_size);
+        pending.* = total - cells * cell_size;
+        return .{ .delta = @intFromFloat(cells) };
+    }
 };
+
+test "ScrollAmount.accumulate keeps the fraction of a cell left over" {
+    const testing = std.testing;
+    var pending: f64 = 0;
+
+    // Less than a cell scrolls nothing and is kept.
+    try testing.expectEqual(0, ScrollAmount.accumulate(&pending, 6, 10).delta);
+    try testing.expectApproxEqAbs(6, pending, 0.0001);
+
+    // Crossing a cell scrolls one and keeps what's past it.
+    try testing.expectEqual(1, ScrollAmount.accumulate(&pending, 6, 10).delta);
+    try testing.expectApproxEqAbs(2, pending, 0.0001);
+
+    // Several cells at once, rounded towards zero.
+    try testing.expectEqual(2, ScrollAmount.accumulate(&pending, 25, 10).delta);
+    try testing.expectApproxEqAbs(7, pending, 0.0001);
+}
+
+test "ScrollAmount.accumulate scrolls steadily in small steps" {
+    const testing = std.testing;
+
+    // 3.5 px steps on 10 px cells: 35 px in all is 3 cells, whatever the
+    // order the remainders fall in.
+    var pending: f64 = 0;
+    var total: isize = 0;
+    for (0..10) |_| total += ScrollAmount.accumulate(&pending, 3.5, 10).delta;
+    try testing.expectEqual(3, total);
+    try testing.expectApproxEqAbs(5, pending, 0.0001);
+
+    // And the same in the other direction.
+    pending = 0;
+    total = 0;
+    for (0..10) |_| total += ScrollAmount.accumulate(&pending, -3.5, 10).delta;
+    try testing.expectEqual(-3, total);
+    try testing.expectApproxEqAbs(-5, pending, 0.0001);
+}
+
+test "ScrollAmount.accumulate lets the opposite direction undo pending" {
+    const testing = std.testing;
+    var pending: f64 = 8;
+    try testing.expectEqual(0, ScrollAmount.accumulate(&pending, -5, 10).delta);
+    try testing.expectApproxEqAbs(3, pending, 0.0001);
+}
 
 /// Mouse scroll event. Negative is down, left. Positive is up, right.
 ///
@@ -3749,52 +3850,19 @@ pub fn scrollCallback(
             }
         };
 
-        // Add our previously saved pending amount to the offset to get the
-        // new offset value. The signs of the pending and yoff should match
-        // so that we move further away from zero, but we don't assert
-        // this because in theory a user could scroll in the opposite
-        // direction and undo a pending scroll.
-        const poff: f64 = self.mouse.pending_scroll_y + yoff_adjusted;
-
-        // If the new offset is less than a single unit of scroll, we save
-        // the new pending value and do not scroll yet.
-        if (@abs(poff) < cell_size) {
-            self.mouse.pending_scroll_y = poff;
-            break :y .{};
-        }
-
-        // We scroll by the number of rows in the offset and save the remainder
-        const amount = poff / cell_size;
-        assert(@abs(amount) >= 1);
-        self.mouse.pending_scroll_y = poff - (amount * cell_size);
-
-        // Round towards zero.
-        const delta: isize = @intFromFloat(@trunc(amount));
-        assert(@abs(delta) >= 1);
-
-        break :y .{ .delta = delta };
+        break :y .accumulate(&self.mouse.pending_scroll_y, yoff_adjusted, cell_size);
     };
 
-    // For detailed comments see the y calculation above.
+    // Non-precision horizontal scrolls are whole ticks, so only precision
+    // scrolls accumulate.
     const x: ScrollAmount = if (xoff == 0) .{} else x: {
         if (!scroll_mods.precision) {
             const x_delta_isize: isize = @intFromFloat(@round(xoff));
             break :x .{ .delta = x_delta_isize };
         }
 
-        const poff: f64 = self.mouse.pending_scroll_x + xoff;
         const cell_size: f64 = @floatFromInt(self.size.cell.width);
-        if (@abs(poff) < cell_size) {
-            self.mouse.pending_scroll_x = poff;
-            break :x .{};
-        }
-
-        const amount = poff / cell_size;
-        assert(@abs(amount) >= 1);
-        self.mouse.pending_scroll_x = poff - (amount * cell_size);
-        const delta: isize = @intFromFloat(@trunc(amount));
-        assert(@abs(delta) >= 1);
-        break :x .{ .delta = delta };
+        break :x .accumulate(&self.mouse.pending_scroll_x, xoff, cell_size);
     };
 
     // log.info("SCROLL: delta_y={} delta_x={}", .{ y.delta, x.delta });
@@ -4061,7 +4129,7 @@ pub fn mouseButtonCallback(
     if (self.mouse.hidden) self.showMouse();
 
     // Update our modifiers if they changed
-    self.modsChanged(mods);
+    try self.mouseModsChanged(mods);
 
     // This is set to true if the terminal is allowed to capture the shift
     // modifier. Note we can do this more efficiently probably with less
@@ -4843,7 +4911,7 @@ pub fn cursorPosCallback(
     if (self.mouse.hidden) self.showMouse();
 
     // Update our modifiers if they changed
-    if (mods) |v| self.modsChanged(v);
+    if (mods) |v| try self.mouseModsChanged(v);
 
     // The mouse position in the viewport
     const pos_vp = self.posToViewport(pos.x, pos.y);
@@ -6816,7 +6884,7 @@ test "queueIo frees allocated writes in readonly mode" {
     } }, .unlocked);
 }
 
-test "encodeKeyOpts: no key records once the process has exited" {
+test "encodeKeyOpts: which events are sent as key records" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
 
@@ -6828,13 +6896,25 @@ test "encodeKeyOpts: no key records once the process has exited" {
     defer surface.io.terminal.deinit(testing.allocator);
     surface.io.terminal.modes.set(.win32_input, true);
 
+    const event: input.KeyEvent = .{
+        .key = .enter,
+        .win32 = .{ .virtual_key = 0x0D, .scan_code = 0x1C, .unit = 0x0D },
+    };
     surface.child_exited = false;
-    try testing.expect(surface.encodeKeyOpts().win32_input);
+    try testing.expect(surface.encodeKeyOpts(event).win32_input);
+
+    // An event the runtime gave no record keeps its other encoding.
+    try testing.expect(!surface.encodeKeyOpts(.{ .key = .enter }).win32_input);
+
+    // And so does every event while the mode is off.
+    surface.io.terminal.modes.set(.win32_input, false);
+    try testing.expect(!surface.encodeKeyOpts(event).win32_input);
+    surface.io.terminal.modes.set(.win32_input, true);
 
     // A key that encodes closes the surface then, and as a record a
     // release or a modifier encodes.
     surface.child_exited = true;
-    try testing.expect(!surface.encodeKeyOpts().win32_input);
+    try testing.expect(!surface.encodeKeyOpts(event).win32_input);
 }
 
 test "Keyboard: the release of a press that was not written is not written" {
