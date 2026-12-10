@@ -134,8 +134,16 @@ pub fn deinit(self: *Thread) void {
 
 /// The main entrypoint for the thread.
 pub fn threadMain(self: *Thread, io: *termio.Termio) void {
+    // This is the data sent to xev callbacks. We want a pointer to both
+    // ourselves and the thread data so we can thread that through (pun intended).
+    //
+    // It lives here and not in threadMain_ because the loop can run again
+    // below, to drain the mailbox, after threadMain_ has failed. The
+    // callbacks registered on the loop still point to it then.
+    var cb: CallbackData = .{ .self = self, .io = io };
+
     // Call child function so we can use errors...
-    self.threadMain_(io) catch |err| {
+    self.threadMain_(io, &cb) catch |err| {
         log.warn("error in io thread err={}", .{err});
 
         // Use an arena to simplify memory management below
@@ -233,7 +241,7 @@ pub fn threadMain(self: *Thread, io: *termio.Termio) void {
     }
 }
 
-fn threadMain_(self: *Thread, io: *termio.Termio) !void {
+fn threadMain_(self: *Thread, io: *termio.Termio, cb: *CallbackData) !void {
     defer log.debug("IO thread exited", .{});
 
     // Right now, on Darwin, `std.Thread.setName` can only name the current
@@ -256,21 +264,21 @@ fn threadMain_(self: *Thread, io: *termio.Termio) !void {
         // else => return error.TermioUnsupportedMailbox,
     };
 
-    // This is the data sent to xev callbacks. We want a pointer to both
-    // ourselves and the thread data so we can thread that through (pun intended).
-    var cb: CallbackData = .{ .self = self, .io = io };
+    // Start the async handlers. We start these first so that they're
+    // registered even if anything below fails so we can drain the mailbox
+    // and wait for the surface to stop us. Nothing runs them until the
+    // loop does, and a failure below sets the drain flag before that,
+    // so they never see thread data that wasn't set up.
+    mailbox.wakeup.wait(&self.loop, &self.wakeup_c, CallbackData, cb, wakeupCallback);
+    self.stop.wait(&self.loop, &self.stop_c, CallbackData, cb, stopCallback);
 
     // Run our thread start/end callbacks. This allows the implementation
-    // to hook into the event loop as needed. The thread data is created
-    // on the stack here so that it has a stable pointer throughout the
+    // to hook into the event loop as needed. The thread data is in our
+    // caller's frame so that it has a stable pointer throughout the
     // lifetime of the thread.
     try io.threadEnter(self, &cb.data);
     defer cb.data.deinit();
     defer io.threadExit(&cb.data);
-
-    // Start the async handlers.
-    mailbox.wakeup.wait(&self.loop, &self.wakeup_c, CallbackData, &cb, wakeupCallback);
-    self.stop.wait(&self.loop, &self.stop_c, CallbackData, &cb, stopCallback);
 
     // Run
     log.debug("starting IO thread", .{});
