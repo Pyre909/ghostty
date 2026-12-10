@@ -5238,6 +5238,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                     .thread = undefined,
                 };
                 const s: *Search = &self.search.?;
+                // Without a thread there is no search: a later search or
+                // end_search would otherwise stop and join this one.
+                errdefer self.search = null;
                 errdefer s.state.deinit();
 
                 s.thread = try .spawn(
