@@ -425,8 +425,12 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     assert(td.backend == .exec);
     const exec = &td.backend.exec;
 
-    // Stopping ends the console, and the terminal must not hear of it:
-    // on a failed Termio.threadEnter this ThreadData is gone right after.
+    // The loop can still run after this, to drain the mailbox when the
+    // IO thread failed, and with it the callbacks registered in
+    // threadEnter. They must not act on a backend that is stopped.
+    exec.stopped = true;
+
+    // Stopping ends the console, and the terminal must not hear of it.
     if (comptime builtin.target.os.tag == .windows) {
         if (exec.handoff_exit) |h| h.detach();
     }
@@ -655,6 +659,7 @@ fn processExit(
     r: xev.Process.WaitError!u32,
 ) xev.CallbackAction {
     const exit_code = r catch unreachable;
+    if (td_.?.backend.exec.stopped) return .disarm;
     processExitCommon(td_.?, exit_code);
     return .disarm;
 }
@@ -666,6 +671,7 @@ fn flatpakExit(
     r: FlatpakHostCommand.WaitError!u8,
 ) void {
     const exit_code = r catch unreachable;
+    if (td_.?.backend.exec.stopped) return;
     processExitCommon(td_.?, exit_code);
 }
 
@@ -698,6 +704,7 @@ fn termiosTimer(
     const td = td_.?;
     assert(td.backend == .exec);
     const exec = &td.backend.exec;
+    if (exec.stopped) return .disarm;
 
     // This is kind of hacky but we rebuild a Pty struct to get the
     // termios data.
@@ -899,6 +906,10 @@ pub const ThreadData = struct {
     termios_timer: xev.Timer,
     termios_timer_c: xev.Completion = .{},
     termios_timer_running: bool = true,
+
+    /// True once threadExit has stopped the backend. The callbacks
+    /// registered on the loop do nothing from then on.
+    stopped: bool = false,
 
     /// The last known termios mode. Used for change detection
     /// to prevent unnecessary locking of expensive mutexes.

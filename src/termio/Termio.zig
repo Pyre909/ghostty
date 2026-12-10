@@ -84,6 +84,9 @@ const ThreadEnterState = struct {
     /// if it fails, because Exec only starts once.
     input: configpkg.io.RepeatableReadableIO,
 
+    /// What `prepareInput` made of `input`, for `queueInitialInput`.
+    prepared: []const []const u8 = &.{},
+
     pub fn create(
         alloc: Allocator,
         config: *const configpkg.Config,
@@ -368,8 +371,9 @@ pub fn threadEnter(
     thread: *termio.Thread,
     data: *ThreadData,
 ) !void {
-    // Always free our thread enter state when we're done.
-    defer if (self.thread_enter_state) |v| {
+    // Free our thread enter state if we fail. If we don't, then
+    // queueInitialInput frees it.
+    errdefer if (self.thread_enter_state) |v| {
         v.destroy();
         self.thread_enter_state = null;
     };
@@ -377,10 +381,7 @@ pub fn threadEnter(
     // If we have thread enter state then we're going to validate
     // and set that all up now so that we can error before we actually
     // start the command and pty.
-    const inputs: []const []const u8 = if (self.thread_enter_state) |v|
-        try v.prepareInput()
-    else
-        &.{};
+    if (self.thread_enter_state) |v| v.prepared = try v.prepareInput();
 
     data.* = .{
         .alloc = self.alloc,
@@ -393,10 +394,21 @@ pub fn threadEnter(
 
     // Setup our backend
     try self.backend.threadEnter(self.alloc, self, data);
-    errdefer self.backend.threadExit(data);
+}
 
-    // If we have inputs, then queue them all up.
-    for (inputs) |input| self.queueWrite(data, input, false) catch |err| {
+/// Queue the configured input, if any, for the command that threadEnter
+/// started. This is separate from threadEnter so that a failure here
+/// leaves the caller with thread data it knows is set up: the backend's
+/// callbacks are on the loop by now, and the caller must keep the data
+/// for as long as the loop can run them.
+pub fn queueInitialInput(self: *Termio, data: *ThreadData) !void {
+    const state = self.thread_enter_state orelse return;
+    defer {
+        state.destroy();
+        self.thread_enter_state = null;
+    }
+
+    for (state.prepared) |input| self.queueWrite(data, input, false) catch |err| {
         log.warn("failed to queue input err={}", .{err});
         return error.InputFailed;
     };

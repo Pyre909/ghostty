@@ -239,6 +239,9 @@ pub fn threadMain(self: *Thread, io: *termio.Termio) void {
             log.err("failed to start xev loop for draining err={}", .{err});
         };
     }
+
+    // Only now is nothing left that can run a backend callback.
+    if (cb.entered) cb.data.deinit();
 }
 
 fn threadMain_(self: *Thread, io: *termio.Termio, cb: *CallbackData) !void {
@@ -276,9 +279,16 @@ fn threadMain_(self: *Thread, io: *termio.Termio, cb: *CallbackData) !void {
     // to hook into the event loop as needed. The thread data is in our
     // caller's frame so that it has a stable pointer throughout the
     // lifetime of the thread.
+    //
+    // The thread data is freed by our caller, after any drain: once the
+    // backend has started, its callbacks are on the loop and point to it.
     try io.threadEnter(self, &cb.data);
-    defer cb.data.deinit();
+    cb.entered = true;
     defer io.threadExit(&cb.data);
+
+    // Queue the initial input. If this fails the backend is stopped by
+    // the defer above and we drain like any other failure.
+    try io.queueInitialInput(&cb.data);
 
     // Run
     log.debug("starting IO thread", .{});
@@ -291,6 +301,10 @@ const CallbackData = struct {
     self: *Thread,
     io: *termio.Termio,
     data: termio.Termio.ThreadData = undefined,
+
+    /// True once threadEnter has succeeded, so `data` is set up and must
+    /// be freed.
+    entered: bool = false,
 };
 
 /// Drain the mailbox, handling all the messages in our terminal implementation.
