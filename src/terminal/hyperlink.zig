@@ -90,15 +90,14 @@ pub const Hyperlink = struct {
     }
 
     pub fn eql(self: *const Hyperlink, other: *const Hyperlink) bool {
+        if (std.meta.activeTag(self.id) != std.meta.activeTag(other.id)) return false;
         switch (self.id) {
-            .implicit => |v| switch (other.id) {
-                .implicit => |o| if (v != o) return false,
-                .explicit => return false,
-            },
-            .explicit => |v| switch (other.id) {
-                .implicit => return false,
-                .explicit => |o| if (!std.mem.eql(u8, v, o)) return false,
-            },
+            .implicit => |v| if (v != other.id.implicit) return false,
+            .explicit => |v| if (!std.mem.eql(
+                u8,
+                v,
+                other.id.explicit,
+            )) return false,
         }
 
         return std.mem.eql(u8, self.uri, other.uri);
