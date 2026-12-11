@@ -48,6 +48,219 @@ const DisplayLink = switch (builtin.target.os.tag) {
 
 const log = std.log.scoped(.generic_renderer);
 
+/// Which of a font grid's atlases a renderer's cells were built from, and
+/// what the renderer has done about cells of atlases that are gone.
+///
+/// The cells hold positions in the grid's atlases. The grid empties its
+/// atlases when one is full and cannot grow, for any of the renderers
+/// that share it (see `font.SharedGrid.atlas_generation`), and cells
+/// built before that are stale: they cannot be drawn, only built again,
+/// which a frame update on the render thread does. This decides who asks
+/// for that update and how often, so that a renderer neither keeps an
+/// old frame for good nor wakes its thread without end.
+///
+/// All of it is guarded by the renderer's draw mutex.
+const CellsAtlas = struct {
+    /// The grid's id and atlas generation the cells were last built from.
+    grid: usize,
+    generation: usize,
+
+    /// The number of frame updates in a row that ended with stale cells,
+    /// or `gave_up`. While this is not zero a draw does not ask for an
+    /// update; `retry` does, a few times.
+    unsettled: u8 = 0,
+
+    /// Set when a draw that found stale cells has woken the render
+    /// thread, until a frame update builds cells. That update may not be
+    /// the one the wake brings: an update returns before it builds while
+    /// the terminal is in synchronized output, or when it has no memory.
+    /// Waking again for each draw until then would be a loop with nothing
+    /// to pace it.
+    wake_sent: bool = false,
+
+    /// How many more updates are asked for after one ended with stale
+    /// cells. An update builds the cells twice, so it ends that way when
+    /// the atlases were emptied during both. If another renderer did
+    /// that, an update a moment later finds the atlases at rest. If this
+    /// renderer's own screen of glyphs does not fit atlases of the
+    /// largest size, every update ends the same, so this is small.
+    const max_retries = 3;
+
+    /// The value of `unsettled` for cells that no update is asked for.
+    /// The next update for another reason builds them all the same.
+    const gave_up = max_retries + 1;
+
+    /// What `updateEnd` found.
+    const Outcome = enum {
+        /// The cells are of the grid's atlases as they are.
+        settled,
+        /// The atlases were emptied during every build of this update.
+        emptied,
+        /// As `emptied`, and no further update will be asked for.
+        emptied_last,
+        /// A build failed, which left cells that were stale before.
+        failed,
+    };
+
+    /// Whether the cells are of another grid than this one, or of
+    /// atlases this grid has emptied since.
+    fn stale(self: *const CellsAtlas, grid: usize, generation: usize) bool {
+        return self.grid != grid or self.generation != generation;
+    }
+
+    /// The cells were built. The generation is the one read before the
+    /// first glyph was asked for, so that an emptying during the build
+    /// leaves them stale.
+    fn built(self: *CellsAtlas, grid: usize, generation: usize) void {
+        self.grid = grid;
+        self.generation = generation;
+    }
+
+    /// A frame update is about to build the cells.
+    fn updateBegin(self: *CellsAtlas) void {
+        self.wake_sent = false;
+    }
+
+    /// A frame update is done building the cells. `is_stale` is whether
+    /// they are stale now, and `failed` whether a build failed.
+    fn updateEnd(self: *CellsAtlas, is_stale: bool, failed: bool) Outcome {
+        if (!is_stale) {
+            self.unsettled = 0;
+            return .settled;
+        }
+
+        // A failed build was for memory. Asking for another update
+        // would only fail the same way again.
+        if (failed) {
+            self.unsettled = gave_up;
+            return .failed;
+        }
+
+        if (self.unsettled < gave_up) self.unsettled += 1;
+        return if (self.unsettled == gave_up) .emptied_last else .emptied;
+    }
+
+    /// A draw found the cells stale. Returns whether it should wake the
+    /// render thread for a frame update.
+    fn drawWake(self: *CellsAtlas) bool {
+        if (self.unsettled != 0 or self.wake_sent) return false;
+        self.wake_sent = true;
+        return true;
+    }
+
+    /// Whether a frame update should be scheduled for cells that the
+    /// last one left stale.
+    fn retry(self: *const CellsAtlas) bool {
+        return self.unsettled != 0 and self.unsettled != gave_up;
+    }
+};
+
+test "cells atlas: cells are stale after another grid or an emptying" {
+    const testing = std.testing;
+    var c: CellsAtlas = .{ .grid = 7, .generation = 0 };
+    try testing.expect(!c.stale(7, 0));
+    try testing.expect(c.stale(7, 1));
+    try testing.expect(c.stale(8, 0));
+
+    c.built(8, 3);
+    try testing.expect(!c.stale(8, 3));
+    try testing.expect(c.stale(7, 3));
+    try testing.expect(c.stale(8, 4));
+}
+
+test "cells atlas: a draw wakes the thread once until an update builds" {
+    const testing = std.testing;
+    var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
+
+    // Emptied by another renderer after our update: the first draw
+    // wakes the thread. The update that follows may return before it
+    // builds, so the draws after it do not wake the thread again.
+    try testing.expect(c.drawWake());
+    try testing.expect(!c.drawWake());
+    try testing.expect(!c.drawWake());
+    try testing.expect(!c.retry());
+
+    // An update that builds, after which the atlases are emptied
+    // again: a draw wakes the thread again.
+    c.updateBegin();
+    c.built(1, 1);
+    try testing.expectEqual(.settled, c.updateEnd(c.stale(1, 1), false));
+    try testing.expect(c.drawWake());
+    try testing.expect(!c.drawWake());
+}
+
+test "cells atlas: an update that ends stale is tried again a few times" {
+    const testing = std.testing;
+    var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
+
+    // Every update ends with the atlases emptied under it. Each but the
+    // last asks for another, and no draw asks for one meanwhile.
+    var generation: usize = 0;
+    var updates: usize = 0;
+    while (true) {
+        c.updateBegin();
+        c.built(1, generation);
+        generation += 1;
+        const outcome = c.updateEnd(c.stale(1, generation), false);
+        updates += 1;
+        try testing.expect(!c.drawWake());
+        if (!c.retry()) {
+            try testing.expectEqual(.emptied_last, outcome);
+            break;
+        }
+        try testing.expectEqual(.emptied, outcome);
+        try testing.expect(updates < 100);
+    }
+    try testing.expectEqual(1 + CellsAtlas.max_retries, updates);
+
+    // It stays that way through later updates that end the same.
+    c.updateBegin();
+    try testing.expectEqual(.emptied_last, c.updateEnd(true, false));
+    try testing.expect(!c.retry());
+    try testing.expect(!c.drawWake());
+
+    // An update that ends with good cells starts over.
+    c.updateBegin();
+    c.built(1, generation);
+    try testing.expectEqual(.settled, c.updateEnd(c.stale(1, generation), false));
+    try testing.expect(!c.retry());
+    generation += 1;
+    try testing.expect(c.drawWake());
+}
+
+test "cells atlas: a retry that settles ends the retries" {
+    const testing = std.testing;
+    var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
+
+    // Another renderer emptied the atlases during both builds.
+    c.updateBegin();
+    c.built(1, 1);
+    try testing.expectEqual(.emptied, c.updateEnd(c.stale(1, 2), false));
+    try testing.expect(c.retry());
+
+    // The update that asks for finds them at rest.
+    c.updateBegin();
+    c.built(1, 2);
+    try testing.expectEqual(.settled, c.updateEnd(c.stale(1, 2), false));
+    try testing.expect(!c.retry());
+}
+
+test "cells atlas: a failed build of stale cells is not tried again" {
+    const testing = std.testing;
+    var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
+
+    c.updateBegin();
+    try testing.expectEqual(.failed, c.updateEnd(c.stale(1, 1), true));
+    try testing.expect(!c.retry());
+    try testing.expect(!c.drawWake());
+
+    // A failed build of cells that are good leaves nothing to do.
+    c.updateBegin();
+    c.built(1, 1);
+    try testing.expectEqual(.settled, c.updateEnd(c.stale(1, 1), true));
+    try testing.expect(!c.retry());
+}
+
 /// Create a renderer type with the provided graphics API wrapper.
 ///
 /// The graphics API wrapper must provide the interface outlined below.
@@ -269,28 +482,20 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// cannot go on without work only the render thread does
         /// notifies it: a sync draw that finds the device lost, for the
         /// recovery, and a draw that finds the cells are of an atlas
-        /// that is gone, for the rebuild (see `drawFrameLocked`).
+        /// that is gone, for the rebuild (see `drawStale`).
         /// Guarded by `draw_mutex`.
         render_wakeup: ?*xev.Async = null,
 
         /// The font grid and its atlas generation that `cells` was last
-        /// built from. The cells hold positions in the grid's atlases,
-        /// so they can be drawn only while both still match the grid
-        /// (see `cellsStale`).
-        cells_atlas_grid: usize,
-        cells_atlas_generation: usize,
+        /// built from, and what was done about cells that are of atlases
+        /// the grid has emptied. The cells can be drawn only while they
+        /// match the grid (see `cellsStale`).
+        cells_atlas: CellsAtlas,
 
         /// The font grid whose atlases we last limited to the largest
         /// texture our graphics API takes, or 0 for none yet (no grid
         /// has that id). See `drawFrameLocked`.
         atlas_limit_grid: usize = 0,
-
-        /// Set when two rebuilds in a row each ended with the atlases
-        /// emptied under them. With the atlases as large as they get,
-        /// that is a screen of glyphs that does not fit them, and a
-        /// third try would end the same way. A draw then does not ask
-        /// for another rebuild; the next update tries again.
-        atlas_unsettled: bool = false,
 
         /// Whether or not we have custom shaders.
         has_custom_shaders: bool = false,
@@ -883,8 +1088,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Fonts
                 .font_grid = options.font_grid,
-                .cells_atlas_grid = options.font_grid.id,
-                .cells_atlas_generation = options.font_grid.atlas_generation.load(.monotonic),
+                .cells_atlas = .{
+                    .grid = options.font_grid.id,
+                    .generation = options.font_grid.atlas_generation.load(.monotonic),
+                },
                 .font_shaper = font_shaper,
                 .font_shaper_cache = font.ShaperCache.init(),
 
@@ -1213,9 +1420,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// graphics animation wants an update wake when its next
         /// frame is due. A graphics API that lost its device wants a
         /// draw wake when it may next try to replace it, and an update
-        /// wake once it has, to upload the kitty images again. The renderer
-        /// thread drives its animation timer off this, re-querying
-        /// after every wake.
+        /// wake once it has, to upload the kitty images again. Cells that
+        /// a frame update could not settle want an update wake. The
+        /// renderer thread drives its animation timer off this,
+        /// re-querying after every wake.
         ///
         /// Must be called on the render thread.
         pub fn animationWake(self: *const Self) ?AnimationWake {
@@ -1234,6 +1442,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // an idle surface would stay without them until its next
             // unrelated wakeup.
             if (self.images.kitty_rebuild) return .{
+                .delay_ms = draw_interval_ms,
+                .kind = .update,
+            };
+
+            // A frame update left cells of atlases that were emptied
+            // while it built them, which cannot be drawn. Another update
+            // builds them again, and an idle surface would otherwise keep
+            // its old frame until its next unrelated wakeup. Only frame
+            // updates write this, and they run on this thread.
+            if (self.cells_atlas.retry()) return .{
                 .delay_ms = draw_interval_ms,
                 .kind = .update,
             };
@@ -1779,6 +1997,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // another renderer on the same grid. The cells built
                 // before that hold positions of glyphs that are gone, so
                 // we build once more, which starts from all rows.
+                self.cells_atlas.updateBegin();
+                var failed = false;
                 for (0..2) |_| {
                     self.rebuildCells(
                         critical.preedit,
@@ -1794,14 +2014,22 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         // our old buffer (frozen contents) and log it.
                         comptime assert(@TypeOf(err) == error{OutOfMemory});
                         log.warn("error rebuilding GPU cells err={}", .{err});
+                        failed = true;
                     };
                     if (!self.cellsStale()) break;
                 }
-                self.atlas_unsettled = self.cellsStale();
-                if (self.atlas_unsettled) log.warn(
-                    "the font atlas was emptied during two cell rebuilds, not drawing these cells",
-                    .{},
-                );
+                switch (self.cells_atlas.updateEnd(self.cellsStale(), failed)) {
+                    // A failed rebuild is logged above.
+                    .settled, .failed => {},
+                    .emptied => log.warn(
+                        "the font atlas was emptied during two cell rebuilds, trying again",
+                        .{},
+                    ),
+                    .emptied_last => log.warn(
+                        "the font atlas was emptied during two cell rebuilds, not drawing these cells",
+                        .{},
+                    ),
+                }
 
                 // The scrollbar is only emitted during draws so we also
                 // check the scrollbar cache here and update if needed.
@@ -1884,9 +2112,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// Returns true if the display link should be resynced once the
         /// draw mutex is released. This is only ever true on the no-redraw
-        /// path, which a sync draw never takes. Sync draws come from the
-        /// main thread, so this keeps `syncDisplayLink` on the render
-        /// thread as its contract requires.
+        /// path, which a sync draw never takes, and for a draw that is
+        /// not sync and finds nothing it can draw (`drawStale`). Sync
+        /// draws come from the main thread, so this keeps
+        /// `syncDisplayLink` on the render thread as its contract
+        /// requires.
         fn drawFrameLocked(
             self: *Self,
             sync: bool,
@@ -2015,6 +2245,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // display link at this point.
                 return true;
             }
+
+            // Cells of atlases that are gone cannot be drawn (see the
+            // atlas sync below, which checks again under the grid's
+            // lock). This is known before any work is done for a frame.
+            if (self.cellsStale()) return self.drawStale(sync);
+
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
 
@@ -2109,8 +2345,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // same atlas generation as the cells. If the cells are of an
             // older one, or of another grid, the glyphs they point at
             // are gone and drawing them would show other glyphs in their
-            // place, so this frame is not drawn. The render thread
-            // builds the cells again and draws.
+            // place, so this frame is not drawn (`drawStale`).
             //
             // Nothing to sync and nothing stale needs no lock: the frame's
             // textures are its own copies, so if the atlases are emptied
@@ -2146,16 +2381,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             };
             if (stale) {
                 swap_chain.releaseFrame();
-
-                // The cells still have to be drawn once they are rebuilt.
-                self.cells_rebuilt = true;
-
-                if (!self.atlas_unsettled) {
-                    if (self.render_wakeup) |wakeup| wakeup.notify() catch |err| {
-                        log.warn("error waking the render thread err={}", .{err});
-                    };
-                }
-                return false;
+                return self.drawStale(sync);
             }
 
             // Get a frame context from the graphics API.
@@ -2904,9 +3130,37 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// This requires the draw mutex. The answer holds for as long as
         /// the caller also holds the font grid's lock, shared or not.
         fn cellsStale(self: *const Self) bool {
-            return self.font_grid.id != self.cells_atlas_grid or
-                self.font_grid.atlas_generation.load(.monotonic) !=
-                    self.cells_atlas_generation;
+            return self.cells_atlas.stale(
+                self.font_grid.id,
+                self.font_grid.atlas_generation.load(.monotonic),
+            );
+        }
+
+        /// What a draw does when it finds stale cells (`cellsStale`): it
+        /// draws nothing, and sees that the render thread builds the
+        /// cells again. Returns what `drawFrameLocked` then returns.
+        ///
+        /// This requires the draw mutex.
+        fn drawStale(self: *Self, sync: bool) bool {
+            // Nothing can be drawn before the cells are built again,
+            // and building them sets `cells_rebuilt`, which draws
+            // everything. Left set, these would keep a display link
+            // running draws that end here.
+            self.cells_rebuilt = false;
+            self.images_rebuilt = false;
+
+            // The cells may have been good when the last frame update
+            // ended, in which case nothing else is going to build them
+            // again: another renderer emptied the atlases since.
+            if (self.cells_atlas.drawWake()) {
+                if (self.render_wakeup) |wakeup| wakeup.notify() catch |err| {
+                    log.warn("error waking the render thread err={}", .{err});
+                };
+            }
+
+            // The display link can probably pause until then, as when
+            // there is nothing to redraw.
+            return !sync;
         }
 
         /// Convert the terminal state to GPU cells stored in CPU memory. These
@@ -3212,8 +3466,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             // Update that our cells rebuilt
             self.cells_rebuilt = true;
-            self.cells_atlas_grid = atlas_grid;
-            self.cells_atlas_generation = atlas_generation;
+            self.cells_atlas.built(atlas_grid, atlas_generation);
 
             // Log some things
             // log.debug("rebuildCells complete cached_runs={}", .{
