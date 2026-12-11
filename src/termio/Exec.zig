@@ -658,8 +658,10 @@ fn processExit(
     _: *xev.Completion,
     r: xev.Process.WaitError!u32,
 ) xev.CallbackAction {
-    const exit_code = r catch unreachable;
+    // A stopped backend's command was ended and reaped by threadExit, so
+    // the watcher may have an error for us here, and has nothing to tell.
     if (td_.?.backend.exec.stopped) return .disarm;
+    const exit_code = r catch unreachable;
     processExitCommon(td_.?, exit_code);
     return .disarm;
 }
@@ -670,8 +672,8 @@ fn flatpakExit(
     _: *FlatpakHostCommand.Completion,
     r: FlatpakHostCommand.WaitError!u8,
 ) void {
-    const exit_code = r catch unreachable;
     if (td_.?.backend.exec.stopped) return;
+    const exit_code = r catch unreachable;
     processExitCommon(td_.?, exit_code);
 }
 
@@ -3024,6 +3026,27 @@ test "execCommand windows: direct command is passed through unchanged" {
     try testing.expectEqual(2, result.len);
     try testing.expectEqualStrings("C:\\tools\\foo.exe", result[0]);
     try testing.expectEqualStrings("arg with spaces", result[1]);
+}
+
+test "a stopped backend's exit watcher takes an error and does nothing" {
+    const testing = std.testing;
+
+    // The first error the watcher can give on this platform, if any.
+    const errors = @typeInfo(xev.Process.WaitError).error_set orelse
+        return error.SkipZigTest;
+    if (errors.len == 0) return error.SkipZigTest;
+    const err: xev.Process.WaitError = @errorCast(@field(anyerror, errors[0].name));
+
+    // Thread data that is never touched but for the flag. Anything else
+    // the callback did with it, such as telling the surface, would fault.
+    var td: termio.Termio.ThreadData = undefined;
+    td.backend = .{ .exec = undefined };
+    td.backend.exec.stopped = true;
+
+    try testing.expectEqual(
+        xev.CallbackAction.disarm,
+        processExit(&td, undefined, undefined, err),
+    );
 }
 
 test "init frees the env when it fails" {
