@@ -795,20 +795,22 @@ fn windowsIsFile(path: []const u8) bool {
     return attrs & windows.FILE_ATTRIBUTE_DIRECTORY == 0;
 }
 
-/// `path` in UTF-16 in `buf`, or null for one that is not UTF-8 or is
-/// longer than a Windows path: neither names a file.
+/// `path` in UTF-16 in `buf`, or null for one that is not WTF-8 or is
+/// longer than a Windows path: neither names a file. WTF-8 and not
+/// UTF-8, since a directory of the search can hold an unpaired
+/// surrogate in its name.
 fn windowsWidePath(
     buf: *[std.os.windows.PATH_MAX_WIDE + 1]u16,
     path: []const u8,
 ) ?[:0]const u16 {
-    // Validated first: calcUtf16LeLen slices the sequence a lead byte
+    // Validated first: calcWtf16LeLen slices the sequence a lead byte
     // announces without checking that the input holds it, so a path that
     // ends partway through a character would be read past its end. And
     // the length before the conversion, which assumes its output fits.
-    if (!std.unicode.utf8ValidateSlice(path)) return null;
-    const units = std.unicode.calcUtf16LeLen(path) catch return null;
+    if (!std.unicode.wtf8ValidateSlice(path)) return null;
+    const units = std.unicode.calcWtf16LeLen(path) catch return null;
     if (units > buf.len - 1) return null;
-    const len = std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], path) catch return null;
+    const len = std.unicode.wtf8ToWtf16Le(buf[0 .. buf.len - 1], path) catch return null;
     buf[len] = 0;
     return buf[0..len :0];
 }
@@ -974,11 +976,15 @@ test "Command: windows takes no path longer than a Windows path for a file" {
     try testing.expectEqual(std.os.windows.PATH_MAX_WIDE, fits.len);
     try testing.expectEqual('a', fits[fits.len - 1]);
 
-    // A path that ends partway through a character is not UTF-8: no
+    // A path that ends partway through a character is not WTF-8: no
     // file, and nothing read past its end.
     try testing.expect(!windowsIsFile("C:\\a\xc3"));
     try testing.expect(windowsWidePath(&buf, "C:\\a\xc3") == null);
     try testing.expect(windowsWidePath(&buf, "\xf0\x9f") == null);
+
+    // An unpaired surrogate, which a Windows name can hold, is kept.
+    const lone = windowsWidePath(&buf, "C:\\d\xED\xA0\x80").?;
+    try testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'd', 0xD800 }, lone);
 }
 
 test "Command: windows releases the process and thread handles" {
