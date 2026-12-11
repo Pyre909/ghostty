@@ -87,10 +87,11 @@ const HandoffExit = if (builtin.target.os.tag == .windows) struct {
     process: windows.HANDLE,
     /// The thread-pool wait on `server`, from `watch` until `detach`.
     wait: ?windows.HANDLE = null,
-    /// The terminal told of the end, from `arm` until `detach`. A
-    /// failed Termio.threadEnter tears the backend down without
-    /// ThreadData.deinit, and the ThreadData lives on its thread's
-    /// stack, so the callback must not reach it after threadExit.
+    /// The terminal told of the end, from `arm` until `detach`.
+    /// threadExit detaches before it stops the console, and the loop
+    /// can run after that, to drain the mailbox of an IO thread that
+    /// failed: the end of a console that was stopped is not the
+    /// terminal's to hear of.
     td: ?*termio.Termio.ThreadData = null,
 
     const Self = @This();
@@ -206,7 +207,9 @@ const HandoffExit = if (builtin.target.os.tag == .windows) struct {
     }
 
     /// No loop may run the queued completion after this: on the normal
-    /// path the loop is stopped, and a failed Exec.threadEnter never arms.
+    /// path the loop is stopped, a failed Exec.threadEnter never arms,
+    /// and after a failure later than that the drain has run, which
+    /// finishes the completion `detach` woke.
     fn destroy(self: *Self, alloc: Allocator) void {
         self.unwatch();
         self.notify.deinit();
