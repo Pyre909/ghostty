@@ -318,7 +318,10 @@ fn fork() !posix.pid_t {
 }
 
 fn startWindows(self: *Command, arena: Allocator) !void {
-    const cwd_w = if (self.cwd) |cwd| try std.unicode.utf8ToUtf16LeAllocZ(arena, cwd) else null;
+    // The directory, the command line and the environment are WTF-8, not
+    // UTF-8: a Windows name or value can hold an unpaired surrogate, and
+    // the environment we inherit comes to us that way.
+    const cwd_w = if (self.cwd) |cwd| try std.unicode.wtf8ToWtf16LeAllocZ(arena, cwd) else null;
 
     // Pass null for lpApplicationName and put the program as the first
     // token of lpCommandLine, so that CreateProcessW starts it as it
@@ -340,8 +343,11 @@ fn startWindows(self: *Command, arena: Allocator) !void {
         resolved[0] = found;
         break :found try windowsCreateCommandLine(arena, resolved);
     } else try windowsCreateCommandLine(arena, argv);
-    const command_line_w = try std.unicode.utf8ToUtf16LeAllocZ(arena, command_line);
-    const env_w = if (self.env) |env_map| try createWindowsEnvBlock(arena, env_map) else null;
+    const command_line_w = try std.unicode.wtf8ToWtf16LeAllocZ(arena, command_line);
+    const env_w = if (self.env) |env_map|
+        (try env_map.createWindowsBlock(arena, .{})).slice
+    else
+        null;
 
     const any_null_fd = self.stdin == null or self.stdout == null or self.stderr == null;
     const null_fd = if (any_null_fd) null_fd: {
@@ -491,7 +497,9 @@ fn startWindows(self: *Command, arena: Allocator) !void {
         null,
         if (self.pseudo_console == null) windows.TRUE else windows.FALSE,
         flags,
-        if (env_w) |w| w.ptr else null,
+        // The block is read, not written: the parameter is a void
+        // pointer that also takes an ANSI block.
+        if (env_w) |w| @constCast(w.ptr) else null,
         if (cwd_w) |w| w.ptr else null,
         @ptrCast(&startup_info_ex.StartupInfo),
         &process_information,
@@ -653,44 +661,6 @@ fn createNullDelimitedEnvMap(arena: mem.Allocator, env_map: *const EnvMap) ![:nu
     std.debug.assert(i == envp_count);
 
     return envp_buf;
-}
-
-// Copied from Zig. This is a publicly exported function but there is no
-// way to get it from the std package.
-fn createWindowsEnvBlock(allocator: mem.Allocator, env_map: *const EnvMap) ![]u16 {
-    // count bytes needed
-    const max_chars_needed = x: {
-        var max_chars_needed: usize = 4; // 4 for the final 4 null bytes
-        var it = env_map.iterator();
-        while (it.next()) |pair| {
-            // +1 for '='
-            // +1 for null byte
-            max_chars_needed += pair.key_ptr.len + pair.value_ptr.len + 2;
-        }
-        break :x max_chars_needed;
-    };
-    const result = try allocator.alloc(u16, max_chars_needed);
-    errdefer allocator.free(result);
-
-    var it = env_map.iterator();
-    var i: usize = 0;
-    while (it.next()) |pair| {
-        i += try std.unicode.utf8ToUtf16Le(result[i..], pair.key_ptr.*);
-        result[i] = '=';
-        i += 1;
-        i += try std.unicode.utf8ToUtf16Le(result[i..], pair.value_ptr.*);
-        result[i] = 0;
-        i += 1;
-    }
-    result[i] = 0;
-    i += 1;
-    result[i] = 0;
-    i += 1;
-    result[i] = 0;
-    i += 1;
-    result[i] = 0;
-    i += 1;
-    return try allocator.realloc(result, i);
 }
 
 /// Copied from Zig. This function could be made public in child_process.zig instead.
@@ -1409,6 +1379,50 @@ test "Command: custom env vars" {
     } else {
         try testing.expectEqualStrings("hello\n", contents);
     }
+}
+
+test "Command: windows starts with a directory, argument and variable that are not UTF-8" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // An unpaired surrogate, as WTF-8. Windows takes it in a file name
+    // and in an environment value.
+    const lone = "\xED\xA0\x80";
+
+    var td = try TempDir.init();
+    defer td.deinit();
+    try td.dir.createDir(io, "d" ++ lone, .default_dir);
+    const os_file = @import("os/file.zig");
+    const tmp = try os_file.allocTmpDir(alloc, global.environ());
+    defer os_file.freeTmpDir(alloc, tmp);
+    const cwd = try std.fs.path.joinZ(alloc, &.{ tmp, td.name(), "d" ++ lone });
+    defer alloc.free(cwd);
+
+    var env = EnvMap.init(alloc);
+    defer env.deinit();
+    try env.put("VALUE", "a" ++ lone ++ "b");
+
+    var cmd: Command = .{
+        .path = "C:\\Windows\\System32\\cmd.exe",
+        .args = &.{
+            "C:\\Windows\\System32\\cmd.exe",
+            "/C",
+            "echo " ++ lone ++ " >nul & if defined VALUE exit 7",
+        },
+        .cwd = cwd,
+        .env = &env,
+        .os_pre_exec = null,
+        .rt_pre_exec = null,
+        .rt_post_fork = null,
+        .rt_pre_exec_info = undefined,
+        .rt_post_fork_info = undefined,
+    };
+
+    try cmd.testingStart();
+    defer cmd.deinit();
+    const exit = try cmd.wait(true);
+    try testing.expectEqual(Exit{ .Exited = 7 }, exit);
 }
 
 test "Command: custom working directory" {
