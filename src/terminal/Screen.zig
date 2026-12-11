@@ -2867,7 +2867,9 @@ pub fn cursorSetHyperlink(self: *Screen) PageList.IncreaseCapacityError!void {
             // If this alloc fails then we know we also need to grow our
             // string bytes.
             //
-            // FIXME: increaseCapacity should not do this.
+            // FIXME: increaseCapacity should carry the cursor hyperlink
+            // into the new page itself, so that callers do not have to
+            // make room for it first.
             while (self.cursor.hyperlink) |link| {
                 if (page.string_alloc.alloc(
                     u8,
