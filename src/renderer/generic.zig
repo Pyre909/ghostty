@@ -265,11 +265,27 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// this is set to true so that we can do that whenever possible.
         reinitialize_shaders: bool = false,
 
-        /// The render thread's wakeup while its loop runs. Only set for
-        /// a graphics API that can lose its device: a sync draw that
-        /// finds the device lost notifies it so the render thread does
-        /// the recovery (see `drawFrameLocked`). Guarded by `draw_mutex`.
+        /// The render thread's wakeup while its loop runs. A draw that
+        /// cannot go on without work only the render thread does
+        /// notifies it: a sync draw that finds the device lost, for the
+        /// recovery, and a draw that finds the cells are of an atlas
+        /// that is gone, for the rebuild (see `drawFrameLocked`).
+        /// Guarded by `draw_mutex`.
         render_wakeup: ?*xev.Async = null,
+
+        /// The font grid and its atlas generation that `cells` was last
+        /// built from. The cells hold positions in the grid's atlases,
+        /// so they can be drawn only while both still match the grid
+        /// (see `cellsStale`).
+        cells_atlas_grid: usize,
+        cells_atlas_generation: usize,
+
+        /// Set when two rebuilds in a row each ended with the atlases
+        /// emptied under them. With the atlases as large as they get,
+        /// that is a screen of glyphs that does not fit them, and a
+        /// third try would end the same way. A draw then does not ask
+        /// for another rebuild; the next update tries again.
+        atlas_unsettled: bool = false,
 
         /// Whether or not we have custom shaders.
         has_custom_shaders: bool = false,
@@ -862,6 +878,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Fonts
                 .font_grid = options.font_grid,
+                .cells_atlas_grid = options.font_grid.id,
+                .cells_atlas_generation = options.font_grid.atlas_generation.load(.monotonic),
                 .font_shaper = font_shaper,
                 .font_shaper_cache = font.ShaperCache.init(),
 
@@ -996,7 +1014,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.api.loopEnter();
             }
 
-            if (comptime @hasDecl(GraphicsAPI, "deviceLost")) {
+            {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
                 self.render_wakeup = &thr.wakeup;
@@ -1015,7 +1033,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.api.loopExit();
             }
 
-            if (comptime @hasDecl(GraphicsAPI, "deviceLost")) {
+            {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
                 self.render_wakeup = null;
@@ -1750,22 +1768,35 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
 
-                // Build our GPU cells
-                self.rebuildCells(
-                    critical.preedit,
-                    renderer.cursorStyle(&self.terminal_state, .{
-                        .preedit = critical.preedit != null,
-                        .focused = self.focused,
-                        .blink_visible = cursor_blink_visible,
-                    }),
-                    &critical.links,
-                ) catch |err| {
-                    // This means we weren't able to allocate our buffer
-                    // to update the cells. In this case, we continue with
-                    // our old buffer (frozen contents) and log it.
-                    comptime assert(@TypeOf(err) == error{OutOfMemory});
-                    log.warn("error rebuilding GPU cells err={}", .{err});
-                };
+                // Build our GPU cells. The font grid empties its atlases
+                // when one is full and cannot grow, and that can happen
+                // in the middle of a rebuild, for a glyph of ours or of
+                // another renderer on the same grid. The cells built
+                // before that hold positions of glyphs that are gone, so
+                // we build once more, which starts from all rows.
+                for (0..2) |_| {
+                    self.rebuildCells(
+                        critical.preedit,
+                        renderer.cursorStyle(&self.terminal_state, .{
+                            .preedit = critical.preedit != null,
+                            .focused = self.focused,
+                            .blink_visible = cursor_blink_visible,
+                        }),
+                        &critical.links,
+                    ) catch |err| {
+                        // This means we weren't able to allocate our buffer
+                        // to update the cells. In this case, we continue with
+                        // our old buffer (frozen contents) and log it.
+                        comptime assert(@TypeOf(err) == error{OutOfMemory});
+                        log.warn("error rebuilding GPU cells err={}", .{err});
+                    };
+                    if (!self.cellsStale()) break;
+                }
+                self.atlas_unsettled = self.cellsStale();
+                if (self.atlas_unsettled) log.warn(
+                    "the font atlas was emptied during two cell rebuilds, not drawing these cells",
+                    .{},
+                );
 
                 // The scrollbar is only emitted during draws so we also
                 // check the scrollbar cache here and update if needed.
@@ -2056,23 +2087,59 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // takes the atlas's count only once the sync succeeded, so
             // that a failed one is tried again on this frame's next turn
             // rather than taken as done.
-            texture: {
-                const modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
-                if (modified <= frame.grayscale_modified) break :texture;
+            //
+            // The grid's lock is held across both atlases and the check
+            // before them: the textures we draw with are then of the
+            // same atlas generation as the cells. If the cells are of an
+            // older one, or of another grid, the glyphs they point at
+            // are gone and drawing them would show other glyphs in their
+            // place, so this frame is not drawn. The render thread
+            // builds the cells again and draws.
+            //
+            // Nothing to sync and nothing stale needs no lock: the frame's
+            // textures are its own copies, so if the atlases are emptied
+            // right after this check we still draw cells and textures
+            // that match each other.
+            const stale = stale: {
+                if (!self.cellsStale() and
+                    self.font_grid.atlas_grayscale.modified.load(.monotonic) <= frame.grayscale_modified and
+                    self.font_grid.atlas_color.modified.load(.monotonic) <= frame.color_modified)
+                {
+                    break :stale false;
+                }
+
                 self.font_grid.lock.lockSharedUncancelable(global.io());
                 defer self.font_grid.lock.unlockShared(global.io());
-                const synced = self.font_grid.atlas_grayscale.modified.load(.monotonic);
-                try self.syncAtlasTexture(&self.font_grid.atlas_grayscale, &frame.grayscale);
-                frame.grayscale_modified = synced;
-            }
-            texture: {
-                const modified = self.font_grid.atlas_color.modified.load(.monotonic);
-                if (modified <= frame.color_modified) break :texture;
-                self.font_grid.lock.lockSharedUncancelable(global.io());
-                defer self.font_grid.lock.unlockShared(global.io());
-                const synced = self.font_grid.atlas_color.modified.load(.monotonic);
-                try self.syncAtlasTexture(&self.font_grid.atlas_color, &frame.color);
-                frame.color_modified = synced;
+
+                if (self.cellsStale()) break :stale true;
+
+                texture: {
+                    const modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
+                    if (modified <= frame.grayscale_modified) break :texture;
+                    try self.syncAtlasTexture(&self.font_grid.atlas_grayscale, &frame.grayscale);
+                    frame.grayscale_modified = modified;
+                }
+                texture: {
+                    const modified = self.font_grid.atlas_color.modified.load(.monotonic);
+                    if (modified <= frame.color_modified) break :texture;
+                    try self.syncAtlasTexture(&self.font_grid.atlas_color, &frame.color);
+                    frame.color_modified = modified;
+                }
+
+                break :stale false;
+            };
+            if (stale) {
+                swap_chain.releaseFrame();
+
+                // The cells still have to be drawn once they are rebuilt.
+                self.cells_rebuilt = true;
+
+                if (!self.atlas_unsettled) {
+                    if (self.render_wakeup) |wakeup| wakeup.notify() catch |err| {
+                        log.warn("error waking the render thread err={}", .{err});
+                    };
+                }
+                return false;
             }
 
             // Get a frame context from the graphics API.
@@ -2814,6 +2881,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             cp_offset: usize,
         };
 
+        /// Whether `cells` was built from a font grid other than the one
+        /// we have now, or from atlases the grid has emptied since. Such
+        /// cells hold positions of glyphs that are not there any more.
+        ///
+        /// This requires the draw mutex. The answer holds for as long as
+        /// the caller also holds the font grid's lock, shared or not.
+        fn cellsStale(self: *const Self) bool {
+            return self.font_grid.id != self.cells_atlas_grid or
+                self.font_grid.atlas_generation.load(.monotonic) !=
+                    self.cells_atlas_generation;
+        }
+
         /// Convert the terminal state to GPU cells stored in CPU memory. These
         /// are then synced to the GPU in the next frame. This only updates CPU
         /// memory and doesn't touch the GPU.
@@ -2844,7 +2923,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.uniforms.grid_size = .{ new_size.columns, new_size.rows };
             }
 
-            const rebuild = state.dirty == .full or grid_size_diff;
+            // The grid and atlas generation these cells are built from, read
+            // before the first glyph is asked for. If the atlases are
+            // emptied during this rebuild the generation we store at the
+            // end is already old, which `cellsStale` then reports.
+            const atlas_grid = self.font_grid.id;
+            const atlas_generation = self.font_grid.atlas_generation.load(.monotonic);
+
+            // Cells of another grid or of an emptied atlas are all rebuilt.
+            const rebuild = state.dirty == .full or grid_size_diff or self.cellsStale();
             if (rebuild) {
                 // If we are doing a full rebuild, then we clear the entire cell buffer.
                 self.cells.reset();
@@ -3109,6 +3196,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             // Update that our cells rebuilt
             self.cells_rebuilt = true;
+            self.cells_atlas_grid = atlas_grid;
+            self.cells_atlas_generation = atlas_generation;
 
             // Log some things
             // log.debug("rebuildCells complete cached_runs={}", .{
