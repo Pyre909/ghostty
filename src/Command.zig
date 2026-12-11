@@ -1399,10 +1399,9 @@ test "Command: windows starts with a directory, argument and variable that are n
     var td = try TempDir.init();
     defer td.deinit();
     try td.dir.createDir(io, "d" ++ lone, .default_dir);
-    const os_file = @import("os/file.zig");
-    const tmp = try os_file.allocTmpDir(alloc, global.environ());
-    defer os_file.freeTmpDir(alloc, tmp);
-    const cwd = try std.fs.path.joinZ(alloc, &.{ tmp, td.name(), "d" ++ lone });
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const base = buf[0..try td.dir.realPath(io, &buf)];
+    const cwd = try std.fs.path.joinZ(alloc, &.{ base, "d" ++ lone });
     defer alloc.free(cwd);
 
     var env = EnvMap.init(alloc);
