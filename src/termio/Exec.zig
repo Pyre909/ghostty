@@ -3035,10 +3035,10 @@ test "a stopped backend's exit watcher takes an error and does nothing" {
     const testing = std.testing;
 
     // The first error the watcher can give on this platform, if any.
-    const errors = @typeInfo(xev.Process.WaitError).error_set orelse
+    const names = @typeInfo(xev.Process.WaitError).error_set.error_names orelse
         return error.SkipZigTest;
-    if (errors.len == 0) return error.SkipZigTest;
-    const err: xev.Process.WaitError = @errorCast(@field(anyerror, errors[0].name));
+    if (names.len == 0) return error.SkipZigTest;
+    const err: xev.Process.WaitError = @errorCast(@field(anyerror, names[0]));
 
     // Thread data that is never touched but for the flag. Anything else
     // the callback did with it, such as telling the surface, would fault.
