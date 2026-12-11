@@ -156,7 +156,10 @@ const ThreadEnterState = struct {
                         alloc,
                         input_file_max,
                     ) catch |err| {
-                        log.warn("failed to read input file err={}", .{err});
+                        log.warn("failed to read input file={s} err={}", .{
+                            path,
+                            err,
+                        });
                         return error.InputFailed;
                     };
                 },
