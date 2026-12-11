@@ -4021,6 +4021,58 @@ test "Page insertHyperlink of a link the page has adds no strings" {
     }));
 }
 
+test "Page hyperlink lookup tells links with the same hash bucket apart" {
+    var page = try Page.init(.{
+        .cols = 20,
+        .rows = 1,
+        .hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item),
+        .string_bytes = 1024,
+    });
+    defer page.deinit();
+
+    const explicit: hyperlink.Hyperlink = .{
+        .id = .{ .explicit = "an id" },
+        .uri = "https://example.com/",
+    };
+    const implicit: hyperlink.Hyperlink = .{
+        .id = .{ .implicit = 7 },
+        .uri = "https://example.com/",
+    };
+    const explicit_entry = page.hyperlink_set.get(
+        page.memory,
+        try page.insertHyperlink(explicit),
+    ).*;
+    const implicit_entry = page.hyperlink_set.get(
+        page.memory,
+        try page.insertHyperlink(implicit),
+    ).*;
+
+    // The set compares only what lands in one bucket, so the comparison
+    // is what keeps two links with one hash apart. It is asked directly
+    // here, since no two such links are known.
+    const ctx: hyperlink.LookupContext = .{ .page = &page };
+    try testing.expect(ctx.eql(explicit, explicit_entry));
+    try testing.expect(ctx.eql(implicit, implicit_entry));
+    try testing.expect(!ctx.eql(explicit, implicit_entry));
+    try testing.expect(!ctx.eql(implicit, explicit_entry));
+    try testing.expect(!ctx.eql(.{
+        .id = .{ .explicit = "other" },
+        .uri = explicit.uri,
+    }, explicit_entry));
+    try testing.expect(!ctx.eql(.{
+        .id = .{ .implicit = 8 },
+        .uri = implicit.uri,
+    }, implicit_entry));
+    try testing.expect(!ctx.eql(.{
+        .id = .{ .implicit = 7 },
+        .uri = "https://example.org/",
+    }, implicit_entry));
+
+    // A link in the page and the same link outside of it have one hash.
+    try testing.expectEqual(explicit.hash(), explicit_entry.hash(page.memory));
+    try testing.expectEqual(implicit.hash(), implicit_entry.hash(page.memory));
+}
+
 test "Page insertHyperlink reclaims dead IDs once IDs run out" {
     var page = try Page.init(.{
         .cols = 20,
