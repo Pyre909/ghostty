@@ -312,6 +312,8 @@ pub const Render = struct {
 /// Render a codepoint. This uses the first font index that has the codepoint
 /// and matches the presentation requested. If the codepoint cannot be found
 /// in any font, an null render is returned.
+///
+/// See `renderGlyph` for how long the render is good for.
 pub fn renderCodepoint(
     self: *SharedGrid,
     alloc: Allocator,
@@ -468,6 +470,10 @@ pub const RenderGlyphError = error{
 
 /// Render a glyph index. This automatically determines the correct texture
 /// atlas to use and caches the result.
+///
+/// A call may empty both atlases and the cache to make room, which ends
+/// every render returned before it: see `atlas_generation`. A glyph that
+/// does not fit an atlas of the largest size gets an empty render.
 pub fn renderGlyph(
     self: *SharedGrid,
     alloc: Allocator,
