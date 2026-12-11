@@ -565,7 +565,11 @@ pub fn renderGlyph(
                 self.atlas_color.clear();
                 self.glyphs.clearRetainingCapacity();
                 self.atlas_renders = 0;
-                _ = self.atlas_generation.fetchAdd(1, .monotonic);
+                const generation = self.atlas_generation.fetchAdd(1, .monotonic) + 1;
+                log.info(
+                    "atlas full at its largest size, emptied both size={} generation={}",
+                    .{ atlas.size, generation },
+                );
                 gop = self.glyphs.getOrPutAssumeCapacity(key);
 
                 if (self.resolver.renderGlyph(
