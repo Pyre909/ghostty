@@ -2237,11 +2237,11 @@ pub const SHGetKnownFolderPath = internal_os.windows.exp.shell32.SHGetKnownFolde
 pub const FOLDERID_LocalAppData: w.GUID = w.GUID.parse("{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}");
 /// https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew
 pub const PIPE_ACCESS_DUPLEX: DWORD = 0x00000003;
-pub const PIPE_TYPE_BYTE: DWORD = 0x00000000;
+pub const PIPE_TYPE_BYTE: DWORD = internal_os.windows.PIPE_TYPE_BYTE;
 pub const PIPE_TYPE_MESSAGE: DWORD = 0x00000004;
 pub const PIPE_READMODE_MESSAGE: DWORD = 0x00000002;
 pub const PIPE_WAIT: DWORD = 0x00000000;
-pub const PIPE_REJECT_REMOTE_CLIENTS: DWORD = 0x00000008;
+pub const PIPE_REJECT_REMOTE_CLIENTS: DWORD = internal_os.windows.PIPE_REJECT_REMOTE_CLIENTS;
 pub const PIPE_UNLIMITED_INSTANCES: DWORD = 255;
 /// https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
 pub const FILE_READ_DATA: DWORD = 0x0001;
