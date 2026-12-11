@@ -932,6 +932,7 @@ test "a full atlas at its limit is emptied and the glyph rendered" {
     const first = (try grid.renderCodepoint(alloc, '!', .regular, .text, opts)).?;
     try testing.expect(first.glyph.width > 0);
     const modified = grid.atlas_grayscale.modified.load(.monotonic);
+    const color_modified = grid.atlas_color.modified.load(.monotonic);
     var cp: u32 = '"';
     const last = while (cp <= '~') : (cp += 1) {
         const r = (try grid.renderCodepoint(alloc, cp, .regular, .text, opts)).?;
@@ -943,6 +944,7 @@ test "a full atlas at its limit is emptied and the glyph rendered" {
     try testing.expectEqual(64, grid.atlas_grayscale.size);
     try testing.expectEqual(1, grid.glyphs.count());
     try testing.expect(grid.atlas_grayscale.modified.load(.monotonic) > modified);
+    try testing.expect(grid.atlas_color.modified.load(.monotonic) > color_modified);
     try testing.expect(last.glyph.width > 0 and last.glyph.height > 0);
     try testing.expect(last.glyph.atlas_x + last.glyph.width < 64);
     try testing.expect(last.glyph.atlas_y + last.glyph.height < 64);
@@ -995,14 +997,24 @@ test "a glyph too large for an empty atlas is cached as empty" {
     try testing.expectEqual(0, grid.atlas_generation.load(.monotonic));
     try testing.expectEqual(2, grid.glyphs_unfit.count());
 
-    // It keeps its empty render when the cache is emptied for another
-    // glyph: with room for a glyph again, a second one empties the
-    // atlas, and the first of the large ones is still not tried.
+    // They keep their empty renders when the atlases are emptied for
+    // another glyph. To see that, the atlas is replaced by one with room
+    // for glyphs, which other glyphs then fill until it is emptied. One
+    // of the large ones would fit now, and is still not tried.
     try testSmallAtlas(&grid, alloc, 64);
-    grid.glyphs.clearRetainingCapacity();
+    var cp: u32 = '!';
+    while (cp <= '~') : (cp += 1) {
+        _ = try grid.renderCodepoint(alloc, cp, .regular, .text, opts);
+        if (grid.atlas_generation.load(.monotonic) > 0) break;
+    } else return error.TestAtlasNeverFilled;
+    try testing.expectEqual(1, grid.atlas_generation.load(.monotonic));
+    try testing.expectEqual(1, grid.atlas_renders);
+
     const again = (try grid.renderCodepoint(alloc, 'M', .regular, .text, opts)).?;
     try testing.expectEqual(0, again.glyph.width);
-    try testing.expectEqual(0, grid.atlas_renders);
+    try testing.expectEqual(2, grid.glyphs_unfit.count());
+    try testing.expectEqual(1, grid.atlas_generation.load(.monotonic));
+    try testing.expectEqual(1, grid.atlas_renders);
 }
 
 test "the color atlas takes its size at the first color glyph" {
