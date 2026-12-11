@@ -1456,8 +1456,10 @@ pub const Page = struct {
 
     /// Convert a hyperlink into a page entry, returning the ID.
     ///
-    /// This does not de-dupe any strings, so if the URI, explicit ID,
-    /// etc. is already in the strings table this will duplicate it.
+    /// A link that the page already has gets one more reference and
+    /// nothing is added to the strings table. Strings are not de-duped
+    /// in any other way: two links with the same URI and different IDs
+    /// each hold a copy of it.
     ///
     /// To release the memory associated with the given hyperlink,
     /// release the ID from the `hyperlink_set`. If the refcount reaches
@@ -1467,6 +1469,18 @@ pub const Page = struct {
         self: *Page,
         link: hyperlink.Hyperlink,
     ) InsertHyperlinkError!hyperlink.Id {
+        // Look for the link before copying it in: the copy needs room
+        // in the strings table, which a page that has the link may not
+        // have left.
+        if (self.hyperlink_set.lookupAdapted(
+            self.memory,
+            link,
+            hyperlink.LookupContext{ .page = self },
+        )) |id| {
+            self.hyperlink_set.use(self.memory, id);
+            return id;
+        }
+
         // Insert our URI into the page strings table.
         const page_uri: Offset(u8).Slice = uri: {
             const buf = self.string_alloc.alloc(
@@ -3951,6 +3965,60 @@ test "Page cloneFrom hyperlinks exact capacity" {
 
     // We should have the same number of hyperlinks
     try testing.expectEqual(page2.hyperlinkCount(), page.hyperlinkCount());
+}
+
+test "Page insertHyperlink of a link the page has adds no strings" {
+    var page = try Page.init(.{
+        .cols = 20,
+        .rows = 1,
+        .hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item),
+        .string_bytes = 1024,
+    });
+    defer page.deinit();
+
+    const explicit: hyperlink.Hyperlink = .{
+        .id = .{ .explicit = "an id" },
+        .uri = "https://example.com/",
+    };
+    const implicit: hyperlink.Hyperlink = .{
+        .id = .{ .implicit = 7 },
+        .uri = "https://example.com/",
+    };
+    const explicit_id = try page.insertHyperlink(explicit);
+    const implicit_id = try page.insertHyperlink(implicit);
+    try testing.expect(explicit_id != implicit_id);
+
+    // Fill what is left of the strings table, so that a copy of either
+    // link would fail.
+    while (page.string_alloc.alloc(u8, page.memory, 1)) |_| {} else |_| {}
+    const used = page.string_alloc.usedBytes(page.memory);
+
+    // The bytes given here are not the ones the first calls were given.
+    var uri_buf: [32]u8 = undefined;
+    var id_buf: [8]u8 = undefined;
+    const uri = try std.fmt.bufPrint(&uri_buf, "{s}", .{explicit.uri});
+    const link_id = try std.fmt.bufPrint(&id_buf, "{s}", .{explicit.id.explicit});
+    try testing.expectEqual(explicit_id, try page.insertHyperlink(.{
+        .id = .{ .explicit = link_id },
+        .uri = uri,
+    }));
+    try testing.expectEqual(implicit_id, try page.insertHyperlink(.{
+        .id = .{ .implicit = 7 },
+        .uri = uri,
+    }));
+    try testing.expectEqual(2, page.hyperlink_set.refCount(page.memory, explicit_id));
+    try testing.expectEqual(2, page.hyperlink_set.refCount(page.memory, implicit_id));
+    try testing.expectEqual(used, page.string_alloc.usedBytes(page.memory));
+
+    // A link the page does not have still needs the room.
+    try testing.expectError(error.StringsOutOfMemory, page.insertHyperlink(.{
+        .id = .{ .implicit = 8 },
+        .uri = uri,
+    }));
+    try testing.expectError(error.StringsOutOfMemory, page.insertHyperlink(.{
+        .id = .{ .explicit = "other" },
+        .uri = uri,
+    }));
 }
 
 test "Page insertHyperlink reclaims dead IDs once IDs run out" {

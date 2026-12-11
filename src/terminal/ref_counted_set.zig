@@ -663,6 +663,19 @@ pub fn RefCountedSet(
             return self.lookupContext(base, value, self.context);
         }
         pub fn lookupContext(self: *const Self, base: anytype, value: T, ctx: Context) ?Id {
+            return self.lookupAdapted(base, value, ctx);
+        }
+
+        /// Look an item up by a key that need not be a `T`, such as a
+        /// form of the value that lives outside the set's memory. `ctx`
+        /// has `hash(key) u64` and `eql(key, T) bool`. Its hash must be
+        /// the hash that the set's own context gives the matching `T`.
+        pub fn lookupAdapted(
+            self: *const Self,
+            base: anytype,
+            key: anytype,
+            ctx: anytype,
+        ) ?Id {
             // A zero-capacity set (a valid special case of Layout.init)
             // contains nothing and has a zero-size table, so we can't
             // probe it: table[0] would read whatever memory follows the
@@ -675,7 +688,7 @@ pub fn RefCountedSet(
             const table = self.table.ptr(base);
             const items = self.items.ptr(base);
 
-            const hash: u64 = ctx.hash(value);
+            const hash: u64 = ctx.hash(key);
 
             for (0..self.max_psl + 1) |i| {
                 const p: usize = @intCast((hash +% i) & self.layout.table_mask);
@@ -704,7 +717,7 @@ pub fn RefCountedSet(
                 // if it matches the value we're looking for.
                 if (item.meta.psl == i and
                     item.meta.ref > 0 and
-                    ctx.eql(value, item.value))
+                    ctx.eql(key, item.value))
                 {
                     return id;
                 }

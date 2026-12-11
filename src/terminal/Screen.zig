@@ -2858,10 +2858,12 @@ pub fn cursorSetHyperlink(self: *Screen) PageList.IncreaseCapacityError!void {
     } else |err| switch (err) {
         // hyperlink_map is out of space, realloc the page to be larger
         error.HyperlinkMapOutOfMemory => {
-            // Attempt to allocate the space that would be required to
-            // insert a new copy of the cursor hyperlink uri in to the
-            // string alloc, since right now increaseCapacity always just
-            // adds an extra copy even if one already exists in the page.
+            // Growing the page replaces it with a copy, and the cursor
+            // hyperlink is then added to the copy. A copy has the link
+            // already when a cell of the page uses it. When the cursor
+            // holds the only reference it does not, and adding the link
+            // takes a new copy of its uri in the string alloc. Attempt
+            // to allocate the space that would be required for that.
             // If this alloc fails then we know we also need to grow our
             // string bytes.
             //
@@ -11834,6 +11836,65 @@ test "Screen: increaseCapacity cursor hyperlink ref count preserved" {
         const page = s.pages.pages.last.?.page();
         try testing.expectEqual(1, page.hyperlink_set.count());
     }
+}
+
+test "Screen: increaseCapacity cursor hyperlink preserved with full string space" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{
+        .cols = 80,
+        .rows = 24,
+        .max_scrollback_bytes = 0,
+    });
+    defer s.deinit();
+
+    // The cursor's link, and what is left free once it is in the page.
+    const uri: [64]u8 = @splat('u');
+
+    // Fill the page's string space with links that cells use, so that a
+    // copy of the page carries them all, until only the cursor's link
+    // still fits.
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        const page = s.cursor.page_pin.node.page();
+        const probe = page.string_alloc.alloc(
+            u8,
+            page.memory,
+            uri.len + 1,
+        ) catch break;
+        page.string_alloc.free(page.memory, probe);
+
+        var buf: [32]u8 = undefined;
+        const filler = try std.fmt.bufPrint(&buf, "https://example.com/{d:0>12}", .{n});
+        try s.startHyperlink(filler, null);
+        try s.testWriteString("a");
+        s.endHyperlink();
+    }
+
+    try s.startHyperlink(&uri, null);
+    try s.testWriteString("b");
+    try testing.expect(s.cursor.hyperlink != null);
+
+    // No room is left for a second copy of the cursor's link.
+    {
+        const page = s.cursor.page_pin.node.page();
+        try testing.expectError(
+            error.OutOfMemory,
+            page.string_alloc.alloc(u8, page.memory, uri.len),
+        );
+    }
+
+    // This replaces the cursor's page without adding string space.
+    _ = try s.increaseCapacity(
+        s.cursor.page_pin.node,
+        .grapheme_bytes,
+    );
+
+    try testing.expect(s.cursor.hyperlink != null);
+    try testing.expect(s.cursor.hyperlink_id != 0);
+    try testing.expectEqualStrings(&uri, s.cursor.hyperlink.?.uri);
 }
 
 test "Screen: increaseCapacity cursor with both style and hyperlink preserved" {
