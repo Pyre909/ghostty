@@ -345,6 +345,12 @@ pub inline fn imageTextureOptions(
     };
 }
 
+/// The largest width or height of a texture, which is the largest
+/// font atlas `initAtlasTexture` can make a texture of.
+pub fn maxTextureSize(self: *const Metal) u32 {
+    return self.device.max_texture_size;
+}
+
 /// Initializes a Texture suitable for the provided font atlas.
 pub fn initAtlasTexture(
     self: *const Metal,

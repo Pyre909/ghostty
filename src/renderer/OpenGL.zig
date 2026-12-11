@@ -409,6 +409,21 @@ pub inline fn imageTextureOptions(
     };
 }
 
+/// The largest width or height of a texture, which is the largest
+/// font atlas `initAtlasTexture` can make a texture of.
+///
+/// The context must be current, as it is during a draw.
+pub fn maxTextureSize(self: *const OpenGL) u32 {
+    _ = self;
+    var size: gl.c.GLint = 0;
+    gl.glad.context.GetIntegerv.?(gl.c.GL_MAX_TEXTURE_SIZE, &size);
+
+    // The value is left as it was if the query failed, and then we
+    // claim no limit rather than a limit of nothing.
+    if (size <= 0) return std.math.maxInt(u32);
+    return @intCast(size);
+}
+
 /// Initializes a Texture suitable for the provided font atlas.
 pub fn initAtlasTexture(
     self: *const OpenGL,

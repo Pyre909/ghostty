@@ -280,6 +280,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         cells_atlas_grid: usize,
         cells_atlas_generation: usize,
 
+        /// The font grid whose atlases we last limited to the largest
+        /// texture our graphics API takes, or 0 for none yet (no grid
+        /// has that id). See `drawFrameLocked`.
+        atlas_limit_grid: usize = 0,
+
         /// Set when two rebuilds in a row each ended with the atlases
         /// emptied under them. With the atlases as large as they get,
         /// that is a screen of glyphs that does not fit them, and a
@@ -1900,6 +1905,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // that it needs to do before / after `drawFrame`.
             self.api.drawFrameStart();
             defer self.api.drawFrameEnd();
+
+            // Tell a font grid we have not told yet how large a texture
+            // we can make of one of its atlases, so that it stops growing
+            // them there. This is done here because a draw is where every
+            // graphics API can be asked (OpenGL needs its context), and
+            // it is soon enough: an atlas starts far under any limit and
+            // nothing is uploaded before the first draw.
+            if (self.atlas_limit_grid != self.font_grid.id) {
+                self.font_grid.limitAtlasSize(self.api.maxTextureSize());
+                self.atlas_limit_grid = self.font_grid.id;
+            }
 
             // A lost device took every GPU object with it. Direct3D
             // reports a GPU reset or a driver update this way; the other

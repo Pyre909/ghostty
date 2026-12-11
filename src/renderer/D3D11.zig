@@ -1965,6 +1965,13 @@ pub fn atlasFormat(format: font.Atlas.Format) api.DXGI_FORMAT {
     };
 }
 
+/// The largest width or height of a texture, which is the largest
+/// font atlas `initAtlasTexture` can make a texture of.
+pub fn maxTextureSize(self: *const D3D11) u32 {
+    _ = self;
+    return max_texture_dimension;
+}
+
 pub fn initAtlasTexture(
     self: *const D3D11,
     atlas: *const font.Atlas,
