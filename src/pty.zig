@@ -694,6 +694,31 @@ const WindowsPty = struct {
         _ = windows.exp.kernel32.CloseHandle(handoff.server);
     }
 
+    /// The server end of the input pipe, or INVALID_HANDLE_VALUE with the
+    /// reason in GetLastError.
+    ///
+    /// The pipe has a name only because an anonymous pipe cannot do
+    /// overlapped I/O (see `openPipes`); its one client is this process.
+    /// A named pipe is otherwise also reachable from other machines as
+    /// `\\<this machine>\pipe\<name>`, so the mode refuses those clients.
+    fn createInPipe(
+        path: [:0]const u16,
+        security_attributes: *const windows.SECURITY_ATTRIBUTES,
+    ) windows.HANDLE {
+        return windows.exp.kernel32.CreateNamedPipeW(
+            path.ptr,
+            windows.PIPE_ACCESS_OUTBOUND |
+                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
+                windows.FILE_FLAG_OVERLAPPED,
+            windows.PIPE_TYPE_BYTE | windows.PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            4096,
+            4096,
+            0,
+            security_attributes,
+        );
+    }
+
     fn openPipes() OpenError!Pipes {
         var pty: Pipes = undefined;
 
@@ -722,18 +747,7 @@ const WindowsPty = struct {
             .lpSecurityDescriptor = null,
         };
 
-        pty.in_pipe = windows.exp.kernel32.CreateNamedPipeW(
-            pipe_path_w.ptr,
-            windows.PIPE_ACCESS_OUTBOUND |
-                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
-                windows.FILE_FLAG_OVERLAPPED,
-            windows.PIPE_TYPE_BYTE,
-            1,
-            4096,
-            4096,
-            0,
-            &security_attributes,
-        );
+        pty.in_pipe = createInPipe(pipe_path_w, &security_attributes);
         if (pty.in_pipe == windows.INVALID_HANDLE_VALUE) {
             return windows.unexpectedError(windows.GetLastError());
         }
@@ -1044,6 +1058,76 @@ fn testPipeClosed(read: windows.HANDLE) !void {
     const k32 = windows.exp.kernel32;
     try std.testing.expect(k32.PeekNamedPipe(read, null, 0, null, null, null) == windows.FALSE);
     try std.testing.expectEqual(std.os.windows.Win32Error.BROKEN_PIPE, windows.GetLastError());
+}
+
+test "WindowsPty: the input pipe refuses a client from the network" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const k32 = windows.exp.kernel32;
+    const W = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    const sa: windows.SECURITY_ATTRIBUTES = .{
+        .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
+        .bInheritHandle = windows.FALSE,
+        .lpSecurityDescriptor = null,
+    };
+
+    const open = struct {
+        /// Opens the pipe as `openPipes` opens its own client end.
+        fn f(path: [:0]const u16) windows.HANDLE {
+            return windows.exp.kernel32.CreateFileW(
+                path.ptr,
+                windows.GENERIC_READ,
+                0,
+                null,
+                windows.OPEN_EXISTING,
+                windows.FILE_ATTRIBUTE_NORMAL,
+                null,
+            );
+        }
+    }.f;
+
+    // The control: the same pipe without the mode is opened through this
+    // machine's network name. Where that fails (no file sharing service),
+    // a refusal below would show nothing, so the test does not run.
+    {
+        const server = k32.CreateNamedPipeW(
+            W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote-control"),
+            windows.PIPE_ACCESS_OUTBOUND |
+                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
+                windows.FILE_FLAG_OVERLAPPED,
+            windows.PIPE_TYPE_BYTE,
+            1,
+            4096,
+            4096,
+            0,
+            &sa,
+        );
+        try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
+        defer _ = k32.CloseHandle(server);
+        const client = open(W("\\\\localhost\\pipe\\LOCAL\\ghostty-test-pty-remote-control"));
+        if (client == windows.INVALID_HANDLE_VALUE) return error.SkipZigTest;
+        _ = k32.CloseHandle(client);
+    }
+
+    const server = WindowsPty.createInPipe(
+        W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote"),
+        &sa,
+    );
+    try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
+    defer _ = k32.CloseHandle(server);
+
+    // Refused through the network name: the refusal leaves the one
+    // instance free, so the local open after it shows the pipe works.
+    const remote = open(W("\\\\localhost\\pipe\\LOCAL\\ghostty-test-pty-remote"));
+    if (remote != windows.INVALID_HANDLE_VALUE) {
+        _ = k32.CloseHandle(remote);
+        return error.TestUnexpectedResult;
+    }
+    try std.testing.expectEqual(std.os.windows.Win32Error.ACCESS_DENIED, windows.GetLastError());
+
+    const local = open(W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote"));
+    try std.testing.expect(local != windows.INVALID_HANDLE_VALUE);
+    _ = k32.CloseHandle(local);
 }
 
 test "WindowsPty: a handed-off console resizes and ends through its handles" {

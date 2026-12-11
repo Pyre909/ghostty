@@ -163,6 +163,9 @@ pub const MEM_RESERVE = 0x2000;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
 pub const PIPE_ACCESS_OUTBOUND = 0x00000002;
+/// CreateNamedPipeW dwPipeMode: refuse a client that comes in over the
+/// network.
+pub const PIPE_REJECT_REMOTE_CLIENTS = 0x00000008;
 pub const PIPE_TYPE_BYTE = 0x00000000;
 pub const PROC_THREAD_ATTRIBUTE_ADDITIVE = 0x00040000;
 pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
