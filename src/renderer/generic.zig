@@ -66,9 +66,14 @@ const CellsAtlas = struct {
     generation: usize,
 
     /// The number of frame updates in a row that ended with stale cells,
-    /// or `gave_up`. While this is not zero a draw does not ask for an
-    /// update; `retry` does, a few times.
+    /// up to `max_unsettled`. While this is not zero a draw does not ask
+    /// for an update: `retryDelay` says when the next one is due.
     unsettled: u8 = 0,
+
+    /// Set when the last frame update could not build stale cells for
+    /// memory. No update is asked for then: it would fail the same way,
+    /// and the next update for another reason builds them all the same.
+    failed: bool = false,
 
     /// Set when a draw that found stale cells has woken the render
     /// thread, until a frame update builds cells. That update may not be
@@ -78,26 +83,32 @@ const CellsAtlas = struct {
     /// to pace it.
     wake_sent: bool = false,
 
-    /// How many more updates are asked for after one ended with stale
-    /// cells. An update builds the cells twice, so it ends that way when
-    /// the atlases were emptied during both. If another renderer did
-    /// that, an update a moment later finds the atlases at rest. If this
+    /// Where `unsettled` stops counting. An update builds the cells
+    /// twice, so it ends with stale cells when the atlases were emptied
+    /// during both, by another renderer on the grid or because this
     /// renderer's own screen of glyphs does not fit atlases of the
-    /// largest size, every update ends the same, so this is small.
-    const max_retries = 3;
-
-    /// The value of `unsettled` for cells that no update is asked for.
-    /// The next update for another reason builds them all the same.
-    const gave_up = max_retries + 1;
+    /// largest size. The first passes, the second does not, and the two
+    /// cannot be told apart. So the update after it is asked for later
+    /// each time, twice as long up to `2 ^ (max_unsettled - 1)` times
+    /// the first wait, and never given up: once the emptying stops the
+    /// cells are built within that time, and a screen that does not fit
+    /// costs one update in that time.
+    ///
+    /// Measured with two panes that each rewrote 300 glyphs ten times a
+    /// second on atlases held to 1024, which hold fewer than both: of 183
+    /// runs of stale updates, 148 ended at the first update after, 15 at
+    /// the second, 9 at the third and 11 went on.
+    const max_unsettled = 8;
 
     /// What `updateEnd` found.
     const Outcome = enum {
         /// The cells are of the grid's atlases as they are.
         settled,
-        /// The atlases were emptied during every build of this update.
+        /// The atlases were emptied during every build of this update,
+        /// and the update before it ended with good cells.
         emptied,
-        /// As `emptied`, and no further update will be asked for.
-        emptied_last,
+        /// As `emptied`, after an update that ended the same.
+        emptied_again,
         /// A build failed, which left cells that were stale before.
         failed,
     };
@@ -122,36 +133,34 @@ const CellsAtlas = struct {
     }
 
     /// A frame update is done building the cells. `is_stale` is whether
-    /// they are stale now, and `failed` whether a build failed.
-    fn updateEnd(self: *CellsAtlas, is_stale: bool, failed: bool) Outcome {
+    /// they are stale now, and `build_failed` whether a build failed.
+    fn updateEnd(self: *CellsAtlas, is_stale: bool, build_failed: bool) Outcome {
+        self.failed = is_stale and build_failed;
         if (!is_stale) {
             self.unsettled = 0;
             return .settled;
         }
+        if (build_failed) return .failed;
 
-        // A failed build was for memory. Asking for another update
-        // would only fail the same way again.
-        if (failed) {
-            self.unsettled = gave_up;
-            return .failed;
-        }
-
-        if (self.unsettled < gave_up) self.unsettled += 1;
-        return if (self.unsettled == gave_up) .emptied_last else .emptied;
+        const first = self.unsettled == 0;
+        if (self.unsettled < max_unsettled) self.unsettled += 1;
+        return if (first) .emptied else .emptied_again;
     }
 
     /// A draw found the cells stale. Returns whether it should wake the
     /// render thread for a frame update.
     fn drawWake(self: *CellsAtlas) bool {
-        if (self.unsettled != 0 or self.wake_sent) return false;
+        if (self.unsettled != 0 or self.failed or self.wake_sent) return false;
         self.wake_sent = true;
         return true;
     }
 
-    /// Whether a frame update should be scheduled for cells that the
-    /// last one left stale.
-    fn retry(self: *const CellsAtlas) bool {
-        return self.unsettled != 0 and self.unsettled != gave_up;
+    /// How long from now a frame update is due for cells that the last
+    /// one left stale, if one is. `first` is the wait after the first
+    /// such update.
+    fn retryDelay(self: *const CellsAtlas, first: u64) ?u64 {
+        if (self.unsettled == 0 or self.failed) return null;
+        return first << @intCast(self.unsettled - 1);
     }
 };
 
@@ -178,7 +187,7 @@ test "cells atlas: a draw wakes the thread once until an update builds" {
     try testing.expect(c.drawWake());
     try testing.expect(!c.drawWake());
     try testing.expect(!c.drawWake());
-    try testing.expect(!c.retry());
+    try testing.expectEqual(null, c.retryDelay(8));
 
     // An update that builds, after which the atlases are emptied
     // again: a draw wakes the thread again.
@@ -189,60 +198,49 @@ test "cells atlas: a draw wakes the thread once until an update builds" {
     try testing.expect(!c.drawWake());
 }
 
-test "cells atlas: an update that ends stale is tried again a few times" {
+test "cells atlas: an update that ends stale is tried again, later each time" {
     const testing = std.testing;
     var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
 
-    // Every update ends with the atlases emptied under it. Each but the
-    // last asks for another, and no draw asks for one meanwhile.
+    // Every update ends with the atlases emptied under it. Each asks
+    // for another, twice as long after as the one before up to a
+    // longest wait, and no draw asks for one meanwhile.
     var generation: usize = 0;
-    var updates: usize = 0;
-    while (true) {
+    var last: u64 = 0;
+    for (0..3 * CellsAtlas.max_unsettled) |i| {
         c.updateBegin();
         c.built(1, generation);
         generation += 1;
         const outcome = c.updateEnd(c.stale(1, generation), false);
-        updates += 1;
+        try testing.expectEqual(
+            if (i == 0) CellsAtlas.Outcome.emptied else .emptied_again,
+            outcome,
+        );
         try testing.expect(!c.drawWake());
-        if (!c.retry()) {
-            try testing.expectEqual(.emptied_last, outcome);
-            break;
-        }
-        try testing.expectEqual(.emptied, outcome);
-        try testing.expect(updates < 100);
-    }
-    try testing.expectEqual(1 + CellsAtlas.max_retries, updates);
 
-    // It stays that way through later updates that end the same.
-    c.updateBegin();
-    try testing.expectEqual(.emptied_last, c.updateEnd(true, false));
-    try testing.expect(!c.retry());
-    try testing.expect(!c.drawWake());
+        const delay = c.retryDelay(8).?;
+        if (i == 0) {
+            try testing.expectEqual(8, delay);
+        } else if (i < CellsAtlas.max_unsettled) {
+            try testing.expectEqual(2 * last, delay);
+        } else {
+            try testing.expectEqual(last, delay);
+        }
+        last = delay;
+    }
+    try testing.expectEqual(8 << (CellsAtlas.max_unsettled - 1), last);
 
     // An update that ends with good cells starts over.
     c.updateBegin();
     c.built(1, generation);
     try testing.expectEqual(.settled, c.updateEnd(c.stale(1, generation), false));
-    try testing.expect(!c.retry());
+    try testing.expectEqual(null, c.retryDelay(8));
     generation += 1;
     try testing.expect(c.drawWake());
-}
 
-test "cells atlas: a retry that settles ends the retries" {
-    const testing = std.testing;
-    var c: CellsAtlas = .{ .grid = 1, .generation = 0 };
-
-    // Another renderer emptied the atlases during both builds.
     c.updateBegin();
-    c.built(1, 1);
-    try testing.expectEqual(.emptied, c.updateEnd(c.stale(1, 2), false));
-    try testing.expect(c.retry());
-
-    // The update that asks for finds them at rest.
-    c.updateBegin();
-    c.built(1, 2);
-    try testing.expectEqual(.settled, c.updateEnd(c.stale(1, 2), false));
-    try testing.expect(!c.retry());
+    try testing.expectEqual(.emptied, c.updateEnd(c.stale(1, generation), false));
+    try testing.expectEqual(8, c.retryDelay(8).?);
 }
 
 test "cells atlas: a failed build of stale cells is not tried again" {
@@ -251,14 +249,23 @@ test "cells atlas: a failed build of stale cells is not tried again" {
 
     c.updateBegin();
     try testing.expectEqual(.failed, c.updateEnd(c.stale(1, 1), true));
-    try testing.expect(!c.retry());
+    try testing.expectEqual(null, c.retryDelay(8));
     try testing.expect(!c.drawWake());
+
+    // Nor while it follows updates that were being tried again.
+    c.updateBegin();
+    try testing.expectEqual(.emptied, c.updateEnd(c.stale(1, 1), false));
+    try testing.expect(c.retryDelay(8) != null);
+    c.updateBegin();
+    try testing.expectEqual(.failed, c.updateEnd(c.stale(1, 1), true));
+    try testing.expectEqual(null, c.retryDelay(8));
 
     // A failed build of cells that are good leaves nothing to do.
     c.updateBegin();
     c.built(1, 1);
     try testing.expectEqual(.settled, c.updateEnd(c.stale(1, 1), true));
-    try testing.expect(!c.retry());
+    try testing.expectEqual(null, c.retryDelay(8));
+    try testing.expect(c.drawWake());
 }
 
 /// Create a renderer type with the provided graphics API wrapper.
@@ -1451,8 +1458,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // builds them again, and an idle surface would otherwise keep
             // its old frame until its next unrelated wakeup. Only frame
             // updates write this, and they run on this thread.
-            if (self.cells_atlas.retry()) return .{
-                .delay_ms = draw_interval_ms,
+            if (self.cells_atlas.retryDelay(draw_interval_ms)) |delay| return .{
+                .delay_ms = delay,
                 .kind = .update,
             };
 
@@ -2021,14 +2028,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 switch (self.cells_atlas.updateEnd(self.cellsStale(), failed)) {
                     // A failed rebuild is logged above.
                     .settled, .failed => {},
+                    // Once for a run of such updates, which can be long.
                     .emptied => log.warn(
                         "the font atlas was emptied during two cell rebuilds, trying again",
                         .{},
                     ),
-                    .emptied_last => log.warn(
-                        "the font atlas was emptied during two cell rebuilds, not drawing these cells",
-                        .{},
-                    ),
+                    .emptied_again => {},
                 }
 
                 // The scrollbar is only emitted during draws so we also
