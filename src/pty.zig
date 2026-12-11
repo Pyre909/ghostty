@@ -1063,7 +1063,6 @@ fn testPipeClosed(read: windows.HANDLE) !void {
 test "WindowsPty: the input pipe refuses a client from the network" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const k32 = windows.exp.kernel32;
-    const W = std.unicode.utf8ToUtf16LeStringLiteral;
 
     const sa: windows.SECURITY_ATTRIBUTES = .{
         .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
@@ -1086,12 +1085,43 @@ test "WindowsPty: the input pipe refuses a client from the network" {
         }
     }.f;
 
+    // Names no other test run has, as `openPipes` names its own pipe:
+    // the pipes take one instance each, so a second run holding the same
+    // name would fail this one. Each pipe's local and network name come
+    // from one base.
+    const Name = struct {
+        buf: [128]u16 = undefined,
+
+        fn get(
+            self: *@This(),
+            comptime host: []const u8,
+            comptime kind: []const u8,
+            unique: [2]u32,
+        ) ![:0]const u16 {
+            var buf: [128]u8 = undefined;
+            const path = try std.fmt.bufPrint(
+                &buf,
+                "\\\\" ++ host ++ "\\pipe\\LOCAL\\ghostty-test-pty-" ++ kind ++ "-{d}-{d}",
+                .{ unique[0], unique[1] },
+            );
+            const len = try std.unicode.utf8ToUtf16Le(&self.buf, path);
+            self.buf[len] = 0;
+            return self.buf[0..len :0];
+        }
+    };
+    const unique: [2]u32 = .{
+        windows.GetCurrentProcessId(),
+        WindowsPty.pipe_name_counter.fetchAdd(1, .monotonic),
+    };
+    var local_name: Name = .{};
+    var remote_name: Name = .{};
+
     // The control: the same pipe without the mode is opened through this
     // machine's network name. Where that fails (no file sharing service),
     // a refusal below would show nothing, so the test does not run.
     {
         const server = k32.CreateNamedPipeW(
-            W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote-control"),
+            (try local_name.get(".", "control", unique)).ptr,
             windows.PIPE_ACCESS_OUTBOUND |
                 windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
                 windows.FILE_FLAG_OVERLAPPED,
@@ -1104,28 +1134,27 @@ test "WindowsPty: the input pipe refuses a client from the network" {
         );
         try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
         defer _ = k32.CloseHandle(server);
-        const client = open(W("\\\\localhost\\pipe\\LOCAL\\ghostty-test-pty-remote-control"));
+        const client = open(try remote_name.get("localhost", "control", unique));
         if (client == windows.INVALID_HANDLE_VALUE) return error.SkipZigTest;
         _ = k32.CloseHandle(client);
     }
 
-    const server = WindowsPty.createInPipe(
-        W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote"),
-        &sa,
-    );
+    const local_path = try local_name.get(".", "remote", unique);
+    const remote_path = try remote_name.get("localhost", "remote", unique);
+    const server = WindowsPty.createInPipe(local_path, &sa);
     try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
     defer _ = k32.CloseHandle(server);
 
     // Refused through the network name: the refusal leaves the one
     // instance free, so the local open after it shows the pipe works.
-    const remote = open(W("\\\\localhost\\pipe\\LOCAL\\ghostty-test-pty-remote"));
+    const remote = open(remote_path);
     if (remote != windows.INVALID_HANDLE_VALUE) {
         _ = k32.CloseHandle(remote);
         return error.TestUnexpectedResult;
     }
     try std.testing.expectEqual(std.os.windows.Win32Error.ACCESS_DENIED, windows.GetLastError());
 
-    const local = open(W("\\\\.\\pipe\\LOCAL\\ghostty-test-pty-remote"));
+    const local = open(local_path);
     try std.testing.expect(local != windows.INVALID_HANDLE_VALUE);
     _ = k32.CloseHandle(local);
 }
