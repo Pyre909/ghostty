@@ -409,14 +409,16 @@ pub inline fn imageTextureOptions(
     };
 }
 
-/// The largest width or height of a texture, which is the largest
-/// font atlas `initAtlasTexture` can make a texture of.
+/// The largest width or height of a rectangle texture, which is the
+/// largest font atlas `initAtlasTexture` can make a texture of. OpenGL
+/// has a limit for rectangle textures apart from the one for ordinary
+/// two-dimensional textures.
 ///
 /// The context must be current, as it is during a draw.
 pub fn maxTextureSize(self: *const OpenGL) u32 {
     _ = self;
     var size: gl.c.GLint = 0;
-    gl.glad.context.GetIntegerv.?(gl.c.GL_MAX_TEXTURE_SIZE, &size);
+    gl.glad.context.GetIntegerv.?(gl.c.GL_MAX_RECTANGLE_TEXTURE_SIZE, &size);
 
     // The value is left as it was if the query failed, and then we
     // claim no limit rather than a limit of nothing.
