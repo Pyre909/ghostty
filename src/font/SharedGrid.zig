@@ -61,6 +61,32 @@ glyphs: std.HashMapUnmanaged(GlyphKey, Render, GlyphKey.Context, 80) = .{},
 atlas_grayscale: Atlas,
 atlas_color: Atlas,
 
+/// The largest size an atlas grows to. An atlas is uploaded whole as one
+/// texture, so every renderer that uses this grid lowers this to the
+/// largest texture its graphics API takes (`limitAtlasSize`). Until one
+/// does there is no limit.
+atlas_max_size: std.atomic.Value(u32) = .init(std.math.maxInt(u32)),
+
+/// Incremented each time the atlases and the glyph cache are emptied
+/// because an atlas was full and could not grow (see `renderGlyph`).
+/// A `Render` is a position in an atlas, so it is only good for as long
+/// as this has the value it had when the render was returned. Anything
+/// that keeps renders has to compare this and ask for them again when it
+/// has changed.
+///
+/// This only changes while `lock` is held exclusively, so a reader that
+/// holds `lock` shared sees the value that matches the atlas contents.
+atlas_generation: std.atomic.Value(usize) = .init(0),
+
+/// The number of renders put in the atlases since they were last empty.
+atlas_renders: usize = 0,
+
+/// Glyphs that do not fit in an empty atlas of the largest size, with
+/// the empty render that stands for each. These outlive the emptying of
+/// the glyph cache, so that such a glyph is tried once and not every
+/// time the cache has been emptied.
+glyphs_unfit: std.HashMapUnmanaged(GlyphKey, Render, GlyphKey.Context, 80) = .{},
+
 /// The underlying resolver for font data, fallbacks, etc. The shared
 /// grid takes ownership of the resolver and will free it.
 resolver: CodepointResolver,
@@ -148,6 +174,7 @@ pub fn init(
 pub fn deinit(self: *SharedGrid, alloc: Allocator) void {
     self.codepoints.deinit(alloc);
     self.glyphs.deinit(alloc);
+    self.glyphs_unfit.deinit(alloc);
     self.atlas_grayscale.deinit(alloc);
     self.atlas_color.deinit(alloc);
     self.resolver.deinit(alloc);
@@ -161,6 +188,16 @@ fn reloadMetrics(self: *SharedGrid) !void {
 
     // Setup our sprite font.
     self.resolver.sprite = .{ .metrics = self.metrics };
+}
+
+/// Lower the size the atlases grow to, to the largest texture a renderer
+/// can make of one. This never raises the limit: the grid can be shared
+/// by renderers and the smallest of their limits is the one that holds.
+///
+/// An atlas that is already past a newly lowered limit stays as it is.
+pub fn limitAtlasSize(self: *SharedGrid, max: u32) void {
+    // An atlas starts at `atlas_size`, so the limit is never under that.
+    _ = self.atlas_max_size.fetchMin(@max(max, atlas_size), .monotonic);
 }
 
 /// Returns the grid cell size.
@@ -454,9 +491,16 @@ pub fn renderGlyph(
     self.lock.lockUncancelable(global.io());
     defer self.lock.unlock(global.io());
 
-    const gop = try self.glyphs.getOrPut(alloc, key);
+    // This is a var because emptying the cache below invalidates it.
+    var gop = try self.glyphs.getOrPut(alloc, key);
     if (gop.found_existing) return gop.value_ptr.*;
     errdefer self.glyphs.removeByPtr(gop.key_ptr);
+
+    // A glyph we know not to fit keeps its empty render.
+    if (self.glyphs_unfit.get(key)) |v| {
+        gop.value_ptr.* = v;
+        return v;
+    }
 
     // Get the presentation to determine what atlas to use
     try tw.check(.get_presentation);
@@ -501,20 +545,70 @@ pub fn renderGlyph(
     ) catch |err| switch (err) {
         // If the atlas is full, we resize it
         error.AtlasFull => blk: {
-            try atlas.grow(alloc, atlas.size * 2);
-            break :blk try self.resolver.renderGlyph(
-                alloc,
-                atlas,
-                index,
-                glyph_index,
-                render_opts,
+            if (atlas.size <= self.atlas_max_size.load(.monotonic) / 2) {
+                try atlas.grow(alloc, atlas.size * 2);
+                break :blk try self.resolver.renderGlyph(
+                    alloc,
+                    atlas,
+                    index,
+                    glyph_index,
+                    render_opts,
+                );
+            }
+
+            // The atlas is as large as a texture can be, so we make room
+            // by starting over: every render handed out so far is dropped
+            // and the generation tells their holders to ask again. With
+            // nothing in the atlases that would not help.
+            if (self.atlas_renders > 0) {
+                self.atlas_grayscale.clear();
+                self.atlas_color.clear();
+                self.glyphs.clearRetainingCapacity();
+                self.atlas_renders = 0;
+                _ = self.atlas_generation.fetchAdd(1, .monotonic);
+                gop = self.glyphs.getOrPutAssumeCapacity(key);
+
+                if (self.resolver.renderGlyph(
+                    alloc,
+                    atlas,
+                    index,
+                    glyph_index,
+                    render_opts,
+                )) |v| break :blk v else |retry_err| switch (retry_err) {
+                    error.AtlasFull => {},
+                    else => return retry_err,
+                }
+            }
+
+            // The glyph does not fit in an empty atlas of the largest
+            // size. It gets an empty render, which draws nothing, and
+            // we remember that so it is not tried (and the atlases
+            // emptied for it) every time it is asked for.
+            log.warn(
+                "glyph does not fit an empty atlas size={} index={} glyph={}",
+                .{ atlas.size, index, glyph_index },
             );
+            const unfit: Render = .{
+                .glyph = .{
+                    .width = 0,
+                    .height = 0,
+                    .offset_x = 0,
+                    .offset_y = 0,
+                    .atlas_x = 0,
+                    .atlas_y = 0,
+                },
+                .presentation = p,
+            };
+            try self.glyphs_unfit.put(alloc, key, unfit);
+            gop.value_ptr.* = unfit;
+            return unfit;
         },
 
         else => return err,
     };
 
     // Cache and return
+    self.atlas_renders += 1;
     gop.value_ptr.* = .{
         .glyph = glyph,
         .presentation = p,
@@ -765,6 +859,146 @@ test "renderGlyph error after cache insert rolls back cache entry" {
     // The errdefer should have removed the cache entry, leaving the cache clean.
     // Without the errdefer fix, this would contain garbage/uninitialized data.
     try testing.expect(grid.glyphs.get(key) == null);
+}
+
+/// Replace the grayscale atlas of a test grid with one of the given size
+/// that cannot grow, so that a few glyphs fill it.
+fn testSmallAtlas(grid: *SharedGrid, alloc: Allocator, size: u32) !void {
+    const atlas = try Atlas.init(alloc, size, .grayscale);
+    grid.atlas_grayscale.deinit(alloc);
+    grid.atlas_grayscale = atlas;
+    grid.atlas_max_size.store(size, .monotonic);
+}
+
+test "limitAtlasSize only lowers the limit, and not under the first size" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+    var grid = try testGrid(.normal, alloc, lib);
+    defer grid.deinit(alloc);
+
+    grid.limitAtlasSize(16384);
+    try testing.expectEqual(16384, grid.atlas_max_size.load(.monotonic));
+    grid.limitAtlasSize(32768);
+    try testing.expectEqual(16384, grid.atlas_max_size.load(.monotonic));
+    grid.limitAtlasSize(8192);
+    try testing.expectEqual(8192, grid.atlas_max_size.load(.monotonic));
+    grid.limitAtlasSize(16);
+    try testing.expectEqual(atlas_size, grid.atlas_max_size.load(.monotonic));
+}
+
+test "an atlas grows up to its limit and no further" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+    var grid = try testGrid(.normal, alloc, lib);
+    defer grid.deinit(alloc);
+    const opts: RenderOptions = .{ .grid_metrics = grid.metrics };
+
+    try testSmallAtlas(&grid, alloc, 32);
+    grid.atlas_max_size.store(64, .monotonic);
+
+    // Enough distinct glyphs to fill an atlas of 64 several times.
+    var cp: u32 = '!';
+    while (cp <= '~') : (cp += 1) {
+        _ = try grid.renderCodepoint(alloc, cp, .regular, .text, opts);
+        try testing.expect(grid.atlas_grayscale.size <= 64);
+    }
+    try testing.expectEqual(64, grid.atlas_grayscale.size);
+    try testing.expect(grid.atlas_generation.load(.monotonic) > 0);
+}
+
+test "a full atlas at its limit is emptied and the glyph rendered" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+    var grid = try testGrid(.normal, alloc, lib);
+    defer grid.deinit(alloc);
+    const opts: RenderOptions = .{ .grid_metrics = grid.metrics };
+
+    try testSmallAtlas(&grid, alloc, 64);
+
+    // Render until the atlas has been emptied once.
+    const first = (try grid.renderCodepoint(alloc, '!', .regular, .text, opts)).?;
+    try testing.expect(first.glyph.width > 0);
+    const modified = grid.atlas_grayscale.modified.load(.monotonic);
+    var cp: u32 = '"';
+    const last = while (cp <= '~') : (cp += 1) {
+        const r = (try grid.renderCodepoint(alloc, cp, .regular, .text, opts)).?;
+        if (grid.atlas_generation.load(.monotonic) > 0) break r;
+    } else return error.TestAtlasNeverFilled;
+
+    // It did not grow, and holds only the glyph that did not fit before.
+    try testing.expectEqual(1, grid.atlas_generation.load(.monotonic));
+    try testing.expectEqual(64, grid.atlas_grayscale.size);
+    try testing.expectEqual(1, grid.glyphs.count());
+    try testing.expect(grid.atlas_grayscale.modified.load(.monotonic) > modified);
+    try testing.expect(last.glyph.width > 0 and last.glyph.height > 0);
+    try testing.expect(last.glyph.atlas_x + last.glyph.width < 64);
+    try testing.expect(last.glyph.atlas_y + last.glyph.height < 64);
+
+    // The emptied atlas holds that glyph's pixels and no others: every
+    // pixel that is set lies inside its region.
+    const g = last.glyph;
+    var set: usize = 0;
+    for (grid.atlas_grayscale.data, 0..) |v, i| {
+        if (v == 0) continue;
+        set += 1;
+        const x = i % 64;
+        const y = i / 64;
+        try testing.expect(x >= g.atlas_x and x < g.atlas_x + g.width);
+        try testing.expect(y >= g.atlas_y and y < g.atlas_y + g.height);
+    }
+    try testing.expect(set > 0);
+
+    // A glyph from before is rendered again when asked for, not found.
+    const again = (try grid.renderCodepoint(alloc, '!', .regular, .text, opts)).?;
+    try testing.expectEqual(first.glyph.width, again.glyph.width);
+    try testing.expectEqual(first.glyph.height, again.glyph.height);
+    try testing.expectEqual(2, grid.glyphs.count());
+}
+
+test "a glyph too large for an empty atlas is cached as empty" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+    var grid = try testGrid(.normal, alloc, lib);
+    defer grid.deinit(alloc);
+    const opts: RenderOptions = .{ .grid_metrics = grid.metrics };
+
+    // With its border this has room for 2 pixels a side.
+    try testSmallAtlas(&grid, alloc, 4);
+
+    const r = (try grid.renderCodepoint(alloc, 'M', .regular, .text, opts)).?;
+    try testing.expectEqual(0, r.glyph.width);
+    try testing.expectEqual(0, r.glyph.height);
+    try testing.expectEqual(4, grid.atlas_grayscale.size);
+    try testing.expectEqual(1, grid.glyphs.count());
+
+    // Nothing was emptied for it or for a second one, the first time or
+    // when asked again.
+    _ = (try grid.renderCodepoint(alloc, 'W', .regular, .text, opts)).?;
+    _ = (try grid.renderCodepoint(alloc, 'M', .regular, .text, opts)).?;
+    _ = (try grid.renderCodepoint(alloc, 'W', .regular, .text, opts)).?;
+    try testing.expectEqual(0, grid.atlas_generation.load(.monotonic));
+    try testing.expectEqual(2, grid.glyphs_unfit.count());
+
+    // It keeps its empty render when the cache is emptied for another
+    // glyph: with room for a glyph again, a second one empties the
+    // atlas, and the first of the large ones is still not tried.
+    try testSmallAtlas(&grid, alloc, 64);
+    grid.glyphs.clearRetainingCapacity();
+    const again = (try grid.renderCodepoint(alloc, 'M', .regular, .text, opts)).?;
+    try testing.expectEqual(0, again.glyph.width);
+    try testing.expectEqual(0, grid.atlas_renders);
 }
 
 test "the color atlas takes its size at the first color glyph" {
