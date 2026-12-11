@@ -102,7 +102,7 @@ pub fn init(alloc: Allocator, size: u32, format: Format) Allocator.Error!Atlas {
 
     try tw.check(.alloc_data);
     var result = Atlas{
-        .data = try alloc.alloc(u8, size * size * format.depth()),
+        .data = try alloc.alloc(u8, try dataLen(size, format)),
         .size = size,
         .nodes = .empty,
         .format = format,
@@ -117,6 +117,20 @@ pub fn init(alloc: Allocator, size: u32, format: Format) Allocator.Error!Atlas {
     result.clear();
 
     return result;
+}
+
+/// The number of bytes of texture data for an atlas of the given size.
+///
+/// The product is taken as a usize and checked because it does not fit
+/// the type of the size: a grayscale atlas of 65536 or a BGRA atlas of
+/// 32768 is 2^32 bytes. A size we cannot count the bytes of is one we
+/// cannot allocate.
+fn dataLen(size: u32, format: Format) Allocator.Error!usize {
+    const side: usize = size;
+    const area = std.math.mul(usize, side, side) catch
+        return error.OutOfMemory;
+    return std.math.mul(usize, area, format.depth()) catch
+        return error.OutOfMemory;
 }
 
 pub fn deinit(self: *Atlas, alloc: Allocator) void {
@@ -325,7 +339,7 @@ pub fn grow(self: *Atlas, alloc: Allocator, size_new: u32) Allocator.Error!void 
     try tw.check(.alloc_data);
     const data_new = try alloc.alloc(
         u8,
-        size_new * size_new * self.format.depth(),
+        try dataLen(size_new, self.format),
     );
 
     // Function is infallible from this point.
@@ -821,6 +835,34 @@ test "grow OOM" {
     try testing.expectEqual(@as(u8, 2), atlas.data[6]);
     try testing.expectEqual(@as(u8, 3), atlas.data[9]);
     try testing.expectEqual(@as(u8, 4), atlas.data[10]);
+}
+
+test "grow to a size whose data does not fit in 32 bits" {
+    // The same allocator as "grow OOM": it cannot satisfy the grow, so
+    // this only checks that we get as far as asking it.
+    var buf: [4 * 4 * 1 + node_prealloc * @sizeOf(Node)]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const alloc = fba.allocator();
+
+    var atlas = try init(alloc, 4, .grayscale);
+    defer atlas.deinit(alloc);
+
+    // 65536 * 65536 is 2^32.
+    try testing.expectError(
+        Allocator.Error.OutOfMemory,
+        atlas.grow(alloc, 65536),
+    );
+    try testing.expectEqual(@as(u32, 4), atlas.size);
+}
+
+test "init with a size whose data does not fit in 32 bits" {
+    // 32768 * 32768 * 4 is 2^32.
+    var buf: [16]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    try testing.expectError(
+        Allocator.Error.OutOfMemory,
+        init(fba.allocator(), 32768, .bgra),
+    );
 }
 
 test "init error" {
