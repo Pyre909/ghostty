@@ -655,16 +655,22 @@ fn processExitCommon(td: *termio.Termio.ThreadData, exit_code: u32) void {
     }, .{ .forever = {} });
 }
 
+/// The exit code a watcher has for the terminal, or null when the
+/// backend is stopped. threadExit ends a stopped backend's command and
+/// reaps it, so the watcher may have an error by then, and it has
+/// nothing to tell: the stopped check must come before the result.
+fn exitCode(td: *const termio.Termio.ThreadData, r: anytype) ?u32 {
+    if (td.backend.exec.stopped) return null;
+    return r catch unreachable;
+}
+
 fn processExit(
     td_: ?*termio.Termio.ThreadData,
     _: *xev.Loop,
     _: *xev.Completion,
     r: xev.Process.WaitError!u32,
 ) xev.CallbackAction {
-    // A stopped backend's command was ended and reaped by threadExit, so
-    // the watcher may have an error for us here, and has nothing to tell.
-    if (td_.?.backend.exec.stopped) return .disarm;
-    const exit_code = r catch unreachable;
+    const exit_code = exitCode(td_.?, r) orelse return .disarm;
     processExitCommon(td_.?, exit_code);
     return .disarm;
 }
@@ -675,8 +681,7 @@ fn flatpakExit(
     _: *FlatpakHostCommand.Completion,
     r: FlatpakHostCommand.WaitError!u8,
 ) void {
-    if (td_.?.backend.exec.stopped) return;
-    const exit_code = r catch unreachable;
+    const exit_code = exitCode(td_.?, r) orelse return;
     processExitCommon(td_.?, exit_code);
 }
 
@@ -3031,25 +3036,19 @@ test "execCommand windows: direct command is passed through unchanged" {
     try testing.expectEqualStrings("arg with spaces", result[1]);
 }
 
-test "a stopped backend's exit watcher takes an error and does nothing" {
+test "a stopped backend's exit watcher takes an error and has no code" {
     const testing = std.testing;
 
-    // The first error the watcher can give on this platform, if any.
-    const names = @typeInfo(xev.Process.WaitError).error_set.error_names orelse
-        return error.SkipZigTest;
-    if (names.len == 0) return error.SkipZigTest;
-    const err: xev.Process.WaitError = @errorCast(@field(anyerror, names[0]));
-
-    // Thread data that is never touched but for the flag. Anything else
-    // the callback did with it, such as telling the surface, would fault.
+    // Thread data that is never touched but for the flag.
     var td: termio.Termio.ThreadData = undefined;
     td.backend = .{ .exec = undefined };
     td.backend.exec.stopped = true;
 
-    try testing.expectEqual(
-        xev.CallbackAction.disarm,
-        processExit(&td, undefined, undefined, err),
-    );
+    const r: error{InvalidChild}!u32 = error.InvalidChild;
+    try testing.expectEqual(@as(?u32, null), exitCode(&td, r));
+
+    td.backend.exec.stopped = false;
+    try testing.expectEqual(@as(?u32, 3), exitCode(&td, @as(error{InvalidChild}!u8, 3)));
 }
 
 test "init frees the env when it fails" {
