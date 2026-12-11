@@ -1413,7 +1413,9 @@ test "Command: windows starts with a directory, argument and variable that are n
         .args = &.{
             "C:\\Windows\\System32\\cmd.exe",
             "/C",
-            "echo " ++ lone ++ " >nul & if defined VALUE exit 7",
+            // The child compares the variable with the argument, so
+            // both must arrive whole.
+            "if %VALUE%==a" ++ lone ++ "b exit 7",
         },
         .cwd = cwd,
         .env = &env,
