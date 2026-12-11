@@ -4068,9 +4068,32 @@ test "Page hyperlink lookup tells links with the same hash bucket apart" {
         .uri = "https://example.org/",
     }, implicit_entry));
 
-    // A link in the page and the same link outside of it have one hash.
-    try testing.expectEqual(explicit.hash(), explicit_entry.hash(page.memory));
-    try testing.expectEqual(implicit.hash(), implicit_entry.hash(page.memory));
+    // A link's hash, in a page or outside of it, is the hash a page
+    // entry had when it hashed its own bytes: the tag of its ID, the ID,
+    // then the URI, and each run of bytes followed by its length.
+    const Wyhash = std.hash.Wyhash;
+    const autoHash = std.hash.autoHash;
+    {
+        var hasher = Wyhash.init(0);
+        autoHash(&hasher, std.meta.activeTag(explicit_entry.id));
+        hasher.update(explicit.id.explicit);
+        autoHash(&hasher, explicit.id.explicit.len);
+        hasher.update(explicit.uri);
+        autoHash(&hasher, explicit.uri.len);
+        const expected = hasher.final();
+        try testing.expectEqual(expected, explicit.hash());
+        try testing.expectEqual(expected, explicit_entry.hash(page.memory));
+    }
+    {
+        var hasher = Wyhash.init(0);
+        autoHash(&hasher, std.meta.activeTag(implicit_entry.id));
+        autoHash(&hasher, implicit.id.implicit);
+        hasher.update(implicit.uri);
+        autoHash(&hasher, implicit.uri.len);
+        const expected = hasher.final();
+        try testing.expectEqual(expected, implicit.hash());
+        try testing.expectEqual(expected, implicit_entry.hash(page.memory));
+    }
 }
 
 test "Page insertHyperlink reclaims dead IDs once IDs run out" {
