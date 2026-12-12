@@ -1728,7 +1728,15 @@ pub const App = struct {
         // inside a core call, which is why a close hides only in its
         // posted teardown: `terminate` runs after the message loop, and
         // `endSession` comes here only outside a handler.
-        for (self.windows.items) |window| _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
+        // With what each owns, which hiding its owner leaves on screen:
+        // its own teardown closes them, but only at its turn
+        // (`Window.destroy`).
+        for (self.windows.items) |window| {
+            TitleDialog.close(window);
+            CommandPalette.close(window);
+            TabOverview.close(window);
+            _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
+        }
 
         // Windows are destroyed before the classes they belong to are
         // unregistered; UnregisterClassW fails while a window of the class
@@ -22361,6 +22369,10 @@ test "win32: a quit and a session's end hide every window before they tear any d
         /// Frames destroyed, and how many of those found the other shown.
         var destroyed: usize = 0;
         var other_shown: usize = 0;
+        /// The first frame's title prompt, and how many frames found it
+        /// still there as they were destroyed.
+        var prompt: win32.HWND = undefined;
+        var prompt_left: usize = 0;
         fn wndProc(
             hwnd: win32.HWND,
             msg: win32.UINT,
@@ -22372,6 +22384,7 @@ test "win32: a quit and a session's end hide every window before they tear any d
                 destroyed += 1;
                 const other = frames[1 - at];
                 if (win32.IsWindow(other).toBool() and win32.IsWindowVisible(other).toBool()) other_shown += 1;
+                if (win32.IsWindow(prompt).toBool()) prompt_left += 1;
             }
             return win32.CallWindowProcW(procs[at], hwnd, msg, wparam, lparam);
         }
@@ -22394,6 +22407,7 @@ test "win32: a quit and a session's end hide every window before they tear any d
 
         Seen.destroyed = 0;
         Seen.other_shown = 0;
+        Seen.prompt_left = 0;
         for (&Seen.frames, &Seen.procs) |*frame, *proc| {
             const window = try testFrame(&app);
             const pane = try testPane(&app, window);
@@ -22405,6 +22419,11 @@ test "win32: a quit and a session's end hide every window before they tear any d
             const old = win32.SetWindowLongPtrW(window.hwnd, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&Seen.wndProc)));
             proc.* = @ptrFromInt(@as(usize, @bitCast(old)));
         }
+        // The first window, which is torn down last, has its title
+        // prompt up: hiding a window leaves what it owns on screen, so
+        // the prompt goes with the hiding, not at its window's turn.
+        Seen.prompt = try testPrompt(&app, app.windows.items[0].tab().focused.?, .tab);
+        try std.testing.expect(win32.IsWindowVisible(Seen.prompt).toBool());
 
         switch (way) {
             .quit => {},
@@ -22416,6 +22435,7 @@ test "win32: a quit and a session's end hide every window before they tear any d
         app.terminate();
         try std.testing.expectEqual(2, Seen.destroyed);
         try std.testing.expectEqual(0, Seen.other_shown);
+        try std.testing.expectEqual(0, Seen.prompt_left);
         for (Seen.frames) |frame| try std.testing.expect(!win32.IsWindow(frame).toBool());
     }
 }
