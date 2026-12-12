@@ -272,8 +272,9 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
         const beside = split(app, window, pane, s, tab.nodes) catch |err| {
             log.warn("cannot open a saved split, one terminal stands for it err={}", .{err});
             settle(pane, tab.nodes[firstLeaf(tab.nodes, index)].leaf);
-            if (tab.focused >= index and tab.focused < subtreeEnd(tab.nodes, index)) focused = pane;
-            if (tab.zoomed) |z| if (z >= index and z < subtreeEnd(tab.nodes, index)) {
+            const end = subtreeEnd(tab.nodes, index);
+            if (tab.focused >= index and tab.focused < end) focused = pane;
+            if (tab.zoomed) |z| if (z >= index and z < end) {
                 zoomed = pane;
             };
             continue;
