@@ -609,6 +609,13 @@ fn restore(self: *Undo, app: *App, entry: *Entry) Restored {
             };
             surface.parked = false;
             surface.closing = false;
+            // The tree is as it was when the terminal closed, zoom and
+            // all. A zoom on another terminal would hide this one, which
+            // gets the focus below, so it ends, as it does when the
+            // focus moves to another split (`Window.focusFromGoto`).
+            if (pane.tree.zoomed) |zoomed| {
+                if (pane.tree.nodes[zoomed.idx()].leaf != surface) pane.tree.zoom(null);
+            }
             // The tab has the tree from here on.
             window.setTree(pane.tab, pane.tree);
             if (rescale) |scale| surface.scaleChanged(scale);

@@ -17031,6 +17031,54 @@ test "win32: a split closed where undo is bound is parked, and undo puts it back
     try std.testing.expectEqual(0, app.requests.items.len);
 }
 
+test "win32: undo ends a zoom that would hide the split it puts back, and keeps the split's own" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const t = try TestUndo.init(&app);
+    const window = t.window;
+    const tab = window.tab();
+
+    // a is zoomed, and b, which the zoom hides, closes as on its
+    // shell's exit: the zoom stays on a.
+    tab.focused = t.a;
+    window.toggleZoom(t.a);
+    try std.testing.expect(!shown(t.b.hwnd));
+    TestUndo.close(t.b);
+    try std.testing.expect(t.b.parked);
+    try std.testing.expectEqual(t.a, tab.tree.nodes[tab.tree.zoomed.?.idx()].leaf);
+
+    // Put back, b has the focus and is seen: the zoom is over.
+    try std.testing.expect(try app.performAction(.app, .undo, {}));
+    app.createRequested();
+    try std.testing.expect(!t.b.parked);
+    try std.testing.expectEqual(t.b, tab.focused.?);
+    try std.testing.expectEqual(null, tab.tree.zoomed);
+    try std.testing.expect(!tab.zoom_shown);
+    try std.testing.expect(shown(t.a.hwnd));
+    try std.testing.expect(shown(t.b.hwnd));
+
+    // b zoomed as it closes comes back zoomed, a hidden behind it.
+    window.toggleZoom(t.b);
+    try std.testing.expect(!shown(t.a.hwnd));
+    TestUndo.close(t.b);
+    try std.testing.expect(t.b.parked);
+    try std.testing.expect(shown(t.a.hwnd));
+    try std.testing.expect(try app.performAction(.app, .undo, {}));
+    app.createRequested();
+    try std.testing.expectEqual(t.b, tab.focused.?);
+    try std.testing.expectEqual(t.b, tab.tree.nodes[tab.tree.zoomed.?.idx()].leaf);
+    try std.testing.expect(tab.zoom_shown);
+    try std.testing.expect(shown(t.b.hwnd));
+    try std.testing.expect(!shown(t.a.hwnd));
+}
+
 test "win32: a parked split is torn down when its time is up, after any prompt" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
