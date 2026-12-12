@@ -5967,18 +5967,27 @@ pub const App = struct {
 
             // `run` quits once the timer has expired, the next time round
             // its loop.
-            win32.WM_TIMER => if (wparam == quit_timer_id) {
-                self.quitTimerFired();
-                return 0;
-            } else if (wparam == Undo.timer_id) {
-                self.undo.expireDue(self);
-                return 0;
-            } else if (wparam == Updater.timer_id) {
-                self.updater.timerFired(self.prompt_depth > 0 or self.quit or self.terminating);
-                return 0;
-            } else if (wparam == handoff_wait_timer_id) {
-                self.endHandoffWait();
-                return 0;
+            // A switch and not a chain of comparisons: two timers of this
+            // window given the same id then do not compile, where a chain
+            // would send both to the first.
+            win32.WM_TIMER => switch (wparam) {
+                quit_timer_id => {
+                    self.quitTimerFired();
+                    return 0;
+                },
+                Undo.timer_id => {
+                    self.undo.expireDue(self);
+                    return 0;
+                },
+                Updater.timer_id => {
+                    self.updater.timerFired(self.prompt_depth > 0 or self.quit or self.terminating);
+                    return 0;
+                },
+                handoff_wait_timer_id => {
+                    self.endHandoffWait();
+                    return 0;
+                },
+                else => {},
             },
 
             win32.WM_HOTKEY => {

@@ -2643,12 +2643,18 @@ fn handleMessage(
         win32.WM_DISPLAYCHANGE => if (self.quick) self.placeQuickAgain(),
 
         // The quick terminal's animation steps (`quickStep`).
-        win32.WM_TIMER => if (wparam == quick_timer_id) {
-            if (self.quick) self.quickStep();
-            return 0;
-        } else if (wparam == title_timer_id) {
-            self.titleTimer();
-            return 0;
+        // A switch and not a chain of comparisons: two timers of this
+        // window given the same id then do not compile.
+        win32.WM_TIMER => switch (wparam) {
+            quick_timer_id => {
+                if (self.quick) self.quickStep();
+                return 0;
+            },
+            title_timer_id => {
+                self.titleTimer();
+                return 0;
+            },
+            else => {},
         },
 
         // Deactivated: an open command palette closes, as GTK's dialog
