@@ -1409,7 +1409,7 @@ pub const Surface = struct {
         return true;
     }
 
-    fn closeInspector(self: *Surface) void {
+    pub fn closeInspector(self: *Surface) void {
         const inspector = self.inspector orelse return;
         self.inspector = null;
         inspector.destroy();

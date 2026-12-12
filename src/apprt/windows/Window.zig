@@ -3144,10 +3144,9 @@ fn destroyPosted(self: *Window) void {
 /// (WM_DESTROY -> App.surfaceDestroyed, WM_NCDESTROY ->
 /// App.windowDestroyed).
 ///
-/// Each stopCore pumps messages, and a handler they run may add terminals
-/// to `App.surfaces` or remove them, which can move the list: it is
-/// searched afresh after each, until no terminal of this window has a
-/// live core left.
+/// The terminals are told to stop together and waited for after
+/// (`App.stopCores`), so that programs slow to end at their console's
+/// close end side by side, not one after another.
 pub fn destroy(self: *Window) bool {
     // Asked before its title prompt closes and the activation moves, as
     // `hideQuick` asks.
@@ -3159,14 +3158,7 @@ pub fn destroy(self: *Window) bool {
     TitleDialog.close(self);
     CommandPalette.close(self);
     TabOverview.close(self);
-    search: while (true) {
-        for (self.app.surfaces.items) |surface| {
-            if (surface.window != self or surface.liveCore() == null) continue;
-            surface.stopCore();
-            continue :search;
-        }
-        break;
-    }
+    self.app.stopCores(self);
     return win32.DestroyWindow(self.hwnd).toBool();
 }
 

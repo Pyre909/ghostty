@@ -1711,6 +1711,60 @@ pub const App = struct {
         return removal;
     }
 
+    /// Stop the core of every terminal of `only`, or of every terminal
+    /// there is, telling each to stop before waiting for any
+    /// (`Surface.beginStop`, `Surface.finishStop`). A console program is
+    /// given its close event as its terminal's IO thread stops, and up to
+    /// `console_end_ms` in src/termio/Exec.zig to end; told one after
+    /// another, programs slow to end each took that long in turn, and
+    /// told together they take it once. What each is given is the same.
+    ///
+    /// The inspectors of all of them go first, while every core still
+    /// runs: an inspector's end reaches its core's render thread
+    /// (`CoreSurface.deactivateInspector`), as it does in one terminal's
+    /// stop, where it also comes before anything is stopped.
+    ///
+    /// A stop pumps messages (its search thread's wait in the first
+    /// half, the others in the second), and a handler they run may add
+    /// terminals to `surfaces` or remove them, which can move the list:
+    /// it is searched afresh after each call, and the passes repeat until
+    /// one finds nothing to do. Every terminal told to stop is finished,
+    /// whichever window it is then in.
+    pub fn stopCores(self: *App, only: ?*const Window) void {
+        inspectors: while (true) {
+            for (self.surfaces.items) |surface| {
+                if (only) |window| if (surface.window != window) continue;
+                if (surface.core_state != .live or surface.inspector == null) continue;
+                surface.closeInspector();
+                continue :inspectors;
+            }
+            break;
+        }
+        while (true) {
+            var stopped = false;
+            begin: while (true) {
+                for (self.surfaces.items) |surface| {
+                    if (only) |window| if (surface.window != window) continue;
+                    if (surface.core_state != .live) continue;
+                    surface.beginStop();
+                    stopped = true;
+                    continue :begin;
+                }
+                break;
+            }
+            finish: while (true) {
+                for (self.surfaces.items) |surface| {
+                    if (surface.core_state != .signalled) continue;
+                    surface.finishStop();
+                    stopped = true;
+                    continue :finish;
+                }
+                break;
+            }
+            if (!stopped) break;
+        }
+    }
+
     /// Destroy every window with its terminals, for good: none is torn
     /// down any other way after it (`terminating`), and none is made, as
     /// `quit` is set by then and `createRequested` checks it.
@@ -22635,6 +22689,100 @@ test "win32: a terminal told to stop is finished by whatever stops it next" {
     }
     try std.testing.expectEqual(.none, pane.core_state);
 
+    terminated = true;
+    app.terminate();
+}
+
+test "win32: a window's terminals are all told to stop before any is waited for" {
+    // A console program gets its close event as its terminal's IO thread
+    // is told to stop, and the wait for that thread is where it is given
+    // its time to end. Three terminals in a window: each is told before
+    // the first is waited for, so the three waits overlap, and each
+    // one's own steps are in the order one terminal's always are, with
+    // the teardown counted at every one.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    app.quit_timer = .off;
+    try registerClasses(app.hinstance);
+    var terminated = false;
+    defer if (!terminated) {
+        testCleanup(&app);
+        unregisterClasses(app.hinstance);
+    };
+    defer _ = testTakeQuit();
+
+    const window = try testFrame(&app);
+    const frame = window.hwnd;
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    const c = try testPane(&app, window);
+    try testSplits(window, a, b, c);
+    // Another window's terminal, which a close of this window leaves
+    // alone, and which closes while this one's terminals are waited for:
+    // its teardown waits for theirs.
+    const window2 = try testFrame(&app);
+    const d = try testPane(&app, window2);
+    window2.tab().tree = try .init(alloc, d);
+    window2.tab().focused = d;
+    const s = struct {
+        var other: Surface = undefined;
+        var closes: *Surface = undefined;
+        var deferred: ?bool = null;
+        fn atStep(_: *Surface, step: Surface.StopStep) void {
+            if (step != .wait_io or deferred != null) return;
+            closes.closing = true;
+            _ = win32.SendMessageW(closes.hwnd, WM_GHOSTTY_DESTROY, 0, 0);
+            deferred = closes.destroy_deferred;
+        }
+    };
+    s.closes = d;
+    s.deferred = null;
+    try core_app.surfaces.appendSlice(alloc, &.{ a, b, c, d, &s.other });
+    core_app.focused_surface = &a.core_surface;
+    for ([_]*Surface{ a, b, c, d }) |pane| pane.core_state = .live;
+
+    TestStops.start();
+    defer TestStops.stop();
+    TestStops.at = &s.atStep;
+    try std.testing.expect(window.destroy());
+
+    // Every one told, then the first waited for.
+    var told: usize = 0;
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        if (seen.step == .wait_io) break;
+        if (seen.step == .notify_io) told += 1;
+    }
+    try std.testing.expectEqual(3, told);
+    try std.testing.expectEqual(3 * 6, TestStops.count);
+    const all = [_]Surface.StopStep{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit };
+    var buf: [8]Surface.StopStep = undefined;
+    for ([_]*Surface{ a, b, c }) |pane| {
+        try std.testing.expectEqualSlices(Surface.StopStep, &all, TestStops.of(pane, &buf));
+    }
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        try std.testing.expectEqual(1, seen.depth);
+        try std.testing.expectEqual(.stopping, seen.state);
+    }
+    try std.testing.expectEqual(0, app.teardown_depth);
+
+    // The window is gone with its three; the other's terminal runs on,
+    // its close put off while they were waited for.
+    try std.testing.expect(!win32.IsWindow(frame).toBool());
+    try std.testing.expectEqualSlices(*Surface, &.{d}, app.surfaces.items);
+    // In whatever order the core's removals left them.
+    try std.testing.expectEqual(2, core_app.surfaces.items.len);
+    for ([_]*Surface{ d, &s.other }) |kept| {
+        try std.testing.expect(std.mem.indexOfScalar(*Surface, core_app.surfaces.items, kept) != null);
+    }
+    try std.testing.expectEqual(.live, d.core_state);
+    try std.testing.expectEqual(true, s.deferred);
+
+    TestStops.at = null;
     terminated = true;
     app.terminate();
 }
