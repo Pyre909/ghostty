@@ -637,7 +637,9 @@ test "win32: a window state that breaks a rule is refused whole" {
     try testing.expectEqualDeep(foreign, try testEdited(arena, "C:\\\\src", "\\\\\\\\other\\\\share"));
     // As is one just short of the longest (20 names are 4022 bytes).
     _ = try testEdited(arena, "C:\\\\src", comptime testLongPwd(20));
-    // A tab need not have a zoom, and the zoom need not have the focus.
+    // A tab need not have a zoom. One whose zoom is not on the terminal
+    // with the focus is taken, and opened with its focus on the zoom
+    // (`Session.apply`).
     _ = try testEdited(arena, "\"zoomed\":2", "\"zoomed\":null");
     _ = try testEdited(arena, "\"zoomed\":2", "\"zoomed\":1");
     // Either end of a split is a ratio.

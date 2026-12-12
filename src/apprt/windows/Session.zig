@@ -175,7 +175,7 @@ fn emit(
 /// opens: a window whose first terminal cannot start, a tab likewise,
 /// and a split there is no room for or that fails, whose one terminal
 /// then stands for all that was under it, its focus and its zoom
-/// included.
+/// included. A tab with a zoom has its focus there.
 pub fn apply(app: *App, state: State) usize {
     var opened: usize = 0;
     for (state.windows) |saved| {
@@ -282,7 +282,10 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
         pending[depth + 1] = .{ s.left, pane };
         depth += 2;
     }
-    t.focused = focused;
+    // A zoomed terminal has the focus, whichever the state gave it to:
+    // the others are hidden, and the focus never goes to a hidden one
+    // (`Window.focusFromGoto`).
+    t.focused = zoomed orelse focused;
     // After the last split, each of which ends a zoom (`SplitTree.split`).
     if (zoomed) |pane| window.zoomRestored(pane);
     if (tab.title) |title| setTitle(app.core_app.alloc, window, root, title);

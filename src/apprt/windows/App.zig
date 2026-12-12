@@ -40193,6 +40193,11 @@ test "win32: saved windows opened again are the windows that were saved" {
             try std.testing.expect(win32.IsWindowVisible(window.hwnd).toBool());
         }
         const back = (try Session.snapshot(&app, arena, &testStateLocal)).?;
+        // As saved, but for the focus of a tab with a zoom, which is on
+        // the zoomed terminal whichever had it.
+        for (state.windows) |saved| for (@constCast(saved.tabs)) |*tab| {
+            if (tab.zoomed) |zoomed| tab.focused = zoomed;
+        };
         try std.testing.expectEqualDeep(state, back);
         // A zoom that came back is told as one made by hand is: in the
         // tab's label, and alone on screen in the tab that shows.
@@ -40202,6 +40207,7 @@ test "win32: saved windows opened again are the windows that were saved" {
             }
             const front = window.tab();
             const only = front.tree.zoomed orelse continue;
+            try std.testing.expectEqual(front.tree.nodes[only.idx()].leaf, front.focused.?);
             var it = front.tree.iterator();
             while (it.next()) |entry| try std.testing.expectEqual(
                 entry.handle == only,
