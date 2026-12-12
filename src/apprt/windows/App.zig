@@ -40020,6 +40020,12 @@ test "win32: any split tree is saved as it is, in the order a state lists one" {
         window.tab().tree.deinit();
         window.tab().tree = tree;
         window.tab().focused = panes[random.uintLessThan(usize, count)];
+        // One tree in three has a zoom, on any of its terminals.
+        const zoomed: ?*Surface = if (random.uintLessThan(u8, 3) != 0)
+            null
+        else
+            panes[random.uintLessThan(usize, count)];
+        if (zoomed) |pane| window.tab().tree.zoom(window.tab().tree.locate(pane).?);
 
         // Whole: the same tree.
         var tab = (try Session.snapshot(&app, arena, &testStateLocal)).?.windows[0].tabs[0];
@@ -40029,6 +40035,11 @@ test "win32: any split tree is saved as it is, in the order a state lists one" {
             window.tab().focused.?.title_override.?,
             tab.nodes[tab.focused].leaf.title.?,
         );
+        if (zoomed) |pane| {
+            try std.testing.expectEqualStrings(pane.title_override.?, tab.nodes[tab.zoomed.?].leaf.title.?);
+        } else {
+            try std.testing.expectEqual(null, tab.zoomed);
+        }
         for (tree.nodes, 0..) |node, i| if (node == .split) {
             if (node.split.left.idx() != i + 1) unordered += 1;
         };
@@ -40063,6 +40074,12 @@ test "win32: any split tree is saved as it is, in the order a state lists one" {
             focused.title_override.?,
             tab.nodes[tab.focused].leaf.title.?,
         );
+        // A zoom is kept with its terminal, and ends with it.
+        if (zoomed != null and !zoomed.?.closing) {
+            try std.testing.expectEqualStrings(zoomed.?.title_override.?, tab.nodes[tab.zoomed.?].leaf.title.?);
+        } else {
+            try std.testing.expectEqual(null, tab.zoomed);
+        }
     }
     // The trees did come in another order than a state's.
     try std.testing.expect(unordered > 0);
@@ -40177,6 +40194,20 @@ test "win32: saved windows opened again are the windows that were saved" {
         }
         const back = (try Session.snapshot(&app, arena, &testStateLocal)).?;
         try std.testing.expectEqualDeep(state, back);
+        // A zoom that came back is told as one made by hand is: in the
+        // tab's label, and alone on screen in the tab that shows.
+        for (app.windows.items, state.windows) |window, saved| {
+            for (window.tabs.items, saved.tabs) |t, tab| {
+                try std.testing.expectEqual(tab.zoomed != null, t.zoom_shown);
+            }
+            const front = window.tab();
+            const only = front.tree.zoomed orelse continue;
+            var it = front.tree.iterator();
+            while (it.next()) |entry| try std.testing.expectEqual(
+                entry.handle == only,
+                win32.IsWindowVisible(entry.view.hwnd).toBool(),
+            );
+        }
         TestRestore.closeAll(&app);
         try std.testing.expectEqual(0, app.surfaces.items.len);
     }
@@ -40278,10 +40309,10 @@ test "win32: what of a saved state cannot be made is left out, and the rest open
     TestRestore.start();
     defer TestRestore.stop();
 
-    // Two windows, each of two tabs: (a | (b / c)) with c focused and
-    // titled, and d.
+    // Two windows, each of two tabs: (a | (b / c)) with c focused,
+    // zoomed and titled, and d.
     const tabs: []const Session.State.Tab = &.{
-        .{ .focused = 4, .nodes = &.{
+        .{ .focused = 4, .zoomed = 4, .nodes = &.{
             .{ .split = .{ .layout = .horizontal, .ratio = 0.25, .left = 1, .right = 2 } },
             .{ .leaf = .{ .pwd = "C:\\a" } },
             .{ .split = .{ .layout = .vertical, .ratio = 0.75, .left = 3, .right = 4 } },
@@ -40319,10 +40350,12 @@ test "win32: what of a saved state cannot be made is left out, and the rest open
         }
         if (n == 2) {
             // b / c could not be split: b stands for both, with the
-            // focus that was c's.
+            // focus and the zoom that were c's.
             const window = app.windows.items[0];
             try std.testing.expectEqual(1, window.tabs.items.len);
             try std.testing.expectEqualStrings("b", window.tab().focused.?.title_override.?);
+            const tree = &window.tab().tree;
+            try std.testing.expectEqual(window.tab().focused.?, tree.nodes[tree.zoomed.?.idx()].leaf);
             try std.testing.expectEqualStrings("C:\\b", window.tab().focused.?.pwd.?);
         }
         if (n == 3) {

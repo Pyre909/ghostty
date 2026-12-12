@@ -82,7 +82,8 @@ fn snapshotTab(arena: Allocator, t: *const Tab, isLocal: State.IsLocal) Allocato
 
     var nodes: std.ArrayList(State.Node) = .empty;
     var focused: ?u32 = null;
-    try emit(arena, &nodes, &focused, isLocal, t, .root);
+    var zoomed: ?u32 = null;
+    try emit(arena, &nodes, &focused, &zoomed, isLocal, t, .root);
     if (nodes.items.len > State.max_nodes) {
         log.warn("a tab has more terminals than a saved state holds, it is not saved", .{});
         return null;
@@ -96,6 +97,9 @@ fn snapshotTab(arena: Allocator, t: *const Tab, isLocal: State.IsLocal) Allocato
             for (nodes.items, 0..) |node, i| if (node == .leaf) break :first @intCast(i);
             unreachable;
         },
+        // None when the zoomed terminal is closing: a zoom ends with
+        // its terminal (`SplitTree.remove`).
+        .zoomed = zoomed,
         .nodes = nodes.items,
     };
 }
@@ -125,6 +129,7 @@ fn emit(
     arena: Allocator,
     nodes: *std.ArrayList(State.Node),
     focused: *?u32,
+    zoomed: *?u32,
     isLocal: State.IsLocal,
     t: *const Tab,
     handle: Window.Tree.Node.Handle,
@@ -132,6 +137,7 @@ fn emit(
     switch (t.tree.nodes[handle.idx()]) {
         .leaf => |surface| {
             if (t.focused == surface) focused.* = @intCast(nodes.items.len);
+            if (t.tree.zoomed == handle) zoomed.* = @intCast(nodes.items.len);
             try nodes.append(arena, .{ .leaf = .{
                 .pwd = try State.pwdOrNone(arena, surface.pwd, isLocal),
                 .title = State.titleOrNone(surface.title_override),
@@ -140,13 +146,13 @@ fn emit(
         .split => |s| {
             const left = kept(&t.tree, s.left);
             const right = kept(&t.tree, s.right);
-            if (!left) return emit(arena, nodes, focused, isLocal, t, s.right);
-            if (!right) return emit(arena, nodes, focused, isLocal, t, s.left);
+            if (!left) return emit(arena, nodes, focused, zoomed, isLocal, t, s.right);
+            if (!right) return emit(arena, nodes, focused, zoomed, isLocal, t, s.left);
             const at = nodes.items.len;
             try nodes.append(arena, undefined);
-            try emit(arena, nodes, focused, isLocal, t, s.left);
+            try emit(arena, nodes, focused, zoomed, isLocal, t, s.left);
             const second = nodes.items.len;
-            try emit(arena, nodes, focused, isLocal, t, s.right);
+            try emit(arena, nodes, focused, zoomed, isLocal, t, s.right);
             nodes.items[at] = .{ .split = .{
                 .layout = switch (s.layout) {
                     .horizontal => .horizontal,
@@ -162,13 +168,14 @@ fn emit(
 
 /// Open the windows `state` describes, each as `State.check` took it;
 /// how many opened. Each comes back with its tabs in their order, its
-/// splits at their ratios, and its terminals as new shells in the
+/// splits at their ratios, the zoom a tab had, and its terminals as new shells in the
 /// directories saved, at the place `Window.placeRestored` gives it.
 ///
 /// What cannot be made is logged and left out, and the rest still
 /// opens: a window whose first terminal cannot start, a tab likewise,
 /// and a split there is no room for or that fails, whose one terminal
-/// then stands for all that was under it.
+/// then stands for all that was under it, its focus and its zoom
+/// included.
 pub fn apply(app: *App, state: State) usize {
     var opened: usize = 0;
     for (state.windows) |saved| {
@@ -239,6 +246,7 @@ fn newTab(app: *App, window: *Window, tab: State.Tab) !*Surface {
 fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
     const t = window.tabOf(root).?;
     var focused = root;
+    var zoomed: ?*Surface = null;
     // The nodes still to make, each with the terminal standing for it:
     // a split takes itself off and puts its two sides on, and a state's
     // tab has at most `max_nodes` nodes.
@@ -252,6 +260,7 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
             .leaf => |leaf| {
                 settle(pane, leaf);
                 if (index == tab.focused) focused = pane;
+                if (index == tab.zoomed) zoomed = pane;
                 continue;
             },
             .split => |s| s,
@@ -263,6 +272,9 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
             log.warn("cannot open a saved split, one terminal stands for it err={}", .{err});
             settle(pane, tab.nodes[firstLeaf(tab.nodes, index)].leaf);
             if (tab.focused >= index and tab.focused < subtreeEnd(tab.nodes, index)) focused = pane;
+            if (tab.zoomed) |z| if (z >= index and z < subtreeEnd(tab.nodes, index)) {
+                zoomed = pane;
+            };
             continue;
         };
         t.tree.resizeInPlace(handle, s.ratio);
@@ -271,6 +283,8 @@ fn applyTab(app: *App, window: *Window, root: *Surface, tab: State.Tab) void {
         depth += 2;
     }
     t.focused = focused;
+    // After the last split, each of which ends a zoom (`SplitTree.split`).
+    if (zoomed) |pane| window.zoomRestored(pane);
     if (tab.title) |title| setTitle(app.core_app.alloc, window, root, title);
     // Before the bar is first drawn: the window shows once every tab is
     // made (`apply`).

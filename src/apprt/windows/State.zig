@@ -98,6 +98,12 @@ pub const Tab = struct {
     /// The index in `nodes` of the terminal with the focus.
     focused: u32,
 
+    /// The index in `nodes` of the terminal that is zoomed, which shows
+    /// alone in the tab, or null. Added to version 1 as `color` was: a
+    /// file written before it has none, and a build from before it
+    /// passes it over.
+    zoomed: ?u32 = null,
+
     /// The tab's split tree in preorder; the first node is its root.
     nodes: []const Node,
 };
@@ -163,6 +169,7 @@ pub const Invalid = error{
     Selected,
     Tree,
     Focused,
+    Zoomed,
     Ratio,
     Title,
     Pwd,
@@ -240,6 +247,10 @@ pub fn check(
             try checkTree(tab.nodes);
             if (tab.focused >= tab.nodes.len or tab.nodes[tab.focused] != .leaf)
                 return error.Focused;
+            if (tab.zoomed) |zoomed| {
+                if (zoomed >= tab.nodes.len or tab.nodes[zoomed] != .leaf)
+                    return error.Zoomed;
+            }
             for (tab.nodes) |node| switch (node) {
                 .split => |s| if (!(s.ratio >= 0 and s.ratio <= 1)) return error.Ratio,
                 .leaf => |leaf| {
@@ -387,6 +398,10 @@ pub fn testRandom(
                 .title = pick(random, &titles),
                 .color = if (random.boolean()) null else random.enumValue(TabColor),
                 .focused = focus.items[random.uintLessThan(usize, focus.items.len)],
+                .zoomed = if (random.uintLessThan(u8, 3) != 0)
+                    null
+                else
+                    focus.items[random.uintLessThan(usize, focus.items.len)],
                 .nodes = nodes,
             };
         }
@@ -426,7 +441,7 @@ test "win32: a window state read back is the one written" {
 /// One window with one tab of two terminals side by side: the smallest
 /// state with every kind of thing in it.
 const golden =
-    \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","color":"teal","focused":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
+    \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","color":"teal","focused":2,"zoomed":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
 ;
 
 fn testGolden() State {
@@ -440,6 +455,7 @@ fn testGolden() State {
             .title = "work",
             .color = .teal,
             .focused = 2,
+            .zoomed = 2,
             .nodes = &.{
                 .{ .split = .{ .layout = .horizontal, .ratio = 0.5, .left = 1, .right = 2 } },
                 .{ .leaf = .{ .pwd = "C:\\src" } },
@@ -472,6 +488,17 @@ test "win32: version 1 of the window state is this text" {
         break :blk w;
     }};
     try testing.expectEqualDeep(plain, try decode(arena, before_color, &testIsLocal));
+    // The text before a tab had a zoom, likewise: its tab with none.
+    const before_zoom =
+        \\{"version":1,"windows":[{"rect":[100,50,1300,850],"dpi":144,"maximized":false,"fullscreen":false,"title":null,"selected":0,"tabs":[{"title":"work","color":"teal","focused":2,"nodes":[{"split":{"layout":"horizontal","ratio":0.5,"left":1,"right":2}},{"leaf":{"pwd":"C:\\src","title":null}},{"leaf":{"pwd":null,"title":"build"}}]}]}]}
+    ;
+    var unzoomed = testGolden();
+    unzoomed.windows = &.{blk: {
+        var w = unzoomed.windows[0];
+        w.tabs = &.{.{ .title = "work", .color = .teal, .focused = 2, .nodes = w.tabs[0].nodes }};
+        break :blk w;
+    }};
+    try testing.expectEqualDeep(unzoomed, try decode(arena, before_zoom, &testIsLocal));
     // A colour this version does not have refuses the state.
     const unknown = try std.mem.replaceOwned(u8, arena, golden, "\"teal\"", "\"mauve\"");
     try testing.expectError(error.Syntax, decode(arena, unknown, &testIsLocal));
@@ -539,6 +566,10 @@ test "win32: a window state that breaks a rule is refused whole" {
         .{ error.Focused, "\"focused\":2", "\"focused\":3" },
         // The focus is a terminal's, and the root here is a split.
         .{ error.Focused, "\"focused\":2", "\"focused\":0" },
+        // As the zoom is, when there is one.
+        .{ error.Zoomed, "\"zoomed\":2", "\"zoomed\":3" },
+        .{ error.Zoomed, "\"zoomed\":2", "\"zoomed\":0" },
+        .{ error.Syntax, "\"zoomed\":2", "\"zoomed\":-1" },
 
         // Not one tree in preorder: a split that is its own child, a
         // child before its parent, children swapped, one node under two
@@ -601,11 +632,14 @@ test "win32: a window state that breaks a rule is refused whole" {
         .maximized = false,
         .fullscreen = false,
         .selected = 0,
-        .tabs = &.{.{ .title = tab.title, .color = tab.color, .focused = tab.focused, .nodes = nodes }},
+        .tabs = &.{.{ .title = tab.title, .color = tab.color, .focused = tab.focused, .zoomed = tab.zoomed, .nodes = nodes }},
     }} };
     try testing.expectEqualDeep(foreign, try testEdited(arena, "C:\\\\src", "\\\\\\\\other\\\\share"));
     // As is one just short of the longest (20 names are 4022 bytes).
     _ = try testEdited(arena, "C:\\\\src", comptime testLongPwd(20));
+    // A tab need not have a zoom, and the zoom need not have the focus.
+    _ = try testEdited(arena, "\"zoomed\":2", "\"zoomed\":null");
+    _ = try testEdited(arena, "\"zoomed\":2", "\"zoomed\":1");
     // Either end of a split is a ratio.
     _ = try testEdited(arena, "\"ratio\":0.5", "\"ratio\":0");
     _ = try testEdited(arena, "\"ratio\":0.5", "\"ratio\":1");

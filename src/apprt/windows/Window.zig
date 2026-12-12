@@ -3558,6 +3558,17 @@ pub fn toggleZoom(self: *Window, from: *Surface) void {
     if (t == self.tab()) self.relayout();
 }
 
+/// Zoom `surface`, a terminal of a tab being made from a saved one, as
+/// `toggleZoom` does but for the layout, which the one who makes the tab
+/// asks for once it is whole, and for a divider's drag, which a tab not
+/// yet shown has none of.
+pub fn zoomRestored(self: *Window, surface: *Surface) void {
+    const place = self.find(surface) orelse return;
+    const t = self.tabs.items[place.index];
+    t.tree.zoom(place.handle);
+    self.zoomChanged(t);
+}
+
 /// Give the focus to `surface`, which a `goto_split` chose. A zoom ends
 /// first, as on GTK, or with `split-preserve-zoom = navigation` moves to
 /// `surface` (`goto` in src/apprt/gtk/class/split_tree.zig), so that the
