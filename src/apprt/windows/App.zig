@@ -1721,6 +1721,15 @@ pub const App = struct {
         // confirmation prompt) for a surface this loop is about to handle.
         self.terminating = true;
 
+        // Off the screen first, every one, as a window that closes is
+        // (`Window.destroyPosted`): the loop below waits for the threads
+        // of every terminal, one core after another, and a terminal whose
+        // program is slow to end takes seconds of it. This is never
+        // inside a core call, which is why a close hides only in its
+        // posted teardown: `terminate` runs after the message loop, and
+        // `endSession` comes here only outside a handler.
+        for (self.windows.items) |window| _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
+
         // Windows are destroyed before the classes they belong to are
         // unregistered; UnregisterClassW fails while a window of the class
         // still exists.
@@ -22340,6 +22349,75 @@ fn testTakeQuit() bool {
         _ = win32.DispatchMessageW(&msg);
     }
     return quit;
+}
+
+test "win32: a quit and a session's end hide every window before they tear any down" {
+    // The teardown waits for each terminal's threads in turn. No window
+    // is left on screen for that: when the first frame is destroyed, the
+    // other is already hidden.
+    const Seen = struct {
+        var frames: [2]win32.HWND = undefined;
+        var procs: [2]win32.WNDPROC = undefined;
+        /// Frames destroyed, and how many of those found the other shown.
+        var destroyed: usize = 0;
+        var other_shown: usize = 0;
+        fn wndProc(
+            hwnd: win32.HWND,
+            msg: win32.UINT,
+            wparam: win32.WPARAM,
+            lparam: win32.LPARAM,
+        ) callconv(.winapi) win32.LRESULT {
+            const at: usize = if (hwnd == frames[0]) 0 else 1;
+            if (msg == win32.WM_DESTROY) {
+                destroyed += 1;
+                const other = frames[1 - at];
+                if (win32.IsWindow(other).toBool() and win32.IsWindowVisible(other).toBool()) other_shown += 1;
+            }
+            return win32.CallWindowProcW(procs[at], hwnd, msg, wparam, lparam);
+        }
+    };
+    const Way = enum { quit, session };
+    for ([_]Way{ .quit, .session }) |way| {
+        const alloc = std.testing.allocator;
+        var core_app: CoreApp = undefined;
+        core_app.alloc = alloc;
+        var app: App = undefined;
+        try testApp(&app, &core_app);
+        app.quit_timer = .off;
+        try registerClasses(app.hinstance);
+        var terminated = false;
+        defer if (!terminated) {
+            testCleanup(&app);
+            unregisterClasses(app.hinstance);
+        };
+        defer _ = testTakeQuit();
+
+        Seen.destroyed = 0;
+        Seen.other_shown = 0;
+        for (&Seen.frames, &Seen.procs) |*frame, *proc| {
+            const window = try testFrame(&app);
+            const pane = try testPane(&app, window);
+            window.tab().tree = try .init(alloc, pane);
+            window.tab().focused = pane;
+            _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+            try std.testing.expect(win32.IsWindowVisible(window.hwnd).toBool());
+            frame.* = window.hwnd;
+            const old = win32.SetWindowLongPtrW(window.hwnd, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&Seen.wndProc)));
+            proc.* = @ptrFromInt(@as(usize, @bitCast(old)));
+        }
+
+        switch (way) {
+            .quit => {},
+            .session => try std.testing.expectEqual(0, Window.wndProc(Seen.frames[0], win32.WM_ENDSESSION, 1, 0x1)),
+        }
+        // `main` runs it after the loop either way; after a session's
+        // end it finds no window left.
+        terminated = true;
+        app.terminate();
+        try std.testing.expectEqual(2, Seen.destroyed);
+        try std.testing.expectEqual(0, Seen.other_shown);
+        for (Seen.frames) |frame| try std.testing.expect(!win32.IsWindow(frame).toBool());
+    }
 }
 
 test "win32: a session's end is never refused, and closes every window with its toasts" {
