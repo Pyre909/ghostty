@@ -22520,13 +22520,15 @@ test "win32: a quit and a session's end hide every window before they tear any d
 }
 
 /// For tests of a terminal's stop: the steps `Surface.test_stop` saw,
-/// with the terminal, the teardowns on the stack and its state at each.
+/// with the terminal, the teardowns on the stack, its state and whether
+/// the core still listed it at each.
 const TestStops = struct {
     const Seen = struct {
         surface: *Surface,
         step: Surface.StopStep,
         depth: u32,
         state: Surface.CoreState,
+        attached: bool,
     };
     var seen: [48]Seen = undefined;
     var count: usize = 0;
@@ -22550,6 +22552,11 @@ const TestStops = struct {
             .step = step,
             .depth = surface.app.teardown_depth,
             .state = surface.core_state,
+            .attached = std.mem.indexOfScalar(
+                *Surface,
+                surface.app.core_app.surfaces.items,
+                surface,
+            ) != null,
         };
         count += 1;
         if (at) |f| f(surface, step);
@@ -22611,6 +22618,7 @@ test "win32: one terminal stops in the order it always did" {
     for (TestStops.seen[0..TestStops.count]) |seen| {
         try std.testing.expectEqual(1, seen.depth);
         try std.testing.expectEqual(.stopping, seen.state);
+        try std.testing.expect(!seen.attached);
     }
     try std.testing.expectEqual(.none, pane.core_state);
     try std.testing.expectEqual(0, app.teardown_depth);
@@ -22693,6 +22701,7 @@ test "win32: a terminal told to stop is finished by whatever stops it next" {
     for (TestStops.seen[2..TestStops.count]) |seen| {
         try std.testing.expectEqual(1, seen.depth);
         try std.testing.expectEqual(.stopping, seen.state);
+        try std.testing.expect(!seen.attached);
     }
     try std.testing.expectEqual(.none, pane.core_state);
 
@@ -22774,6 +22783,7 @@ test "win32: a window's terminals are all told to stop before any is waited for"
     for (TestStops.seen[0..TestStops.count]) |seen| {
         try std.testing.expectEqual(1, seen.depth);
         try std.testing.expectEqual(.stopping, seen.state);
+        try std.testing.expect(!seen.attached);
     }
     try std.testing.expectEqual(0, app.teardown_depth);
 
@@ -22849,6 +22859,7 @@ test "win32: a quit tells every terminal to stop before it waits for any" {
     for (TestStops.seen[0..TestStops.count]) |seen| {
         try std.testing.expectEqual(1, seen.depth);
         try std.testing.expectEqual(.stopping, seen.state);
+        try std.testing.expect(!seen.attached);
     }
     try std.testing.expectEqual(0, core_app.surfaces.items.len);
     for (frames) |frame| try std.testing.expect(!win32.IsWindow(frame).toBool());
