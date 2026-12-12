@@ -2804,7 +2804,7 @@ pub const Surface = struct {
                 // again; it is finished here all the same.
                 switch (self.core_state) {
                     .live, .signalled => {
-                        log.warn("surface window destroyed with its core surface {t}", .{self.core_state});
+                        log.warn("surface window destroyed before its core surface stopped state={t}", .{self.core_state});
                         self.stopCore();
                     },
                     .none, .stopping => {},
