@@ -1088,11 +1088,15 @@ pub const StreamHandler = struct {
         //
         // If we have a pwd then we set the title as the pwd else
         // we just set it to blank.
+        //
+        // The title ends at a zero byte, as it always has for the
+        // surface: a title cannot have one, but a pwd can, decoded from
+        // its URL.
         self.seen_title = title.len > 0;
-        const shown = if (title.len > 0)
+        const shown = std.mem.sliceTo(if (title.len > 0)
             title
         else
-            self.terminal.getPwd() orelse "";
+            self.terminal.getPwd() orelse "", 0);
 
         // If creating our write request fails then the surface keeps
         // the title it has, as with a pwd change.
@@ -2281,14 +2285,24 @@ test "window title: an empty title shows the pwd, however long" {
     }
 
     // A pwd longer than fits the message itself.
-    const pwd: [apprt.surface.Message.WriteReq.Small.Max + 45]u8 = @splat('d');
-    try t.setPwd(&pwd);
-    handler.seen_title = true;
+    {
+        const pwd: [apprt.surface.Message.WriteReq.Small.Max + 45]u8 = @splat('d');
+        try t.setPwd(&pwd);
+        handler.seen_title = true;
+        const msg = handler.titleMessage("") orelse
+            return error.TestUnexpectedResult;
+        defer msg.deinit();
+        try testing.expectEqualStrings(&pwd, msg.set_title.slice());
+        try testing.expect(!handler.seen_title);
+    }
+
+    // A pwd with a zero byte in it, as a URL's %00 decodes to: the
+    // title ends there, for every apprt alike.
+    try t.setPwd("/a\x00b");
     const msg = handler.titleMessage("") orelse
         return error.TestUnexpectedResult;
     defer msg.deinit();
-    try testing.expectEqualStrings(&pwd, msg.set_title.slice());
-    try testing.expect(!handler.seen_title);
+    try testing.expectEqualStrings("/a", msg.set_title.slice());
 }
 
 test "window title: a title that cannot be sent is still the terminal's" {
