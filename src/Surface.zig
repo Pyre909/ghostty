@@ -2701,8 +2701,13 @@ pub fn setFontSize(self: *Surface, size: font.face.DesiredSize) !void {
     self.font_grid_key = font_grid_key;
     self.font_metrics = font_grid.metrics;
 
-    // Schedule render which also drains our mailbox
-    self.queueRender() catch unreachable;
+    // Schedule render which also drains our mailbox. The message is
+    // queued and our key is replaced by now, so a failure to wake the
+    // renderer is not an error of this call: the next wakeup drains
+    // the mailbox.
+    self.queueRender() catch |err| {
+        log.warn("failed to notify renderer of font size change err={}", .{err});
+    };
 }
 
 /// This queues a render operation with the renderer thread. The render
