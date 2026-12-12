@@ -1070,8 +1070,8 @@ pub const StreamHandler = struct {
 
     /// Take `title` as the terminal's title and return the message that
     /// tells the surface, or null if that message could not be made.
-    /// A title is sent whole whatever its length; the parser bounds it
-    /// (`osc.Parser.MAX_BUF`).
+    /// A title is sent whole whatever its length; the parser bounds it,
+    /// at one byte less than `osc.Parser.MAX_BUF`.
     fn titleMessage(
         self: *StreamHandler,
         title: []const u8,
@@ -2248,9 +2248,10 @@ test "window title: a title of any length is sent to the surface whole" {
     handler.seen_title = false;
 
     // One that fits the message itself, the longest that does, the
-    // first that does not, and the longest a sequence can carry.
+    // first that does not, and the longest a sequence can carry: one
+    // byte of the parser's buffer goes to the terminating zero.
     const WriteReq = apprt.surface.Message.WriteReq;
-    const longest: [terminal.osc.Parser.MAX_BUF]u8 = @splat('t');
+    const longest: [terminal.osc.Parser.MAX_BUF - 1]u8 = @splat('t');
     for ([_]usize{ 5, WriteReq.Small.Max, WriteReq.Small.Max + 1, longest.len }) |len| {
         const title = longest[0..len];
         const msg = handler.titleMessage(title) orelse
