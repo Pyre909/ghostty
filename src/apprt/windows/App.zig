@@ -1724,10 +1724,12 @@ pub const App = struct {
         // Off the screen first, every one, as a window that closes is
         // (`Window.destroyPosted`): the loop below waits for the threads
         // of every terminal, one core after another, and a terminal whose
-        // program is slow to end takes seconds of it. This is never
-        // inside a core call, which is why a close hides only in its
-        // posted teardown: `terminate` runs after the message loop, and
-        // `endSession` comes here only outside a handler.
+        // program is slow to end takes seconds of it. Hiding the active
+        // frame can activate another of ours and send its terminal a
+        // focus change, which must not happen inside a core call. None
+        // is on the stack here: `terminate` runs after the message loop,
+        // and `endSession` comes here only from the frame's own
+        // WM_ENDSESSION, with no other handler, tick or prompt under it.
         // With what each owns, which hiding its owner leaves on screen:
         // its own teardown closes them, but only at its turn
         // (`Window.destroy`).
