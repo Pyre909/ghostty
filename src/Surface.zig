@@ -1114,21 +1114,26 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
     switch (msg) {
         .change_config => |config| try self.updateConfig(config),
 
-        .set_title => |*v| {
+        .set_title => |w| {
+            defer w.deinit();
+
             // We ignore the message in case the title was set via config.
             if (self.config.title != null) {
                 log.debug("ignoring title change request since static title is set via config", .{});
                 return;
             }
 
-            // The ptrCast just gets sliceTo to return the proper type.
-            // We know that our title should end in 0.
-            const slice = std.mem.sliceTo(@as([*:0]const u8, @ptrCast(v)), 0);
-            log.debug("changing title \"{s}\"", .{slice});
+            var stack_buf: [256]u8 = undefined;
+            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.alloc);
+            const alloc = stack.allocator();
+            const title = try alloc.dupeSentinel(u8, w.slice(), 0);
+            defer alloc.free(title);
+
+            log.debug("changing title \"{s}\"", .{title});
             _ = try self.rt_app.performAction(
                 .{ .surface = self },
                 .set_title,
-                .{ .title = slice },
+                .{ .title = title },
             );
         },
 

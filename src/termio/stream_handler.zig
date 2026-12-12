@@ -1064,40 +1064,46 @@ pub const StreamHandler = struct {
     // OSC
 
     fn windowTitle(self: *StreamHandler, title: []const u8) !void {
-        var buf: [256]u8 = undefined;
-        if (title.len >= buf.len) {
-            log.warn("change title requested larger than our buffer size, ignoring", .{});
-            return;
-        }
+        const msg = self.titleMessage(title) orelse return;
+        self.surfaceMessageWriter(msg);
+    }
 
+    /// Take `title` as the terminal's title and return the message that
+    /// tells the surface, or null if that message could not be made.
+    /// A title is sent whole whatever its length; the parser bounds it
+    /// (`osc.Parser.MAX_BUF`).
+    fn titleMessage(
+        self: *StreamHandler,
+        title: []const u8,
+    ) ?apprt.surface.Message {
         // Set the title on the terminal state. We ignore any errors since
         // we can continue to operate just fine without it.
         self.terminal.setTitle(title) catch |err| {
             log.warn("error setting title in terminal state: {}", .{err});
         };
 
-        @memcpy(buf[0..title.len], title);
-        buf[title.len] = 0;
-
         // Special handling for the empty title. We treat the empty title
         // as resetting to as if we never saw a title. Other terminals
         // behave this way too (e.g. iTerm2).
-        if (title.len == 0) {
-            // If we have a pwd then we set the title as the pwd else
-            // we just set it to blank.
-            if (self.terminal.getPwd()) |pwd| pwd: {
-                if (pwd.len >= buf.len) break :pwd;
-                @memcpy(buf[0..pwd.len], pwd);
-                buf[pwd.len] = 0;
-            }
+        //
+        // If we have a pwd then we set the title as the pwd else
+        // we just set it to blank.
+        self.seen_title = title.len > 0;
+        const shown = if (title.len > 0)
+            title
+        else
+            self.terminal.getPwd() orelse "";
 
-            self.surfaceMessageWriter(.{ .set_title = buf });
-            self.seen_title = false;
-            return;
-        }
-
-        self.seen_title = true;
-        self.surfaceMessageWriter(.{ .set_title = buf });
+        // If creating our write request fails then the surface keeps
+        // the title it has, as with a pwd change.
+        const req = apprt.surface.Message.WriteReq.init(
+            self.alloc,
+            shown,
+        ) catch |err| {
+            log.warn("error notifying surface of title change err={}", .{err});
+            return null;
+        };
+        return .{ .set_title = req };
     }
 
     inline fn setMouseShape(
@@ -2223,6 +2229,85 @@ test "color queries: a report longer than the stack buffer is sent whole" {
         try testing.expect(std.mem.indexOf(u8, data, "\x1b]4;255;rgb:") != null);
         try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
     }
+}
+
+test "window title: a title of any length is sent to the surface whole" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t: terminal.Terminal = try .init(global.io(), alloc, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(alloc);
+
+    var handler: StreamHandler = undefined;
+    handler.alloc = alloc;
+    handler.terminal = &t;
+    handler.seen_title = false;
+
+    // One that fits the message itself, the longest that does, the
+    // first that does not, and the longest a sequence can carry.
+    const WriteReq = apprt.surface.Message.WriteReq;
+    const longest: [terminal.osc.Parser.MAX_BUF]u8 = @splat('t');
+    for ([_]usize{ 5, WriteReq.Small.Max, WriteReq.Small.Max + 1, longest.len }) |len| {
+        const title = longest[0..len];
+        const msg = handler.titleMessage(title) orelse
+            return error.TestUnexpectedResult;
+        defer msg.deinit();
+        try testing.expectEqualStrings(title, msg.set_title.slice());
+        try testing.expectEqualStrings(title, t.getTitle().?);
+        try testing.expect(handler.seen_title);
+    }
+}
+
+test "window title: an empty title shows the pwd, however long" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var t: terminal.Terminal = try .init(global.io(), alloc, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(alloc);
+
+    var handler: StreamHandler = undefined;
+    handler.alloc = alloc;
+    handler.terminal = &t;
+    handler.seen_title = true;
+
+    // No pwd: blank, and a title is no longer seen, so that the next
+    // pwd is shown.
+    {
+        const msg = handler.titleMessage("") orelse
+            return error.TestUnexpectedResult;
+        defer msg.deinit();
+        try testing.expectEqualStrings("", msg.set_title.slice());
+        try testing.expect(!handler.seen_title);
+    }
+
+    // A pwd longer than fits the message itself.
+    const pwd: [apprt.surface.Message.WriteReq.Small.Max + 45]u8 = @splat('d');
+    try t.setPwd(&pwd);
+    handler.seen_title = true;
+    const msg = handler.titleMessage("") orelse
+        return error.TestUnexpectedResult;
+    defer msg.deinit();
+    try testing.expectEqualStrings(&pwd, msg.set_title.slice());
+    try testing.expect(!handler.seen_title);
+}
+
+test "window title: a title that cannot be sent is still the terminal's" {
+    const testing = std.testing;
+
+    var t: terminal.Terminal = try .init(global.io(), testing.allocator, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(testing.allocator);
+
+    // No memory for a request that does not fit the message itself.
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    var handler: StreamHandler = undefined;
+    handler.alloc = failing.allocator();
+    handler.terminal = &t;
+    handler.seen_title = false;
+
+    const title: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('t');
+    try testing.expect(handler.titleMessage(&title) == null);
+    try testing.expectEqualStrings(&title, t.getTitle().?);
+    try testing.expect(handler.seen_title);
 }
 
 test "tmux active_window notification is handled" {

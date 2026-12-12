@@ -58,10 +58,7 @@ pub const Message = union(enum) {
     };
 
     /// Set the title of the surface.
-    /// TODO: we should change this to a "WriteReq" style structure in
-    /// the termio message so that we can more efficiently send strings
-    /// of any length
-    set_title: [256]u8,
+    set_title: WriteReq,
 
     /// Report the window title back to the terminal
     report_title: ReportTitleStyle,
@@ -168,6 +165,7 @@ pub const Message = union(enum) {
             .kitty_clipboard_write => |v| v.destroy(),
             .clipboard_write => |v| v.req.deinit(),
             .pwd_change => |v| v.deinit(),
+            .set_title => |v| v.deinit(),
             else => {},
         }
     }
@@ -347,6 +345,11 @@ test "Message deinit frees allocated write requests" {
         .pwd_change = try .init(testing.allocator, @as([]const u8, &data)),
     };
     pwd.deinit();
+
+    const title: Message = .{
+        .set_title = try .init(testing.allocator, @as([]const u8, &data)),
+    };
+    title.deinit();
 
     const clipboard: Message = .{ .clipboard_write = .{
         .clipboard_type = .standard,
