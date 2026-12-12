@@ -1776,9 +1776,9 @@ pub const App = struct {
         self.terminating = true;
 
         // Off the screen first, every one, as a window that closes is
-        // (`Window.destroyPosted`): the loop below waits for the threads
-        // of every terminal, one core after another, and a terminal whose
-        // program is slow to end takes seconds of it. Hiding the active
+        // (`Window.destroyPosted`): the stop below waits for the threads
+        // of every terminal, and a terminal whose program is slow to end
+        // takes seconds of it. Hiding the active
         // frame can activate another of ours and send its terminal a
         // focus change, which must not happen inside a core call. None
         // is on the stack here: `terminate` runs after the message loop,
@@ -1793,6 +1793,13 @@ pub const App = struct {
             TabOverview.close(window);
             _ = win32.ShowWindow(window.hwnd, win32.SW_HIDE);
         }
+
+        // Every terminal of every window is told to stop before any is
+        // waited for, those of windows kept for `undo` too, so that
+        // programs slow to end do so side by side across windows as
+        // within one (`stopCores`). Each window's own teardown below
+        // then finds none left to stop.
+        self.stopCores(null);
 
         // Windows are destroyed before the classes they belong to are
         // unregistered; UnregisterClassW fails while a window of the class
@@ -22785,6 +22792,66 @@ test "win32: a window's terminals are all told to stop before any is waited for"
     TestStops.at = null;
     terminated = true;
     app.terminate();
+}
+
+test "win32: a quit tells every terminal to stop before it waits for any" {
+    // As a window's close does for its own (`stopCores`), across every
+    // window: two windows of two terminals, and all four are told before
+    // the first is waited for, each one's steps in their order.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    app.quit_timer = .off;
+    try registerClasses(app.hinstance);
+    var terminated = false;
+    defer if (!terminated) {
+        testCleanup(&app);
+        unregisterClasses(app.hinstance);
+    };
+    defer _ = testTakeQuit();
+
+    var panes: [4]*Surface = undefined;
+    var frames: [2]win32.HWND = undefined;
+    for (&frames, 0..) |*frame, i| {
+        const window = try testFrame(&app);
+        frame.* = window.hwnd;
+        panes[2 * i] = try testPane(&app, window);
+        panes[2 * i + 1] = try testPane(&app, window);
+        window.tab().tree = try testRow(alloc, &.{ panes[2 * i], panes[2 * i + 1] });
+        window.tab().focused = panes[2 * i];
+    }
+    try core_app.surfaces.appendSlice(alloc, &panes);
+    core_app.focused_surface = null;
+    for (panes) |pane| pane.core_state = .live;
+
+    TestStops.start();
+    defer TestStops.stop();
+    terminated = true;
+    app.terminate();
+
+    var told: usize = 0;
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        if (seen.step == .wait_io) break;
+        if (seen.step == .notify_io) told += 1;
+    }
+    try std.testing.expectEqual(4, told);
+    try std.testing.expectEqual(4 * 6, TestStops.count);
+    const all = [_]Surface.StopStep{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit };
+    var buf: [8]Surface.StopStep = undefined;
+    // The terminals are freed by now; only their addresses are compared.
+    for (panes) |pane| {
+        try std.testing.expectEqualSlices(Surface.StopStep, &all, TestStops.of(pane, &buf));
+    }
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        try std.testing.expectEqual(1, seen.depth);
+        try std.testing.expectEqual(.stopping, seen.state);
+    }
+    try std.testing.expectEqual(0, core_app.surfaces.items.len);
+    for (frames) |frame| try std.testing.expect(!win32.IsWindow(frame).toBool());
 }
 
 test "win32: a session's end is never refused, and closes every window with its toasts" {
