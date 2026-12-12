@@ -22458,6 +22458,187 @@ test "win32: a quit and a session's end hide every window before they tear any d
     }
 }
 
+/// For tests of a terminal's stop: the steps `Surface.test_stop` saw,
+/// with the terminal, the teardowns on the stack and its state at each.
+const TestStops = struct {
+    const Seen = struct {
+        surface: *Surface,
+        step: Surface.StopStep,
+        depth: u32,
+        state: Surface.CoreState,
+    };
+    var seen: [48]Seen = undefined;
+    var count: usize = 0;
+    /// Called at each step after it is recorded, if set.
+    var at: ?*const fn (*Surface, Surface.StopStep) void = null;
+
+    fn start() void {
+        count = 0;
+        at = null;
+        Surface.test_stop = &record;
+    }
+
+    fn stop() void {
+        Surface.test_stop = null;
+        at = null;
+    }
+
+    fn record(surface: *Surface, step: Surface.StopStep) void {
+        seen[count] = .{
+            .surface = surface,
+            .step = step,
+            .depth = surface.app.teardown_depth,
+            .state = surface.core_state,
+        };
+        count += 1;
+        if (at) |f| f(surface, step);
+    }
+
+    /// The steps of `surface`, in the order they were taken.
+    fn of(surface: *const Surface, buf: []Surface.StopStep) []Surface.StopStep {
+        var n: usize = 0;
+        for (seen[0..count]) |s| if (s.surface == surface) {
+            buf[n] = s.step;
+            n += 1;
+        };
+        return buf[0..n];
+    }
+};
+
+test "win32: one terminal stops in the order it always did" {
+    // The stop is in two halves so that several terminals can be told to
+    // stop together. One terminal's is still every step in the one
+    // order, each with the teardown counted and the terminal not live,
+    // and it leaves the core before the first.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    app.quit_timer = .off;
+    try registerClasses(app.hinstance);
+    var terminated = false;
+    defer if (!terminated) {
+        testCleanup(&app);
+        unregisterClasses(app.hinstance);
+    };
+    defer _ = testTakeQuit();
+
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+
+    // Static because the struct embeds a whole CoreSurface. A second
+    // terminal of the core's, so that it does not start the quit timer.
+    const s = struct {
+        var other: Surface = undefined;
+    };
+    try core_app.surfaces.appendSlice(alloc, &.{ pane, &s.other });
+    core_app.focused_surface = &pane.core_surface;
+    pane.core_state = .live;
+
+    TestStops.start();
+    defer TestStops.stop();
+    pane.stopCore();
+
+    const all = [_]Surface.StopStep{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit };
+    var buf: [8]Surface.StopStep = undefined;
+    try std.testing.expectEqualSlices(Surface.StopStep, &all, TestStops.of(pane, &buf));
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        try std.testing.expectEqual(1, seen.depth);
+        try std.testing.expectEqual(.stopping, seen.state);
+    }
+    try std.testing.expectEqual(.none, pane.core_state);
+    try std.testing.expectEqual(0, app.teardown_depth);
+    try std.testing.expectEqualSlices(*Surface, &.{&s.other}, core_app.surfaces.items);
+    try std.testing.expect(core_app.focused_surface == null);
+
+    // Stopped already: nothing more.
+    pane.stopCore();
+    try std.testing.expectEqual(all.len, TestStops.count);
+
+    terminated = true;
+    app.terminate();
+}
+
+test "win32: a terminal told to stop is finished by whatever stops it next" {
+    // Between the halves the terminal is as one stopping is to every
+    // handler: no core to call, nothing to close, not kept for undo. A
+    // stop that finds it so finishes it, so that none is freed with its
+    // threads running.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    app.quit_timer = .off;
+    try registerClasses(app.hinstance);
+    var terminated = false;
+    defer if (!terminated) {
+        testCleanup(&app);
+        unregisterClasses(app.hinstance);
+    };
+    defer _ = testTakeQuit();
+
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    const s = struct {
+        var other: Surface = undefined;
+    };
+    try core_app.surfaces.appendSlice(alloc, &.{ pane, &s.other });
+    core_app.focused_surface = null;
+    pane.core_state = .live;
+
+    TestStops.start();
+    defer TestStops.stop();
+    pane.beginStop();
+
+    var buf: [8]Surface.StopStep = undefined;
+    try std.testing.expectEqualSlices(Surface.StopStep, &.{ .search, .notify_io }, TestStops.of(pane, &buf));
+    try std.testing.expectEqual(.signalled, pane.core_state);
+    try std.testing.expectEqual(0, app.teardown_depth);
+    try std.testing.expectEqualSlices(*Surface, &.{&s.other}, core_app.surfaces.items);
+
+    try std.testing.expect(pane.liveCore() == null);
+    // A close asked of it does nothing: it is going already.
+    pane.requestClose();
+    try std.testing.expect(!pane.closing);
+    // Where a close of a terminal with no core would be kept for undo,
+    // this one is not.
+    app.undo.enabled = true;
+    try std.testing.expect(!app.undo.parks(&app, window, pane));
+    pane.core_state = .none;
+    try std.testing.expect(app.undo.parks(&app, window, pane));
+    pane.core_state = .signalled;
+    app.undo.enabled = false;
+
+    // Begun already: not begun again.
+    pane.beginStop();
+    try std.testing.expectEqual(2, TestStops.count);
+
+    pane.stopCore();
+    try std.testing.expectEqualSlices(
+        Surface.StopStep,
+        &.{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit },
+        TestStops.of(pane, &buf),
+    );
+    for (TestStops.seen[2..TestStops.count]) |seen| {
+        try std.testing.expectEqual(1, seen.depth);
+        try std.testing.expectEqual(.stopping, seen.state);
+    }
+    try std.testing.expectEqual(.none, pane.core_state);
+
+    terminated = true;
+    app.terminate();
+}
+
 test "win32: a session's end is never refused, and closes every window with its toasts" {
     // As macOS, which asks nothing at shutdown, restart or sign-out: the
     // query is answered yes, and the end takes every window from inside

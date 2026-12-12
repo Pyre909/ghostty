@@ -320,21 +320,45 @@ pub const Surface = struct {
 
     /// The lifecycle of `core_surface`.
     ///
-    /// A three-state enum rather than a single `initialized` flag because
+    /// An enum rather than a single `initialized` flag because
     /// teardown pumps messages (`App.waitForThread`): between
     /// `deleteSurface` and `CoreSurface.deinit` the core surface is still
     /// initialized memory, but its threads are stopping and the app no longer
-    /// knows it, so message handlers must not call into it. `.stopping` makes
-    /// that state distinct instead of an implied combination of flags.
-    const CoreState = enum {
+    /// knows it, so message handlers must not call into it. `.stopping` and
+    /// `.signalled` make that distinct instead of an implied combination
+    /// of flags.
+    pub const CoreState = enum {
         /// `core_surface` is undefined memory: before `CoreSurface.init` in
-        /// `create`, or after `CoreSurface.deinit` in `stopCore`.
+        /// `create`, or after `CoreSurface.deinit` in `finishStop`.
         none,
         /// Initialized and registered with the core app. Callbacks allowed.
         live,
-        /// `stopCore` is running. Initialized, not registered, no callbacks.
+        /// A half of the stop is running (`beginStop`, `finishStop`).
+        /// Initialized, not registered, no callbacks.
         stopping,
+        /// `beginStop` has returned and `finishStop` has not begun: the
+        /// IO thread has been told to stop and nothing waits for it yet.
+        /// Initialized, not registered, no callbacks, as `.stopping`.
+        signalled,
     };
+
+    /// What a stop does to the core's threads, each one statement of the
+    /// stop so that a test can see their order (`test_stop`).
+    pub const StopStep = enum {
+        /// Stop the search thread, if any, and wait for it.
+        search,
+        notify_io,
+        wait_io,
+        notify_renderer,
+        wait_renderer,
+        /// `CoreSurface.deinit`.
+        deinit,
+    };
+
+    /// For tests: called in place of each step of a stop, so that a
+    /// terminal with no core can be stopped and the steps seen.
+    pub var test_stop: if (builtin.is_test) ?*const fn (*Surface, StopStep) void else void =
+        if (builtin.is_test) null else {};
 
     /// IME composition state and the decisions that need no window.
     ///
@@ -1395,7 +1419,7 @@ pub const Surface = struct {
     pub fn liveCore(self: *Surface) ?*CoreSurface {
         return switch (self.core_state) {
             .live => &self.core_surface,
-            .none, .stopping => null,
+            .none, .stopping, .signalled => null,
         };
     }
 
@@ -1441,7 +1465,22 @@ pub const Surface = struct {
     /// on the main thread, is exactly the unpumped wait steps 2-4 exist to
     /// avoid. If those fields are renamed this stops compiling, which is the
     /// desired failure.
+    ///
+    /// In two halves, so that several terminals can be told to stop
+    /// before any is waited for: `beginStop` is everything up to the IO
+    /// thread's notification in step 3, `finishStop` the rest. Nothing
+    /// between them here pumps messages, so one terminal's stop is the
+    /// statements above in that order. A terminal whose stop has begun
+    /// (`.signalled`) is finished here.
     pub fn stopCore(self: *Surface) void {
+        self.beginStop();
+        self.finishStop();
+    }
+
+    /// The first half of `stopCore`: the core no longer knows the
+    /// terminal, its search thread has ended and its IO thread has been
+    /// told to stop. A no-op unless `.live`; `.signalled` after it.
+    pub fn beginStop(self: *Surface) void {
         if (self.core_state != .live) return;
 
         // The inspector goes while the core can still take its end
@@ -1457,33 +1496,58 @@ pub const Surface = struct {
         defer self.app.teardown_depth -= 1;
 
         self.releaseInput();
+        self.detachCore();
+        self.stopStep(.search);
+        self.stopStep(.notify_io);
+
+        self.core_state = .signalled;
+    }
+
+    /// The second half of `stopCore`: wait for the IO thread, stop the
+    /// render thread and free the core. A no-op unless `.signalled`;
+    /// `.none` after it.
+    pub fn finishStop(self: *Surface) void {
+        if (self.core_state != .signalled) return;
+        self.core_state = .stopping;
+
+        // As in `beginStop`: the waits pump messages.
+        self.app.teardown_depth += 1;
+        defer self.app.teardown_depth -= 1;
+
+        self.stopStep(.wait_io);
+        self.stopStep(.notify_renderer);
+        self.stopStep(.wait_renderer);
+        self.stopStep(.deinit);
+
+        self.core_state = .none;
+    }
+
+    /// One step of a stop (`stopCore` says why in this order).
+    fn stopStep(self: *Surface, step: StopStep) void {
+        if (builtin.is_test) if (test_stop) |f| return f(self, step);
 
         const app = self.app;
         const cs = &self.core_surface;
+        switch (step) {
+            .search => if (cs.search) |*s| {
+                s.state.stop.notify() catch |err|
+                    log.err("error notifying search thread to stop err={}", .{err});
+                app.waitForThread(s.thread.getHandle());
 
-        self.detachCore();
-
-        if (cs.search) |*s| {
-            s.state.stop.notify() catch |err|
-                log.err("error notifying search thread to stop err={}", .{err});
-            app.waitForThread(s.thread.getHandle());
-
-            // The thread has exited, so the join in deinit returns at once
-            // and its repeated notify only posts an unread completion.
-            s.deinit();
-            cs.search = null;
+                // The thread has exited, so the join in deinit returns at
+                // once and its repeated notify only posts an unread
+                // completion.
+                s.deinit();
+                cs.search = null;
+            },
+            .notify_io => cs.io_thread.stop.notify() catch |err|
+                log.err("error notifying io thread to stop err={}", .{err}),
+            .wait_io => app.waitForThread(cs.io_thr.getHandle()),
+            .notify_renderer => cs.renderer_thread.stop.notify() catch |err|
+                log.err("error notifying renderer thread to stop err={}", .{err}),
+            .wait_renderer => app.waitForThread(cs.renderer_thr.getHandle()),
+            .deinit => cs.deinit(),
         }
-
-        cs.io_thread.stop.notify() catch |err|
-            log.err("error notifying io thread to stop err={}", .{err});
-        app.waitForThread(cs.io_thr.getHandle());
-
-        cs.renderer_thread.stop.notify() catch |err|
-            log.err("error notifying renderer thread to stop err={}", .{err});
-        app.waitForThread(cs.renderer_thr.getHandle());
-
-        cs.deinit();
-        self.core_state = .none;
     }
 
     /// End what the mouse and the IME have under way in this terminal, as
@@ -2549,7 +2613,7 @@ pub const Surface = struct {
             // and posts the teardown.
             .live => self.core_surface.close(),
             // Already going away.
-            .stopping => {},
+            .stopping, .signalled => {},
             // No core surface, so nothing to confirm or stop: torn down as
             // any close is (`destroyPosted`), which a teardown already
             // running defers.
@@ -2735,10 +2799,15 @@ pub const Surface = struct {
                 // defensive: tear down now, late but in the right order,
                 // rather than delete a context the render thread still has
                 // current. `.stopping` cannot be seen here: nothing destroys
-                // the window while stopCore is pumping.
-                if (self.core_state == .live) {
-                    log.warn("surface window destroyed with a live core surface", .{});
-                    self.stopCore();
+                // the window while a stop is pumping. Nor can `.signalled`:
+                // whoever began a stop finishes it before anything pumps
+                // again; it is finished here all the same.
+                switch (self.core_state) {
+                    .live, .signalled => {
+                        log.warn("surface window destroyed with its core surface {t}", .{self.core_state});
+                        self.stopCore();
+                    },
+                    .none, .stopping => {},
                 }
 
                 self.dropTeardown();

@@ -230,7 +230,10 @@ fn free(alloc: std.mem.Allocator, entry: *Entry) void {
 pub fn parks(self: *Undo, app: *App, window: *const Window, surface: *const Surface) bool {
     if (!self.enabled or app.terminating) return false;
     if (window.closing or window.quick) return false;
-    if (surface.core_state == .stopping) return false;
+    switch (surface.core_state) {
+        .stopping, .signalled => return false,
+        .none, .live => {},
+    }
     self.entries.ensureUnusedCapacity(app.core_app.alloc, 1) catch |err| {
         log.warn("a closed terminal cannot be kept for undo err={}", .{err});
         return false;
