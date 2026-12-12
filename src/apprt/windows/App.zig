@@ -22715,7 +22715,10 @@ test "win32: a window's terminals are all told to stop before any is waited for"
     // its time to end. Three terminals in a window: each is told before
     // the first is waited for, so the three waits overlap, and each
     // one's own steps are in the order one terminal's always are, with
-    // the teardown counted at every one.
+    // the teardown counted at every one. A fourth becomes live while the
+    // first is waited for, as a handler run from that wait's pump could
+    // make one: it is stopped too, after the three and before the frame
+    // is destroyed.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -22737,7 +22740,9 @@ test "win32: a window's terminals are all told to stop before any is waited for"
     const a = try testPane(&app, window);
     const b = try testPane(&app, window);
     const c = try testPane(&app, window);
-    try testSplits(window, a, b, c);
+    const e = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b, c, e });
+    window.tab().focused = a;
     // Another window's terminal, which a close of this window leaves
     // alone, and which closes while this one's terminals are waited for:
     // its teardown waits for theirs.
@@ -22749,16 +22754,41 @@ test "win32: a window's terminals are all told to stop before any is waited for"
         var other: Surface = undefined;
         var closes: *Surface = undefined;
         var deferred: ?bool = null;
-        fn atStep(_: *Surface, step: Surface.StopStep) void {
+        var late: *Surface = undefined;
+        /// Steps of `late` taken once the frame was being destroyed,
+        /// which is where a terminal still live then is stopped
+        /// (WM_DESTROY in `Surface.wndProc`).
+        var frame_proc: win32.WNDPROC = undefined;
+        var frame_going: bool = false;
+        var late_after: usize = 0;
+        fn atStep(surface: *Surface, step: Surface.StopStep) void {
+            if (surface == late and frame_going) late_after += 1;
             if (step != .wait_io or deferred != null) return;
             closes.closing = true;
             _ = win32.SendMessageW(closes.hwnd, WM_GHOSTTY_DESTROY, 0, 0);
             deferred = closes.destroy_deferred;
+            late.core_state = .live;
+        }
+        fn frameProc(
+            hwnd: win32.HWND,
+            msg: win32.UINT,
+            wparam: win32.WPARAM,
+            lparam: win32.LPARAM,
+        ) callconv(.winapi) win32.LRESULT {
+            if (msg == win32.WM_DESTROY) frame_going = true;
+            return win32.CallWindowProcW(frame_proc, hwnd, msg, wparam, lparam);
         }
     };
     s.closes = d;
     s.deferred = null;
-    try core_app.surfaces.appendSlice(alloc, &.{ a, b, c, d, &s.other });
+    s.late = e;
+    s.frame_going = false;
+    s.late_after = 0;
+    {
+        const old = win32.SetWindowLongPtrW(frame, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&s.frameProc)));
+        s.frame_proc = @ptrFromInt(@as(usize, @bitCast(old)));
+    }
+    try core_app.surfaces.appendSlice(alloc, &.{ a, b, c, e, d, &s.other });
     core_app.focused_surface = &a.core_surface;
     for ([_]*Surface{ a, b, c, d }) |pane| pane.core_state = .live;
 
@@ -22774,12 +22804,17 @@ test "win32: a window's terminals are all told to stop before any is waited for"
         if (seen.step == .notify_io) told += 1;
     }
     try std.testing.expectEqual(3, told);
-    try std.testing.expectEqual(3 * 6, TestStops.count);
+    try std.testing.expectEqual(4 * 6, TestStops.count);
     const all = [_]Surface.StopStep{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit };
     var buf: [8]Surface.StopStep = undefined;
-    for ([_]*Surface{ a, b, c }) |pane| {
+    // The terminals are freed by now; only their addresses are compared.
+    for ([_]*Surface{ a, b, c, e }) |pane| {
         try std.testing.expectEqualSlices(Surface.StopStep, &all, TestStops.of(pane, &buf));
     }
+    // The one made live meanwhile: after the three, by the stop itself.
+    for (TestStops.seen[3 * 6 .. 4 * 6]) |seen| try std.testing.expect(seen.surface == e);
+    try std.testing.expect(s.frame_going);
+    try std.testing.expectEqual(0, s.late_after);
     for (TestStops.seen[0..TestStops.count]) |seen| {
         try std.testing.expectEqual(1, seen.depth);
         try std.testing.expectEqual(.stopping, seen.state);
