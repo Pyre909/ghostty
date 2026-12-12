@@ -168,8 +168,9 @@ fn emit(
 
 /// Open the windows `state` describes, each as `State.check` took it;
 /// how many opened. Each comes back with its tabs in their order, its
-/// splits at their ratios, the zoom a tab had, and its terminals as new shells in the
-/// directories saved, at the place `Window.placeRestored` gives it.
+/// splits at their ratios, the zoom a tab had, and its terminals as new
+/// shells in the directories saved, at the place `Window.placeRestored`
+/// gives it.
 ///
 /// What cannot be made is logged and left out, and the rest still
 /// opens: a window whose first terminal cannot start, a tab likewise,
