@@ -22713,7 +22713,9 @@ test "win32: a terminal told to stop is finished if its window is destroyed" {
     // Nothing destroys a terminal's window between the halves of its
     // stop. Were one to, the terminal is not freed with its IO thread
     // only told and its render thread running: the stop is finished as
-    // the window goes, late but whole.
+    // the window goes, late but whole, and before the app forgets the
+    // terminal, since the waits pump messages and its window still
+    // answers for it.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -22737,13 +22739,21 @@ test "win32: a terminal told to stop is finished if its window is destroyed" {
     window.tab().focused = pane;
     const s = struct {
         var other: Surface = undefined;
+        /// Steps taken once the app no longer listed the terminal.
+        var forgotten: usize = 0;
+        fn atStep(surface: *Surface, _: Surface.StopStep) void {
+            const listed = std.mem.indexOfScalar(*Surface, surface.app.surfaces.items, surface) != null;
+            if (!listed) forgotten += 1;
+        }
     };
+    s.forgotten = 0;
     try core_app.surfaces.appendSlice(alloc, &.{ pane, &s.other });
     core_app.focused_surface = null;
     pane.core_state = .live;
 
     TestStops.start();
     defer TestStops.stop();
+    TestStops.at = &s.atStep;
     pane.beginStop();
     try std.testing.expectEqual(.signalled, pane.core_state);
     try std.testing.expectEqual(2, TestStops.count);
@@ -22763,6 +22773,7 @@ test "win32: a terminal told to stop is finished if its window is destroyed" {
         try std.testing.expectEqual(.stopping, seen.state);
         try std.testing.expect(!seen.attached);
     }
+    try std.testing.expectEqual(0, s.forgotten);
     try std.testing.expectEqual(0, app.teardown_depth);
     try std.testing.expectEqual(0, app.surfaces.items.len);
     try std.testing.expectEqual(0, app.windows.items.len);
