@@ -166,16 +166,15 @@ pub const App = struct {
     get_dpi_for_window: ?win32.GetDpiForWindowFn,
 
     /// IsWindowArranged, resolved at runtime because it exists only from
-    /// Windows 10 1903 and has no import library. Null means no window is
-    /// known to be snapped (`Window.isRestored`).
+    /// Windows 10 1903, later than the oldest Windows the program loads
+    /// on. Null means no window is known to be snapped
+    /// (`Window.isRestored`).
     is_window_arranged: ?win32.IsWindowArrangedFn,
 
     /// GetDpiForWindow and GetSystemMetricsForDpi, for a terminal's scroll
     /// bar width at its window's real DPI (`ScrollBar.width`). A pointer of
-    /// its own, not `get_dpi_for_window`, which tests stand in for. Null
-    /// only where a test takes it away: the width is then the system
-    /// DPI's.
-    bar_metric: ?ScrollBar.Metric,
+    /// its own, not `get_dpi_for_window`, which tests stand in for.
+    bar_metric: ScrollBar.Metric,
 
     /// Explorer's TaskbarButtonCreated, registered at startup: sent to a
     /// frame once its taskbar button exists, and again after Explorer

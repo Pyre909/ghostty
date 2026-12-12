@@ -93,13 +93,12 @@ fn wanted(window: *const Window) bool {
     return false;
 }
 
-/// A small icon's size at the window's DPI; at the system DPI where a
-/// test took the two functions away (`App.bar_metric`).
+/// A small icon's size at the window's DPI (`App.bar_metric`); at the
+/// system DPI for a window GetDpiForWindow knows no DPI for.
 fn iconSize(window: *const Window) i32 {
-    if (window.app.bar_metric) |m| {
-        const dpi = m.dpi_of(window.hwnd);
-        if (dpi != 0) return sizeOf(m.metric_for(win32.SM_CXSMICON, dpi));
-    }
+    const m = window.app.bar_metric;
+    const dpi = m.dpi_of(window.hwnd);
+    if (dpi != 0) return sizeOf(m.metric_for(win32.SM_CXSMICON, dpi));
     return sizeOf(win32.GetSystemMetrics(win32.SM_CXSMICON));
 }
 

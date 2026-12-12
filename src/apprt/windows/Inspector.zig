@@ -94,8 +94,9 @@ pub fn create(surface: *Surface) !*Inspector {
 /// at `dpi`, its own, centred over the terminal's frame and kept inside
 /// the work area of the frame's monitor (`TitleDialog.centred`). Its frame
 /// is measured from the window itself, as `Window.resizeClient` measures
-/// a terminal's: AdjustWindowRectExForDpi does not exist before Windows 10
-/// 1607. Left where it was made when the windows cannot be read.
+/// a terminal's: the window already exists at its DPI, so its window rect
+/// minus its client rect is the frame. Left where it was made when the
+/// windows cannot be read.
 fn place(hwnd: win32.HWND, frame: win32.HWND, dpi: u32) void {
     var window: win32.RECT = undefined;
     var client: win32.RECT = undefined;

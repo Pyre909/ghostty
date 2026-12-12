@@ -541,9 +541,9 @@ pub const IDRETRY: c_int = 4;
 
 pub const MB_ICONASTERISK: UINT = 0x00000040;
 
-/// GetDeviceCaps index for horizontal DPI. Used as the pre-1607 fallback
-/// for GetDpiForWindow, where it is the correct answer: those versions
-/// have no per-monitor DPI at all.
+/// GetDeviceCaps index for horizontal DPI: the system DPI,
+/// `Window.dpiOf`'s answer for a window GetDpiForWindow knows no DPI for,
+/// or when a test has taken that function away.
 pub const LOGPIXELSX: c_int = 88;
 /// The reference DPI: a scale of 1.
 pub const USER_DEFAULT_SCREEN_DPI: UINT = 96;
@@ -554,9 +554,13 @@ pub const USER_DEFAULT_SCREEN_DPI: UINT = 96;
 // Windows lacks does not load at all. These are imported all the same:
 // the program already imports CreatePseudoConsole and GetPointerType, so
 // it loads on nothing older than Windows 10 1809, which has them all.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setprocessdpiawarenesscontext
 pub extern "user32" fn SetProcessDpiAwarenessContext(ctx: HANDLE) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow
 pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getthreaddpiawarenesscontext
 pub extern "user32" fn GetThreadDpiAwarenessContext() callconv(.winapi) ?HANDLE;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-aredpiawarenesscontextsequal
 pub extern "user32" fn AreDpiAwarenessContextsEqual(a: HANDLE, b: HANDLE) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetricsfordpi
 pub extern "user32" fn GetSystemMetricsForDpi(index: c_int, dpi: UINT) callconv(.winapi) c_int;

@@ -210,16 +210,15 @@ pub fn made(surface: *Surface) void {
 pub fn width(surface: *const Surface) i32 {
     if (!surface.scroll_bar.on) return 0;
     const hwnd = surface.hwnd;
-    if (surface.app.bar_metric) |m| {
-        const dpi = m.dpi_of(hwnd);
-        if (dpi != 0) return m.metric_for(win32.SM_CXVSCROLL, dpi);
-    }
+    const m = surface.app.bar_metric;
+    const dpi = m.dpi_of(hwnd);
+    if (dpi != 0) return m.metric_for(win32.SM_CXVSCROLL, dpi);
     return win32.GetSystemMetrics(win32.SM_CXVSCROLL);
 }
 
 /// How `width` reads SM_CXVSCROLL at a window's DPI, as Windows sizes the
 /// bar it draws: GetDpiForWindow and GetSystemMetricsForDpi
-/// (`App.bar_metric`); without them, as where a test takes them away,
+/// (`App.bar_metric`); for a window GetDpiForWindow knows no DPI for,
 /// GetSystemMetrics', at the system DPI.
 /// Its own GetDpiForWindow, not the one the app lays out with
 /// (`App.get_dpi_for_window`, `Window.dpiOf`), which a test may stand in
