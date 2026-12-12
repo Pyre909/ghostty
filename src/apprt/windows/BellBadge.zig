@@ -93,8 +93,8 @@ fn wanted(window: *const Window) bool {
     return false;
 }
 
-/// A small icon's size at the window's DPI; at the system DPI before
-/// Windows 10 1607, which has no other (`App.bar_metric`).
+/// A small icon's size at the window's DPI; at the system DPI where a
+/// test took the two functions away (`App.bar_metric`).
 fn iconSize(window: *const Window) i32 {
     if (window.app.bar_metric) |m| {
         const dpi = m.dpi_of(window.hwnd);

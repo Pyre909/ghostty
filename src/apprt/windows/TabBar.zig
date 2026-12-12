@@ -510,19 +510,14 @@ pub fn pastDragThreshold(press: win32.POINT, now: win32.POINT, threshold: win32.
     return @abs(now.x - press.x) > @abs(threshold.x) or @abs(now.y - press.y) > @abs(threshold.y);
 }
 
-/// SM_CXDRAG and SM_CYDRAG at `dpi`, from GetSystemMetricsForDpi, which is
-/// looked up as GetDpiForWindow is (Windows 10 1607; see `App.init`); else
-/// GetSystemMetrics's. Windows 11 25H2 gives the same at 96 and 192 DPI
-/// (4 by default): it does not scale these two, so the fallback does not
-/// either.
+/// SM_CXDRAG and SM_CYDRAG at `dpi`, from GetSystemMetricsForDpi. Windows
+/// 11 25H2 gives the same at 96 and 192 DPI (4 by default): it does not
+/// scale these two.
 pub fn dragThreshold(dpi: u32) win32.POINT {
-    if (win32.GetModuleHandleW(L("user32.dll"))) |user32| {
-        if (win32.GetProcAddress(user32, "GetSystemMetricsForDpi")) |p| {
-            const f: win32.GetSystemMetricsForDpiFn = @ptrCast(@alignCast(p));
-            return .{ .x = f(win32.SM_CXDRAG, dpi), .y = f(win32.SM_CYDRAG, dpi) };
-        }
-    }
-    return .{ .x = win32.GetSystemMetrics(win32.SM_CXDRAG), .y = win32.GetSystemMetrics(win32.SM_CYDRAG) };
+    return .{
+        .x = win32.GetSystemMetricsForDpi(win32.SM_CXDRAG, dpi),
+        .y = win32.GetSystemMetricsForDpi(win32.SM_CYDRAG, dpi),
+    };
 }
 
 /// The system's message font, the one the user sets for the UI, which

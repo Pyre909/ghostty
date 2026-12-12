@@ -218,9 +218,9 @@ pub fn width(surface: *const Surface) i32 {
 }
 
 /// How `width` reads SM_CXVSCROLL at a window's DPI, as Windows sizes the
-/// bar it draws: GetDpiForWindow and GetSystemMetricsForDpi, which exist
-/// from Windows 10 1607 and are looked up once (`App.bar_metric`); without
-/// them, GetSystemMetrics', at the system DPI, the only one before them.
+/// bar it draws: GetDpiForWindow and GetSystemMetricsForDpi
+/// (`App.bar_metric`); without them, as where a test takes them away,
+/// GetSystemMetrics', at the system DPI.
 /// Its own GetDpiForWindow, not the one the app lays out with
 /// (`App.get_dpi_for_window`, `Window.dpiOf`), which a test may stand in
 /// for: the bar is drawn at the window's real DPI.
@@ -228,13 +228,8 @@ pub const Metric = struct {
     dpi_of: win32.GetDpiForWindowFn,
     metric_for: win32.GetSystemMetricsForDpiFn,
 
-    /// Both from `user32`, or null if either is missing.
-    pub fn resolve(user32: ?win32.HMODULE) ?Metric {
-        const m = user32 orelse return null;
-        const dpi_of = win32.GetProcAddress(m, "GetDpiForWindow") orelse return null;
-        const metric_for = win32.GetProcAddress(m, "GetSystemMetricsForDpi") orelse return null;
-        return .{ .dpi_of = @ptrCast(@alignCast(dpi_of)), .metric_for = @ptrCast(@alignCast(metric_for)) };
-    }
+    /// Windows' own two.
+    pub const real: Metric = .{ .dpi_of = &win32.GetDpiForWindow, .metric_for = &win32.GetSystemMetricsForDpi };
 };
 
 /// `.scrollbar`: the core's rows for `surface`'s bar (`apply`); false, the

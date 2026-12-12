@@ -4432,18 +4432,15 @@ fn isColorSetChange(lparam: win32.LPARAM) bool {
 /// determined. Never returns 0: scaling by zero would silently produce a
 /// zero-size grid rather than an error anybody could see.
 pub fn dpiOf(app: *const App, hwnd: win32.HWND) u32 {
-    // Resolved at runtime, not statically imported -- GetDpiForWindow does
-    // not exist before Windows 10 1607 and a static import would stop the
-    // binary loading there at all. See App.init.
+    // Through the app's field, which a test stands in for or takes away.
     if (app.get_dpi_for_window) |f| {
         // Returns 0 for an invalid window.
         const v = f(hwnd);
         if (v != 0) return v;
     }
 
-    // Pre-1607 fallback. This is the *correct* answer on those versions:
-    // they have no per-monitor DPI, so the system-wide value is the only
-    // one there is.
+    // For a window GetDpiForWindow does not know, and where a test took
+    // the function away: the system-wide value.
     if (win32.GetDC(null)) |screen| {
         defer _ = win32.ReleaseDC(null, screen);
         const v = win32.GetDeviceCaps(screen, win32.LOGPIXELSX);
@@ -4631,9 +4628,8 @@ fn atDpi(pixels: u32, to: u32, from: u16) i32 {
 /// device pixels, its top-left corner kept, unless it would not fit its
 /// monitor's work area; false, logged, if it could not be. The frame is
 /// measured from the window itself rather than with
-/// AdjustWindowRectExForDpi, which does not exist before Windows 10 1607
-/// (see the dynamic imports in App.init): the window already exists at its
-/// final DPI, so its window rect minus its client rect is exactly the frame.
+/// AdjustWindowRectExForDpi: the window already exists at its final DPI,
+/// so its window rect minus its client rect is exactly the frame.
 /// The sizes saturate, since `window-width` is only clamped from below.
 fn resizeClient(hwnd: win32.HWND, client_w: i32, client_h: i32) bool {
     var window: win32.RECT = undefined;

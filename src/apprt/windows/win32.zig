@@ -548,27 +548,26 @@ pub const LOGPIXELSX: c_int = 88;
 /// The reference DPI: a scale of 1.
 pub const USER_DEFAULT_SCREEN_DPI: UINT = 96;
 
-// Entry points that must NOT be statically imported.
-//
-// SetProcessDpiAwarenessContext is a user32 export only from Windows 10
-// 1703, and GetDpiForWindow only from 1607. Declaring either as
-// `extern "user32"` puts it in the PE import table, and the loader then
-// fails the whole process with STATUS_ENTRY_POINT_NOT_FOUND *before* main
-// runs -- there is no FALSE return to observe and no fallback to take.
-// They are resolved with GetProcAddress in App.init instead.
-pub const SetProcessDpiAwarenessContextFn = *const fn (
-    ctx: HANDLE,
-) callconv(.winapi) BOOL;
+// The DPI entry points, from Windows 10 1607 (1703 for
+// SetProcessDpiAwarenessContext). An `extern "user32"` puts a function in
+// the import table, and a process whose import table names something its
+// Windows lacks does not load at all. These are imported all the same:
+// the program already imports CreatePseudoConsole and GetPointerType, so
+// it loads on nothing older than Windows 10 1809, which has them all.
+pub extern "user32" fn SetProcessDpiAwarenessContext(ctx: HANDLE) callconv(.winapi) BOOL;
+pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+pub extern "user32" fn GetThreadDpiAwarenessContext() callconv(.winapi) ?HANDLE;
+pub extern "user32" fn AreDpiAwarenessContextsEqual(a: HANDLE, b: HANDLE) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetricsfordpi
+pub extern "user32" fn GetSystemMetricsForDpi(index: c_int, dpi: UINT) callconv(.winapi) c_int;
+/// The types of two of them, for a field a test stands in for.
 pub const GetDpiForWindowFn = *const fn (hwnd: HWND) callconv(.winapi) UINT;
-pub const GetThreadDpiAwarenessContextFn = *const fn () callconv(.winapi) ?HANDLE;
-pub const AreDpiAwarenessContextsEqualFn = *const fn (a: HANDLE, b: HANDLE) callconv(.winapi) BOOL;
-/// From Windows 10 1903, and with no import library at all: whether a
-/// window is arranged, as a snapped one is.
+pub const GetSystemMetricsForDpiFn = *const fn (index: c_int, dpi: UINT) callconv(.winapi) c_int;
+/// From Windows 10 1903, later than the oldest Windows the program loads
+/// on, so not imported: looked up by name (`App.init`). Whether a window
+/// is arranged, as a snapped one is.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowarranged
 pub const IsWindowArrangedFn = *const fn (hwnd: HWND) callconv(.winapi) BOOL;
-/// From Windows 10 1607, as GetDpiForWindow.
-/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetricsfordpi
-pub const GetSystemMetricsForDpiFn = *const fn (index: c_int, dpi: UINT) callconv(.winapi) c_int;
 
 pub const GetLastError = internal_os.windows.GetLastError;
 /// GetLastError's answer: `.SUCCESS`, or the error a failing call left.

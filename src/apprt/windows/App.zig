@@ -161,8 +161,8 @@ pub const App = struct {
 
     hinstance: win32.HINSTANCE,
 
-    /// GetDpiForWindow, resolved at runtime because it does not exist before
-    /// Windows 10 1607. Null means every window reports the system DPI.
+    /// GetDpiForWindow, as a field so that a test can stand in for it or
+    /// take it away. Null means every window reports the system DPI.
     get_dpi_for_window: ?win32.GetDpiForWindowFn,
 
     /// IsWindowArranged, resolved at runtime because it exists only from
@@ -171,10 +171,10 @@ pub const App = struct {
     is_window_arranged: ?win32.IsWindowArrangedFn,
 
     /// GetDpiForWindow and GetSystemMetricsForDpi, for a terminal's scroll
-    /// bar width at its window's real DPI (`ScrollBar.width`), resolved at
-    /// runtime with the others (Windows 10 1607). A pointer of its own, not
-    /// `get_dpi_for_window`, which tests stand in for. Null before 1607,
-    /// where the width is the system DPI's.
+    /// bar width at its window's real DPI (`ScrollBar.width`). A pointer of
+    /// its own, not `get_dpi_for_window`, which tests stand in for. Null
+    /// only where a test takes it away: the width is then the system
+    /// DPI's.
     bar_metric: ?ScrollBar.Metric,
 
     /// Explorer's TaskbarButtonCreated, registered at startup: sent to a
@@ -1360,46 +1360,27 @@ pub const App = struct {
         // Per-monitor DPI v2, so the DPI query reports the real value and
         // WM_DPICHANGED arrives with a usable suggested rect.
         //
-        // Both DPI entry points are resolved through GetProcAddress rather
-        // than statically imported; see the note on
-        // win32.SetProcessDpiAwarenessContextFn for why a static import would
-        // be a load-time process failure on older Windows rather than a
-        // runtime fallback. GetModuleHandleW rather than LoadLibraryW because
-        // user32 is already in this binary's import table.
-        const user32 = win32.GetModuleHandleW(L("user32.dll"));
-        if (user32) |m| {
-            if (win32.GetProcAddress(m, "SetProcessDpiAwarenessContext")) |p| {
-                const f: win32.SetProcessDpiAwarenessContextFn = @ptrCast(@alignCast(p));
-                if (!f(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).toBool()) {
-                    // FALSE alone does not mean per-monitor awareness is unavailable.
-                    // ERROR_ACCESS_DENIED means the awareness was already set
-                    // before this call -- in a normal build by the manifest
-                    // embedded from dist/windows/ghostty.manifest, which
-                    // declares PerMonitorV2. That is the expected path, so it
-                    // is not reported; logEffectiveDpiAwareness states what is
-                    // actually in effect either way.
-                    const err = win32.GetLastError();
-                    if (err != .ACCESS_DENIED) {
-                        log.warn("SetProcessDpiAwarenessContext failed err={}", .{err});
-                    }
-                }
-            } else {
-                log.info("SetProcessDpiAwarenessContext missing (pre-1703 Windows)", .{});
+        if (!win32.SetProcessDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).toBool()) {
+            // FALSE alone does not mean per-monitor awareness is unavailable.
+            // ERROR_ACCESS_DENIED means the awareness was already set
+            // before this call -- in a normal build by the manifest
+            // embedded from dist/windows/ghostty.manifest, which
+            // declares PerMonitorV2. That is the expected path, so it
+            // is not reported; logEffectiveDpiAwareness states what is
+            // actually in effect either way.
+            const err = win32.GetLastError();
+            if (err != .ACCESS_DENIED) {
+                log.warn("SetProcessDpiAwarenessContext failed err={}", .{err});
             }
-            logEffectiveDpiAwareness(m);
         }
+        logEffectiveDpiAwareness();
 
-        const get_dpi_for_window: ?win32.GetDpiForWindowFn = dpi: {
-            const m = user32 orelse break :dpi null;
-            const p = win32.GetProcAddress(m, "GetDpiForWindow") orelse {
-                log.info("GetDpiForWindow missing (pre-1607 Windows), using system DPI", .{});
-                break :dpi null;
-            };
-            break :dpi @ptrCast(@alignCast(p));
-        };
-        const bar_metric = ScrollBar.Metric.resolve(user32);
+        // By name, as the one entry point here newer than the oldest
+        // Windows the program loads on (`win32.IsWindowArrangedFn`).
+        // GetModuleHandleW rather than LoadLibraryW because user32 is
+        // already in this binary's import table.
         const is_window_arranged: ?win32.IsWindowArrangedFn = arranged: {
-            const m = user32 orelse break :arranged null;
+            const m = win32.GetModuleHandleW(L("user32.dll")) orelse break :arranged null;
             const p = win32.GetProcAddress(m, "IsWindowArranged") orelse {
                 log.info("IsWindowArranged missing (pre-1903 Windows), snapped windows are not told apart", .{});
                 break :arranged null;
@@ -1477,9 +1458,9 @@ pub const App = struct {
             .core_app = core_app,
             .config = config,
             .hinstance = hinstance,
-            .get_dpi_for_window = get_dpi_for_window,
+            .get_dpi_for_window = &win32.GetDpiForWindow,
             .is_window_arranged = is_window_arranged,
-            .bar_metric = bar_metric,
+            .bar_metric = ScrollBar.Metric.real,
             .taskbar_created = taskbar_created,
             .taskbar_list = null,
             .jump_list_id = L(toast.app_id),
@@ -6006,22 +5987,15 @@ pub const App = struct {
 ///
 /// SetProcessDpiAwarenessContext's return value cannot distinguish a manifest
 /// that already selected PerMonitorV2 from a genuine failure, so the effective
-/// context is queried instead of inferred. Both functions exist only from
-/// Windows 10 1607 and are resolved by name for the same reason as the other
-/// DPI entry points; see win32.SetProcessDpiAwarenessContextFn.
-fn logEffectiveDpiAwareness(user32: win32.HMODULE) void {
-    const get_p = win32.GetProcAddress(user32, "GetThreadDpiAwarenessContext") orelse return;
-    const eq_p = win32.GetProcAddress(user32, "AreDpiAwarenessContextsEqual") orelse return;
-    const get_ctx: win32.GetThreadDpiAwarenessContextFn = @ptrCast(@alignCast(get_p));
-    const ctx_eq: win32.AreDpiAwarenessContextsEqualFn = @ptrCast(@alignCast(eq_p));
-
+/// context is queried instead of inferred.
+fn logEffectiveDpiAwareness() void {
     // Documented never to return NULL; the optional return type and this
     // branch are defensive, since the declaration is ours rather than the SDK's.
-    const current = get_ctx() orelse {
+    const current = win32.GetThreadDpiAwarenessContext() orelse {
         log.warn("could not query the effective DPI awareness", .{});
         return;
     };
-    if (ctx_eq(current, win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).toBool()) {
+    if (win32.AreDpiAwarenessContextsEqual(current, win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).toBool()) {
         log.debug("DPI awareness is per-monitor v2", .{});
     } else {
         log.warn(
@@ -6895,7 +6869,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.get_dpi_for_window = null;
     app.is_window_arranged = null;
     // The real ones, as `init` resolves them: no test stands in for them.
-    app.bar_metric = ScrollBar.Metric.resolve(win32.GetModuleHandleW(L("user32.dll")));
+    app.bar_metric = ScrollBar.Metric.real;
     app.taskbar_created = 0;
     app.taskbar_list = null;
     app.jump_list_id = null;
