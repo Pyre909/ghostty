@@ -22424,7 +22424,7 @@ fn testTakeQuit() bool {
 
 test "win32: a quit and a session's end hide every window before they tear any down" {
     const wm_showwindow: win32.UINT = 0x0018;
-    // The teardown waits for each terminal's threads in turn. No window
+    // The teardown waits for every terminal's threads. No window
     // is left on screen for that: every frame is told to hide before the
     // first is destroyed, the one destroyed first too, and when that one
     // goes the other is hidden already. With one window and with two.
@@ -22704,6 +22704,68 @@ test "win32: a terminal told to stop is finished by whatever stops it next" {
         try std.testing.expect(!seen.attached);
     }
     try std.testing.expectEqual(.none, pane.core_state);
+
+    terminated = true;
+    app.terminate();
+}
+
+test "win32: a terminal told to stop is finished if its window is destroyed" {
+    // Nothing destroys a terminal's window between the halves of its
+    // stop. Were one to, the terminal is not freed with its IO thread
+    // only told and its render thread running: the stop is finished as
+    // the window goes, late but whole.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    app.quit_timer = .off;
+    try registerClasses(app.hinstance);
+    var terminated = false;
+    defer if (!terminated) {
+        testCleanup(&app);
+        unregisterClasses(app.hinstance);
+    };
+    defer _ = testTakeQuit();
+
+    const window = try testFrame(&app);
+    const frame = window.hwnd;
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    const s = struct {
+        var other: Surface = undefined;
+    };
+    try core_app.surfaces.appendSlice(alloc, &.{ pane, &s.other });
+    core_app.focused_surface = null;
+    pane.core_state = .live;
+
+    TestStops.start();
+    defer TestStops.stop();
+    pane.beginStop();
+    try std.testing.expectEqual(.signalled, pane.core_state);
+    try std.testing.expectEqual(2, TestStops.count);
+
+    // The frame itself, not `Window.destroy`, which stops the terminals
+    // first. It frees the window and the terminal: only the terminal's
+    // address is compared from here on.
+    try std.testing.expect(win32.DestroyWindow(frame).toBool());
+    var buf: [8]Surface.StopStep = undefined;
+    try std.testing.expectEqualSlices(
+        Surface.StopStep,
+        &.{ .search, .notify_io, .wait_io, .notify_renderer, .wait_renderer, .deinit },
+        TestStops.of(pane, &buf),
+    );
+    for (TestStops.seen[0..TestStops.count]) |seen| {
+        try std.testing.expectEqual(1, seen.depth);
+        try std.testing.expectEqual(.stopping, seen.state);
+        try std.testing.expect(!seen.attached);
+    }
+    try std.testing.expectEqual(0, app.teardown_depth);
+    try std.testing.expectEqual(0, app.surfaces.items.len);
+    try std.testing.expectEqual(0, app.windows.items.len);
 
     terminated = true;
     app.terminate();

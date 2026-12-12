@@ -3125,7 +3125,8 @@ fn destroyPosted(self: *Window) void {
     }
 
     // Off the screen at once, as a GTK window goes: `destroy` waits for
-    // the threads of every terminal in it, one core after another. Here,
+    // the threads of every terminal in it, and a console program slow to
+    // end at its close can hold it for seconds. Here,
     // not in `requestClose`: that runs inside a core call for
     // close_window, and hiding the active window there could activate
     // another Ghostty window and send its terminal a focus change inside

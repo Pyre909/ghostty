@@ -1409,6 +1409,9 @@ pub const Surface = struct {
         return true;
     }
 
+    /// Close this terminal's inspector, if it has one open. Also called
+    /// by `App.stopCores`, which closes the inspectors of all the
+    /// terminals it stops before it stops any.
     pub fn closeInspector(self: *Surface) void {
         const inspector = self.inspector orelse return;
         self.inspector = null;
@@ -1489,9 +1492,10 @@ pub const Surface = struct {
 
         self.core_state = .stopping;
 
-        // Counted for the whole teardown, the waits included: they pump
+        // Counted while this half runs: the search thread's wait pumps
         // messages, and destroyPosted defers any other teardown dispatched
-        // meanwhile.
+        // meanwhile. Not between the halves, where nothing of this stop
+        // pumps; `finishStop` counts its own waits.
         self.app.teardown_depth += 1;
         defer self.app.teardown_depth -= 1;
 
@@ -2800,8 +2804,11 @@ pub const Surface = struct {
                 // rather than delete a context the render thread still has
                 // current. `.stopping` cannot be seen here: nothing destroys
                 // the window while a stop is pumping. Nor can `.signalled`:
-                // whoever began a stop finishes it before anything pumps
-                // again; it is finished here all the same.
+                // a terminal is `.signalled` only inside `App.stopCores`,
+                // which finishes every one before it returns, and every
+                // pump there runs inside a half of a stop, where
+                // `teardown_depth` defers any teardown (`destroyPosted`).
+                // It is finished here all the same.
                 switch (self.core_state) {
                     .live, .signalled => {
                         log.warn("surface window destroyed before its core surface stopped state={t}", .{self.core_state});
@@ -5990,8 +5997,9 @@ test "win32: a new terminal inherits only an existing working directory, else th
 }
 
 test "win32: a closing surface leaves the core and its window requests" {
-    // What detachCore does, the first step of every teardown. That stopCore
-    // calls it is not covered here: stopCore needs a live core surface.
+    // What detachCore does, the first step of every teardown. That a stop
+    // calls it before any other step is covered by the tests of a stop in
+    // App.zig (`Surface.test_stop`).
     // After it the core no longer routes to the surface, and a window it
     // asked for has no parent, so a surface created later at the same
     // address cannot pass for it.
