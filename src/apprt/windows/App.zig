@@ -22360,12 +22360,17 @@ fn testTakeQuit() bool {
 }
 
 test "win32: a quit and a session's end hide every window before they tear any down" {
+    const wm_showwindow: win32.UINT = 0x0018;
     // The teardown waits for each terminal's threads in turn. No window
-    // is left on screen for that: when the first frame is destroyed, the
-    // other is already hidden.
+    // is left on screen for that: every frame is told to hide before the
+    // first is destroyed, the one destroyed first too, and when that one
+    // goes the other is hidden already. With one window and with two.
     const Seen = struct {
-        var frames: [2]win32.HWND = undefined;
+        var frames: [2]?win32.HWND = undefined;
         var procs: [2]win32.WNDPROC = undefined;
+        /// Frames told to hide (WM_SHOWWINDOW with FALSE, which
+        /// ShowWindow sends a shown window) before any was destroyed.
+        var hidden_first: usize = 0;
         /// Frames destroyed, and how many of those found the other shown.
         var destroyed: usize = 0;
         var other_shown: usize = 0;
@@ -22380,17 +22385,21 @@ test "win32: a quit and a session's end hide every window before they tear any d
             lparam: win32.LPARAM,
         ) callconv(.winapi) win32.LRESULT {
             const at: usize = if (hwnd == frames[0]) 0 else 1;
+            if (msg == wm_showwindow and wparam == 0 and destroyed == 0) hidden_first += 1;
             if (msg == win32.WM_DESTROY) {
                 destroyed += 1;
-                const other = frames[1 - at];
-                if (win32.IsWindow(other).toBool() and win32.IsWindowVisible(other).toBool()) other_shown += 1;
+                if (frames[1 - at]) |other| {
+                    if (win32.IsWindow(other).toBool() and win32.IsWindowVisible(other).toBool()) other_shown += 1;
+                }
                 if (win32.IsWindow(prompt).toBool()) prompt_left += 1;
             }
             return win32.CallWindowProcW(procs[at], hwnd, msg, wparam, lparam);
         }
     };
     const Way = enum { quit, session };
-    for ([_]Way{ .quit, .session }) |way| {
+    const cases = [_]struct { Way, usize }{ .{ .quit, 1 }, .{ .quit, 2 }, .{ .session, 1 }, .{ .session, 2 } };
+    for (cases) |case| {
+        const way, const count = case;
         const alloc = std.testing.allocator;
         var core_app: CoreApp = undefined;
         core_app.alloc = alloc;
@@ -22408,7 +22417,9 @@ test "win32: a quit and a session's end hide every window before they tear any d
         Seen.destroyed = 0;
         Seen.other_shown = 0;
         Seen.prompt_left = 0;
-        for (&Seen.frames, &Seen.procs) |*frame, *proc| {
+        Seen.hidden_first = 0;
+        Seen.frames = @splat(null);
+        for (Seen.frames[0..count], Seen.procs[0..count]) |*frame, *proc| {
             const window = try testFrame(&app);
             const pane = try testPane(&app, window);
             window.tab().tree = try .init(alloc, pane);
@@ -22427,16 +22438,21 @@ test "win32: a quit and a session's end hide every window before they tear any d
 
         switch (way) {
             .quit => {},
-            .session => try std.testing.expectEqual(0, Window.wndProc(Seen.frames[0], win32.WM_ENDSESSION, 1, 0x1)),
+            .session => {
+                // The end takes the windows itself, inside its handler.
+                try std.testing.expectEqual(0, Window.wndProc(Seen.frames[0].?, win32.WM_ENDSESSION, 1, 0x1));
+                try std.testing.expectEqual(0, app.windows.items.len);
+            },
         }
         // `main` runs it after the loop either way; after a session's
         // end it finds no window left.
         terminated = true;
         app.terminate();
-        try std.testing.expectEqual(2, Seen.destroyed);
+        try std.testing.expectEqual(count, Seen.destroyed);
+        try std.testing.expectEqual(count, Seen.hidden_first);
         try std.testing.expectEqual(0, Seen.other_shown);
         try std.testing.expectEqual(0, Seen.prompt_left);
-        for (Seen.frames) |frame| try std.testing.expect(!win32.IsWindow(frame).toBool());
+        for (Seen.frames[0..count]) |frame| try std.testing.expect(!win32.IsWindow(frame.?).toBool());
     }
 }
 
