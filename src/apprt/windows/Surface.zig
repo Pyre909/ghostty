@@ -3599,6 +3599,22 @@ pub const Surface = struct {
             // is 'f' down and nothing up. AltGr is Ctrl and Alt, so its
             // keys are not system keys and their releases keep theirs.
             if (msg == win32.WM_SYSKEYUP) result.unit = 0;
+
+            // A key message can come without a scan code: a program
+            // that injects keys may give only the key code. Such a key
+            // with a character keeps scan code 0 in the record a console
+            // window of Windows' own gives it. One without a character
+            // gets the scan code the layout has for the key code there
+            // (F5 is 0x3F), and no record when the layout has none: a
+            // record with neither a scan code nor a character is one no
+            // keyboard produces, and programs have taken it for a NUL
+            // typed.
+            if (result.scan_code == 0 and result.unit == 0) {
+                const mapped = win32.MapVirtualKeyW(vk, win32.MAPVK_VK_TO_VSC_EX);
+                if (mapped & 0xFF == 0) return null;
+                result.scan_code = @intCast(mapped & 0xFF);
+                if (mapped >> 8 == 0xE0) result.control_key_state |= 0x100;
+            }
             return result;
         }
 
@@ -5344,6 +5360,43 @@ test "win32: a key message's record" {
     const at_up = records.forMessage(win32.WM_KEYUP, 'Q', 0x00100001 | up, 0x10, .release, &none, &alt_gr).?;
     try testing.expectEqual('@', at_up.unit);
     try testing.expectEqual(0x09, at_up.control_key_state);
+
+    // Keys injected without a scan code. One that types nothing gets
+    // the scan code the layout has for it, and keeps what its message
+    // said of being an extended key.
+    for ([_]struct { win32.UINT, win32.LPARAM, u16, u16 }{
+        .{ 0x74, 0x00000001, 0x3F, 0 },
+        .{ 0x25, 0x00000001, 0x4B, 0 },
+        .{ 0x25, 0x01000001, 0x4B, 0x100 },
+    }) |case| {
+        const scan = scanCode(case[0], case[1]);
+        for ([_]struct { win32.UINT, input.Action, win32.LPARAM }{
+            .{ win32.WM_KEYDOWN, .press, case[1] },
+            .{ win32.WM_KEYUP, .release, case[1] | up },
+        }) |half| {
+            const mapped = records.forMessage(half[0], case[0], half[2], scan, half[1], &none, &idle).?;
+            try testing.expectEqual(case[0], mapped.virtual_key);
+            try testing.expectEqual(case[2], mapped.scan_code);
+            try testing.expectEqual(case[3], mapped.control_key_state);
+        }
+    }
+
+    // One that types a character keeps scan code 0.
+    var lower: Text = .{};
+    lower.add(win32.WM_CHAR, 'a');
+    lower.finish(&carry);
+    const a_scan = scanCode('A', 1);
+    try testing.expectEqual(0, records.forMessage(win32.WM_KEYDOWN, 'A', 1, a_scan, .press, &lower, &idle).?.scan_code);
+    try testing.expectEqual(0, records.forMessage(win32.WM_KEYUP, 'A', 1 | up, a_scan, .release, &none, &idle).?.scan_code);
+    // Released as a system key it has no character, and gets one.
+    try testing.expectEqual('a', records.forMessage(win32.WM_KEYDOWN, 'A', 1, a_scan, .press, &lower, &idle).?.unit);
+    try testing.expectEqual(0x1E, records.forMessage(win32.WM_SYSKEYUP, 'A', 1 | up, a_scan, .release, &none, &alt).?.scan_code);
+
+    // A key code the layout has no key for has no record, pressed or
+    // released.
+    const no_scan = scanCode(0xFF, 1);
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle));
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle));
 
     // Injected text is not a key.
     var q: Text = .{};
