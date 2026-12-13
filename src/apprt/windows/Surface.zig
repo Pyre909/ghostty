@@ -5607,8 +5607,9 @@ test "win32: an accent that did not combine is taken out of the key's text" {
         .{ &.{.{ win32.WM_CHAR, 'a', 0 }}, &.{'a'} },
         .{ &.{.{ win32.WM_DEADCHAR, '^', 0 }}, &.{'^'} },
         .{ &.{}, &.{'a'} },
-        // a key that types nothing now.
+        // a key that types nothing now, whatever marks its text has.
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{} },
+        .{ &.{.{ win32.WM_CHAR, '^', more }}, &.{} },
         // text that does not end with what the key types.
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'y'} },
         // a character in front that Windows did not mark as one of
