@@ -3399,19 +3399,16 @@ pub const Surface = struct {
         else
             unshifted;
 
-        // The key record win32-input-mode sends. Injected text is not a
-        // key: it has no record and no place among the keys that do (its
-        // scan code is part of its character). A record has no bit for
-        // Super, so a chord with it is not sent as the chord without it.
-        const record: ?input.KeyEvent.Win32Record = if (is_packet)
-            null
-        else if (state) |held|
-            self.key_records.record(
-                scanCodeSlot(scan),
+        // The key record win32-input-mode sends.
+        const record: ?input.KeyEvent.Win32Record = if (state) |held|
+            self.key_records.forMessage(
+                vk,
+                lparam,
+                scan,
                 action,
                 &text,
+                held,
                 mods_in.super,
-                keyRecord(vk, lparam, held),
             )
         else
             null;
@@ -3565,6 +3562,35 @@ pub const Surface = struct {
     const KeyRecords = struct {
         down: std.bit_set.Static(512) = .empty,
         units: [512]u16 = @splat(0),
+
+        /// The record of the key message `vk` and `lparam` are of, which
+        /// collected `text`, or null if it has none. `scan` is
+        /// `scanCode`'s, `state` is the key state as of the message, and
+        /// `super` is whether a Windows key is held.
+        ///
+        /// Injected text is not a key: it has no record and no place
+        /// among the keys that do (its scan code is part of its
+        /// character). A record has no bit for Super, so a chord with it
+        /// is not sent as the chord without it.
+        fn forMessage(
+            self: *KeyRecords,
+            vk: win32.UINT,
+            lparam: win32.LPARAM,
+            scan: u32,
+            action: input.Action,
+            text: *const Text,
+            state: *const [256]win32.BYTE,
+            super: bool,
+        ) ?input.KeyEvent.Win32Record {
+            if (vk == win32.VK_PACKET) return null;
+            return self.record(
+                scanCodeSlot(scan),
+                action,
+                text,
+                super,
+                keyRecord(vk, lparam, state),
+            );
+        }
 
         /// The record for a key event that collected `text`, completing
         /// `fields` with its character, or null if the event has none:
@@ -5248,6 +5274,43 @@ test "win32: a Ctrl chord with no text takes its key's character" {
     var wide: Text = .{};
     wide.set(0x00E9);
     try testing.expectEqualStrings("\u{E9}", wide.utf8());
+}
+
+test "win32: a key message's record" {
+    const testing = std.testing;
+    const Text = Surface.Text;
+    var records: Surface.KeyRecords = .{};
+    var carry: ?u16 = null;
+    const none: Text = .{};
+    const up: win32.LPARAM = @bitCast(@as(usize, 0xC0000000));
+    const idle = std.mem.zeroes([256]win32.BYTE);
+    var shift = idle;
+    shift[@intCast(win32.VK_SHIFT)] = 0x80;
+
+    // Shift+A, the second repeat, and its release: the message's own
+    // fields and the character it collected.
+    var a: Text = .{};
+    a.add(win32.WM_CHAR, 'A');
+    a.finish(&carry);
+    const a_down: win32.LPARAM = 0x001E0002;
+    const down = records.forMessage('A', a_down, 0x1E, .press, &a, &shift, false).?;
+    try testing.expectEqual(0x41, down.virtual_key);
+    try testing.expectEqual(0x1E, down.scan_code);
+    try testing.expectEqual('A', down.unit);
+    try testing.expectEqual(0x10, down.control_key_state);
+    try testing.expectEqual(2, down.repeat_count);
+    try testing.expectEqual('A', records.forMessage('A', a_down | up, 0x1E, .release, &none, &shift, false).?.unit);
+
+    // Injected text is not a key.
+    var q: Text = .{};
+    q.add(win32.WM_CHAR, 'q');
+    q.finish(&carry);
+    try testing.expectEqual(null, records.forMessage(win32.VK_PACKET, 1, 0, .press, &q, &idle, false));
+    try testing.expectEqual(null, records.forMessage(win32.VK_PACKET, 1 | up, 0, .release, &none, &idle, false));
+
+    // Nor is a chord with the Windows key sent as the chord without it.
+    try testing.expectEqual(null, records.forMessage(0x7C, 0x00640001, 0x64, .press, &none, &idle, true));
+    try testing.expectEqual(null, records.forMessage(0x7C, 0x00640001 | up, 0x64, .release, &none, &idle, true));
 }
 
 test "win32: a key's record carries the character Windows gave it" {
