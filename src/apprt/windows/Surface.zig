@@ -3621,11 +3621,22 @@ pub const Surface = struct {
             // record with neither a scan code nor a character is one no
             // keyboard produces, and programs have taken it for a NUL
             // typed.
+            //
+            // Whether the key has a record is settled at its press. A
+            // press without one takes its mark out of `down`, so that
+            // its release has none whatever character the key has by
+            // then. A release whose press had one keeps its own, with
+            // no scan code if the layout has none: it types nothing,
+            // and the program was told of the press.
             if (result.scan_code == 0 and result.unit == 0) {
                 const mapped = win32.MapVirtualKeyW(vk, win32.MAPVK_VK_TO_VSC_EX);
-                if (mapped & 0xFF == 0) return null;
-                result.scan_code = @intCast(mapped & 0xFF);
-                if (mapped >> 8 == 0xE0) result.control_key_state |= 0x100;
+                if (mapped & 0xFF != 0) {
+                    result.scan_code = @intCast(mapped & 0xFF);
+                    if (mapped >> 8 == 0xE0) result.control_key_state |= 0x100;
+                } else if (action != .release) {
+                    self.down.unset(scanCodeSlot(scan));
+                    return null;
+                }
             }
             return result;
         }
@@ -5473,6 +5484,15 @@ test "win32: a key message's record" {
     const no_scan = scanCode(0xFF, 1);
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle));
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle));
+    // Had its press brought a character, it would have one, and then
+    // so has its release, though that has neither a character nor a
+    // scan code: the press settles it.
+    try testing.expectEqual('a', records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &lower, &idle).?.unit);
+    const settled = records.forMessage(win32.WM_SYSKEYUP, 0xFF, 1 | up, no_scan, .release, &none, &alt).?;
+    try testing.expectEqual(0, settled.unit);
+    try testing.expectEqual(0, settled.scan_code);
+    // And a release that comes again has none.
+    try testing.expectEqual(null, records.forMessage(win32.WM_SYSKEYUP, 0xFF, 1 | up, no_scan, .release, &none, &alt));
 
     // Injected text is VK_PACKET with no scan code, a press and a
     // release for each UTF-16 unit, half a surrogate pair included, and
