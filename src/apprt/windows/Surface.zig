@@ -5438,11 +5438,13 @@ test "win32: a key message's record" {
 
     // Keys injected without a scan code. One that types nothing gets
     // the scan code the layout has for it, and keeps what its message
-    // said of being an extended key.
+    // said of being an extended key. The last, Media Stop, is one whose
+    // scan code has the extended prefix in the layout, and is marked.
     for ([_]struct { win32.UINT, win32.LPARAM, u16, u16 }{
         .{ 0x74, 0x00000001, 0x3F, 0 },
         .{ 0x25, 0x00000001, 0x4B, 0 },
         .{ 0x25, 0x01000001, 0x4B, 0x100 },
+        .{ 0xB2, 0x00000001, 0x24, 0x100 },
     }) |case| {
         const scan = scanCode(case[0], case[1]);
         for ([_]struct { win32.UINT, input.Action, win32.LPARAM }{
