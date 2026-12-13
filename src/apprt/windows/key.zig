@@ -125,6 +125,10 @@ pub fn keyAction(msg: win32.UINT, lparam: win32.LPARAM) input.Action {
     return if ((l >> 30) & 1 != 0) .repeat else .press;
 }
 
+/// ENHANCED_KEY in a key record's dwControlKeyState (wincon.h): the key
+/// is an extended one.
+pub const enhanced_key: u16 = 0x0100;
+
 /// The dwControlKeyState of the key record (KEY_EVENT_RECORD) for the key
 /// message `lparam` is of: the modifier and lock keys in `state`
 /// (GetKeyboardState, which is as of the message), and whether the key is
@@ -147,7 +151,7 @@ pub fn controlKeyState(lparam: win32.LPARAM, state: *const [256]win32.BYTE) u16 
         .{ 0x0020, s.toggled(state, win32.VK_NUMLOCK) }, // NUMLOCK_ON
         .{ 0x0040, s.toggled(state, win32.VK_SCROLL) }, // SCROLLLOCK_ON
         .{ 0x0080, s.toggled(state, win32.VK_CAPITAL) }, // CAPSLOCK_ON
-        .{ 0x0100, (@as(usize, @bitCast(lparam)) >> 24) & 1 != 0 }, // ENHANCED_KEY
+        .{ enhanced_key, (@as(usize, @bitCast(lparam)) >> 24) & 1 != 0 },
     };
     var result: u16 = 0;
     for (bits) |bit| {

@@ -41,6 +41,7 @@ const IpcClient = @import("IpcClient.zig");
 const Overrides = @import("Overrides.zig");
 const currentMods = @import("key.zig").currentMods;
 const isAltGrFakeCtrl = @import("key.zig").isAltGrFakeCtrl;
+const enhanced_key = @import("key.zig").enhanced_key;
 const keyAction = @import("key.zig").keyAction;
 const scanCode = @import("key.zig").scanCode;
 const keyFromScan = @import("key.zig").keyFromScan;
@@ -3629,10 +3630,14 @@ pub const Surface = struct {
             // no scan code if the layout has none: it types nothing,
             // and the program was told of the press.
             if (result.scan_code == 0 and result.unit == 0) {
+                // The layout is asked here, and `scan` is not used
+                // though it is from the same question: `scanCode`
+                // rewrites three scan codes for the key table, and
+                // the record has the layout's own.
                 const mapped = win32.MapVirtualKeyW(vk, win32.MAPVK_VK_TO_VSC_EX);
                 if (mapped & 0xFF != 0) {
                     result.scan_code = @intCast(mapped & 0xFF);
-                    if (mapped >> 8 == 0xE0) result.control_key_state |= 0x100;
+                    if (mapped >> 8 == 0xE0) result.control_key_state |= enhanced_key;
                 } else if (action != .release) {
                     self.down.unset(scanCodeSlot(scan));
                     return null;
