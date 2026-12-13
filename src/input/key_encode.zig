@@ -353,15 +353,16 @@ fn win32(
     event: key.KeyEvent,
     opts: Options,
 ) std.Io.Writer.Error!void {
-    // Keys pressed while composing belong to the input method.
-    if (event.composing) return;
-
     // A Windows apprt has the key records of the event as a console
     // window of Windows' own makes them, so they are sent as they are.
     // Unlike `KeyEvent.win32`, they have the full control key state
     // (both keys of a modifier pair held together, Scroll Lock), the
     // repeat count, and the character Windows typed, which the record
     // built from the event guesses for a Ctrl chord.
+    //
+    // While composing too: the apprt gives no records to a key an
+    // input method takes, and those it gives to a dead key are the
+    // ones that window makes for it, a press without a character.
     if (comptime builtin.target.os.tag == .windows) {
         const records = event.win32_records.slice();
         if (records.len > 0) {
@@ -373,6 +374,9 @@ fn win32(
             return;
         }
     }
+
+    // Keys pressed while composing belong to the input method.
+    if (event.composing) return;
 
     // Composed text and function keys send text directly, no key event.
     if (event.action != .release and
@@ -3635,11 +3639,21 @@ test "win32: an apprt's key record is sent unless kitty is on" {
     try encode(&writer, .{ .key = .unidentified, .utf8 = "\u{E9}" }, .{ .win32_input = true });
     try testing.expectEqualStrings("\u{E9}", writer.buffered());
 
-    // A dead key in progress sends nothing, as in the legacy form.
+    // A dead key in progress has the record the apprt gave it, and
+    // sends nothing without one, as in the legacy form.
     var composing = event;
     composing.composing = true;
+    composing.utf8 = "^";
+    composing.win32_records.items[0].unit = 0;
     writer = .fixed(&buf);
     try encode(&writer, composing, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;28;0;1;16;1_", writer.buffered());
+    composing.win32_records = .{};
+    writer = .fixed(&buf);
+    try encode(&writer, composing, .{ .win32_input = true });
+    try testing.expectEqualStrings("", writer.buffered());
+    writer = .fixed(&buf);
+    try encode(&writer, composing, .{});
     try testing.expectEqualStrings("", writer.buffered());
 }
 
