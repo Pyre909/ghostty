@@ -3562,7 +3562,11 @@ pub const Surface = struct {
 
         /// Injected text is the one key VK_PACKET however many
         /// characters are held at once: the presses with a record that
-        /// have had no release yet, and the last one's character.
+        /// have had no release yet, and the last one's character. A
+        /// second character held with the first comes as a repeat of
+        /// the key, so the count starts over at a press: a character
+        /// that repeats by itself has one release for all its presses,
+        /// and would leave the count above what is held.
         packets: u8 = 0,
         packet_unit: u16 = 0,
 
@@ -3646,6 +3650,7 @@ pub const Surface = struct {
         ) ?input.KeyEvent.Win32Record {
             switch (action) {
                 .press, .repeat => {
+                    if (action == .press) self.packets = 0;
                     if (text.units_len != 1) return null;
                     self.packet_unit = text.units[0];
                     self.packets +|= 1;
@@ -5510,9 +5515,21 @@ test "win32: a key message's record" {
     var y: Text = .{};
     y.add(win32.WM_CHAR, 'y');
     y.finish(&carry);
+    // The second comes as a repeat: the key was down already.
+    const again: win32.LPARAM = 0x40000001;
     try testing.expectEqual('x', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &x, &idle).?.unit);
-    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &y, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, again, 0, .repeat, &y, &idle).?.unit);
     try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
+
+    // One that repeats by itself has one release, and the next press
+    // and its release are the only ones after it.
+    for ([_]input.Action{ .press, .repeat, .repeat }) |action| {
+        try testing.expectEqual('x', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, action, &x, &idle).?.unit);
+    }
+    try testing.expectEqual('x', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &y, &idle).?.unit);
     try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
 
