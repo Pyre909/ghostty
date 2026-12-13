@@ -3563,13 +3563,15 @@ pub const Surface = struct {
         down: std.bit_set.Static(512) = .empty,
         units: [512]u16 = @splat(0),
 
+        /// Injected text is the one key VK_PACKET however many
+        /// characters are held at once: the presses with a record that
+        /// have had no release yet, and the last one's character.
+        packets: u8 = 0,
+        packet_unit: u16 = 0,
+
         /// The record of the key message `msg`, `vk` and `lparam` are of,
         /// which collected `text`, or null if it has none. `scan` is
         /// `scanCode`'s and `state` is the key state as of the message.
-        ///
-        /// Injected text is not a key: it has no record and no place
-        /// among the keys that do (its scan code is part of its
-        /// character).
         ///
         /// A Windows key and a key pressed with one have records like
         /// any other, as in a console window of Windows' own. A record
@@ -3585,7 +3587,11 @@ pub const Surface = struct {
             text: *const Text,
             state: *const [256]win32.BYTE,
         ) ?input.KeyEvent.Win32Record {
-            if (vk == win32.VK_PACKET) return null;
+            if (vk == win32.VK_PACKET) return self.packet(
+                action,
+                text,
+                keyRecord(vk, lparam, state),
+            );
             var result = self.record(
                 scanCodeSlot(scan),
                 action,
@@ -3615,6 +3621,41 @@ pub const Surface = struct {
                 result.scan_code = @intCast(mapped & 0xFF);
                 if (mapped >> 8 == 0xE0) result.control_key_state |= 0x100;
             }
+            return result;
+        }
+
+        /// The record of injected text (SendInput with
+        /// KEYEVENTF_UNICODE), which comes one UTF-16 unit to a key
+        /// message, each half of a surrogate pair by itself. A console
+        /// window of Windows' own gives each unit a press and a release
+        /// of VK_PACKET with no scan code, and a release the character
+        /// of the last press, whichever press it ends.
+        ///
+        /// Sent as text instead, the console host makes up the key that
+        /// would type it on its own layout, which is a different key or
+        /// none.
+        fn packet(
+            self: *KeyRecords,
+            action: input.Action,
+            text: *const Text,
+            fields: input.KeyEvent.Win32Record,
+        ) ?input.KeyEvent.Win32Record {
+            switch (action) {
+                .press, .repeat => {
+                    if (text.units_len != 1) return null;
+                    self.packet_unit = text.units[0];
+                    self.packets +|= 1;
+                },
+                .release => {
+                    if (self.packets == 0) return null;
+                    self.packets -= 1;
+                },
+            }
+
+            var result = fields;
+            // The message's scan code field is part of the character.
+            result.scan_code = 0;
+            result.unit = self.packet_unit;
             return result;
         }
 
@@ -5398,11 +5439,49 @@ test "win32: a key message's record" {
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle));
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle));
 
-    // Injected text is not a key.
-    var q: Text = .{};
-    q.add(win32.WM_CHAR, 'q');
-    q.finish(&carry);
-    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &q, &idle));
+    // Injected text is VK_PACKET with no scan code, a press and a
+    // release for each UTF-16 unit, half a surrogate pair included, and
+    // with the modifiers held.
+    const packet_down: win32.LPARAM = 0x00710001;
+    for ([_]struct { u16, *const [256]win32.BYTE, u16 }{
+        .{ 'q', &idle, 0 },
+        .{ 0xE9, &shift, 0x10 },
+        .{ 0xD83D, &idle, 0 },
+        .{ 0xDE00, &idle, 0 },
+    }) |case| {
+        var unit: Text = .{};
+        unit.add(win32.WM_CHAR, case[0]);
+        unit.finish(&carry);
+        for ([_]struct { win32.UINT, input.Action, *const Text, win32.LPARAM }{
+            .{ win32.WM_KEYDOWN, .press, &unit, packet_down },
+            .{ win32.WM_KEYUP, .release, &none, packet_down | up },
+        }) |half| {
+            const packet = records.forMessage(half[0], win32.VK_PACKET, half[3], 0, half[1], half[2], case[1]).?;
+            try testing.expectEqual(0xE7, packet.virtual_key);
+            try testing.expectEqual(0, packet.scan_code);
+            try testing.expectEqual(case[0], packet.unit);
+            try testing.expectEqual(case[2], packet.control_key_state);
+            try testing.expectEqual(1, packet.repeat_count);
+        }
+    }
+    carry = null;
+
+    // Two held together are each released with the last one's
+    // character, and a release with no press has no record.
+    var x: Text = .{};
+    x.add(win32.WM_CHAR, 'x');
+    x.finish(&carry);
+    var y: Text = .{};
+    y.add(win32.WM_CHAR, 'y');
+    y.finish(&carry);
+    try testing.expectEqual('x', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &x, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &y, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
+
+    // One that brought no character has no record, nor has its release.
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &none, &idle));
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
 
     // Left Windows+F13: the Windows key has its record and F13 has its
