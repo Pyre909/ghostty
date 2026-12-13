@@ -358,35 +358,55 @@ pub fn layoutCodepoint(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE)
     return unit;
 }
 
-/// The character of a key's release in a key record, as a UTF-16 unit, or
-/// 0: the one the key produces with `state`, the key state as of the
-/// release.
+/// What a key types, as UTF-16 units (`typedUnits`).
+pub const TypedUnits = struct {
+    units: [8]u16 = undefined,
+    len: usize = 0,
+
+    /// The key is a dead key with nothing waiting: it types nothing
+    /// yet, and the one unit is its accent by itself.
+    dead: bool = false,
+
+    pub fn slice(self: *const TypedUnits) []const u16 {
+        return self.units[0..self.len];
+    }
+};
+
+/// What the key types with `state`, the key state, without changing what
+/// the layout holds: asking does not use a waiting dead key up.
 ///
-/// Windows sends a console window of its own the release as a character
-/// message too, translated then, and that is the record's character: not
-/// the press's. Measured there on a US and a German layout: Shift+A let go
+/// It is what a key's release has in its key records. Windows sends a
+/// console window of its own the release as character messages too,
+/// translated then, and those are the records' characters: not the
+/// press's. Measured there on a US and a German layout: Shift+A let go
 /// after Shift is 'a', I let go with Ctrl pressed meanwhile is 0x09, and
 /// the key that followed a dead key is the plain one ('e' after 'ê').
-/// With a dead key waiting it is what the two would make ('â' for A), and
-/// asking does not use the dead key up.
-pub fn releaseUnit(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE) u16 {
-    var buf: [8]win32.WCHAR = undefined;
+///
+/// With a dead key waiting it is what the two make: the one character
+/// ('â' for A), or the accent and then the key's own when they do not
+/// combine, which for the dead key itself is its accent twice. A key
+/// that types two letters, or one outside the Basic Multilingual Plane,
+/// has two units.
+pub fn typedUnits(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE) TypedUnits {
+    var result: TypedUnits = .{};
     const n = win32.ToUnicodeEx(
         vk,
         // Only the low byte, as in `layoutCodepoint`.
         scan & 0xFF,
         state,
-        &buf,
-        buf.len,
+        &result.units,
+        result.units.len,
         win32.TOUNICODE_NO_STATE_CHANGE,
         win32.GetKeyboardLayout(0),
     );
-    if (n == 0) return 0;
-    // Negative: a dead key, whose spacing form is in buf[0].
-    if (n < 0) return buf[0];
-    // More than one: a waiting dead key that does not combine with this
-    // key comes first, and the key's own character last.
-    return buf[@min(@as(usize, @intCast(n)), buf.len) - 1];
+    if (n < 0) {
+        // A dead key, whose spacing form is the first unit.
+        result.dead = true;
+        result.len = 1;
+    } else {
+        result.len = @min(@as(usize, @intCast(n)), result.units.len);
+    }
+    return result;
 }
 
 /// The LANGID of this thread's input language, or 0.
@@ -655,17 +675,19 @@ test "win32: a key record's release has the character of the state then" {
     const alt: c_int = @intCast(win32.VK_MENU);
     const caps: c_int = @intCast(win32.VK_CAPITAL);
 
-    try std.testing.expectEqual('a', releaseUnit('A', 0x1E, &Keys.state(&.{}, &.{})));
-    try std.testing.expectEqual('A', releaseUnit('A', 0x1E, &Keys.state(&.{ shift, win32.VK_LSHIFT }, &.{})));
-    try std.testing.expectEqual('A', releaseUnit('A', 0x1E, &Keys.state(&.{}, &.{caps})));
-    try std.testing.expectEqual(0x09, releaseUnit('I', 0x17, &Keys.state(&.{ ctrl, win32.VK_LCONTROL }, &.{})));
-    try std.testing.expectEqual('f', releaseUnit('F', 0x21, &Keys.state(&.{ alt, win32.VK_LMENU }, &.{})));
-    try std.testing.expectEqual(0x0D, releaseUnit(0x0D, 0x1C, &Keys.state(&.{}, &.{})));
+    try std.testing.expectEqualSlices(u16, &.{'a'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{})).slice());
+    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{ shift, win32.VK_LSHIFT }, &.{})).slice());
+    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{caps})).slice());
+    try std.testing.expectEqualSlices(u16, &.{0x09}, typedUnits('I', 0x17, &Keys.state(&.{ ctrl, win32.VK_LCONTROL }, &.{})).slice());
+    try std.testing.expectEqualSlices(u16, &.{'f'}, typedUnits('F', 0x21, &Keys.state(&.{ alt, win32.VK_LMENU }, &.{})).slice());
+    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0x1C, &Keys.state(&.{}, &.{})).slice());
     // An extended key's scan code has the up bit ToUnicodeEx reads.
-    try std.testing.expectEqual(0x0D, releaseUnit(0x0D, 0xE01C, &Keys.state(&.{}, &.{})));
+    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0xE01C, &Keys.state(&.{}, &.{})).slice());
     // F5 and Left type nothing.
-    try std.testing.expectEqual(0, releaseUnit(0x74, 0x3F, &Keys.state(&.{}, &.{})));
-    try std.testing.expectEqual(0, releaseUnit(0x25, 0xE04B, &Keys.state(&.{}, &.{})));
+    try std.testing.expectEqual(0, typedUnits(0x74, 0x3F, &Keys.state(&.{}, &.{})).len);
+    try std.testing.expectEqual(0, typedUnits(0x25, 0xE04B, &Keys.state(&.{}, &.{})).len);
+    // The US layout has no dead key.
+    try std.testing.expect(!typedUnits('A', 0x1E, &Keys.state(&.{}, &.{})).dead);
 }
 
 test "win32: AltGr is a Left Ctrl followed by an extended Right Alt" {

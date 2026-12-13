@@ -51,7 +51,8 @@ const isAltNumpad = @import("key.zig").isAltNumpad;
 const unshiftedCodepoint = @import("key.zig").unshiftedCodepoint;
 const shiftlessCodepoint = @import("key.zig").shiftlessCodepoint;
 const layoutCodepoint = @import("key.zig").layoutCodepoint;
-const releaseUnit = @import("key.zig").releaseUnit;
+const typedUnits = @import("key.zig").typedUnits;
+const TypedUnits = @import("key.zig").TypedUnits;
 const chordState = @import("key.zig").chordState;
 const keyRecord = @import("key.zig").keyRecord;
 const scanCodeSlot = @import("key.zig").scanCodeSlot;
@@ -3630,7 +3631,7 @@ pub const Surface = struct {
                     // is Ctrl and Alt, so its keys are not system keys
                     // and their releases have theirs.
                     if (msg == win32.WM_SYSKEYUP) break :result .{};
-                    break :result released(vk, scan, state, fields);
+                    break :result released(typedUnits(vk, scan, state), fields);
                 },
             };
 
@@ -3693,21 +3694,31 @@ pub const Surface = struct {
             return result;
         }
 
-        /// The records of a release for the characters the key has
-        /// then, none if it has none. A release has no character
-        /// message here. In the record a console window of Windows' own
-        /// gives it, its character is the one the key has in the key
-        /// state at the release (`releaseUnit`), which need not be its
-        /// press's.
-        fn released(
-            vk: win32.UINT,
-            scan: u32,
-            state: *const [256]win32.BYTE,
-            fields: input.KeyEvent.Win32Record,
-        ) Records {
-            var record = fields;
-            record.unit = releaseUnit(vk, scan, state);
-            return if (record.unit == 0) .{} else .one(record);
+        /// The records of a release of a key that types `typed` then
+        /// (`typedUnits` in the key state at the release): one for each
+        /// unit, which are `fields` with the unit. None if it types
+        /// nothing.
+        ///
+        /// A release has no character message here. A console window of
+        /// Windows' own is sent some, and its records are of those as a
+        /// press's are (`pressed`): all but the last have no scan code,
+        /// and a dead key with nothing waiting has one record with no
+        /// character. While its accent waits, the dead key types it
+        /// twice, and its release has two.
+        fn released(typed: TypedUnits, fields: input.KeyEvent.Win32Record) Records {
+            var result: Records = .{};
+            if (typed.dead) {
+                result.append(fields);
+                return result;
+            }
+            const units = typed.slice();
+            for (units, 0..) |unit, i| {
+                var record = fields;
+                if (i + 1 < units.len) record.scan_code = 0;
+                record.unit = unit;
+                result.append(record);
+            }
+            return result;
         }
 
         /// The record of injected text (SendInput with
@@ -5733,6 +5744,45 @@ test "win32: a press has a record for each character message" {
     var sys: Text = .{};
     sys.add(win32.WM_SYSCHAR, 'f', 0x20210001);
     try testing.expectEqual('f', pressed(&sys, fields).own().?.unit);
+}
+
+test "win32: a release has a record for each character the key types then" {
+    const testing = std.testing;
+    const released = Surface.KeyRecords.released;
+    const fields: input.KeyEvent.Win32Record = .{
+        .virtual_key = 0xDC,
+        .scan_code = 0x29,
+        .control_key_state = 0x20,
+    };
+
+    // Nothing typed, no record: the key message's own is `forMessage`'s.
+    try testing.expectEqual(0, released(.{}, fields).len);
+
+    // One character.
+    var one: TypedUnits = .{ .len = 1 };
+    one.units[0] = 'a';
+    try testing.expectEqualSlices(input.KeyEvent.Win32Record, &.{
+        .{ .virtual_key = 0xDC, .scan_code = 0x29, .unit = 'a', .control_key_state = 0x20 },
+    }, released(one, fields).slice());
+
+    // A dead key let go while its accent waits types it twice, and
+    // only the last has the scan code. A key that types two letters is
+    // the same.
+    var twice: TypedUnits = .{ .len = 2 };
+    twice.units[0] = '^';
+    twice.units[1] = '^';
+    try testing.expectEqualSlices(input.KeyEvent.Win32Record, &.{
+        .{ .virtual_key = 0xDC, .scan_code = 0, .unit = '^', .control_key_state = 0x20 },
+        .{ .virtual_key = 0xDC, .scan_code = 0x29, .unit = '^', .control_key_state = 0x20 },
+    }, released(twice, fields).slice());
+
+    // Let go with nothing waiting it types nothing: one record with no
+    // character, and not its accent.
+    var dead: TypedUnits = .{ .len = 1, .dead = true };
+    dead.units[0] = '^';
+    try testing.expectEqualSlices(input.KeyEvent.Win32Record, &.{
+        .{ .virtual_key = 0xDC, .scan_code = 0x29, .unit = 0, .control_key_state = 0x20 },
+    }, released(dead, fields).slice());
 }
 
 test "win32: key text pairs surrogates split between keystrokes" {
