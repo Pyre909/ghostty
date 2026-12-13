@@ -161,8 +161,9 @@ pub fn controlKeyState(lparam: win32.LPARAM, state: *const [256]win32.BYTE) u16 
 }
 
 /// The key record (KEY_EVENT_RECORD) of the key message `vk` and `lparam`
-/// are of, without its character. The scan code is the byte Windows gave,
-/// not `scanCode`'s repaired one: it is what Windows Terminal sends on.
+/// are of, without its character. The scan code is the byte the message
+/// carried, not `scanCode`'s repaired one. `Surface.KeyRecords.forMessage`
+/// completes the record.
 pub fn keyRecord(
     vk: win32.UINT,
     lparam: win32.LPARAM,

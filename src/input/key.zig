@@ -85,9 +85,12 @@ pub const KeyEvent = struct {
     };
 
     /// The fields of a Windows KEY_EVENT_RECORD other than bKeyDown,
-    /// which is the action, exactly as Windows gave them: the record is
-    /// sent as it is, so its key and scan code may repeat what `win32`
-    /// holds.
+    /// which is the action: the record a console program reads for the
+    /// key in a console window of Windows' own. The apprt takes them
+    /// from the key message and completes what that lacks: a release's
+    /// character, the scan code of a key injected without one, and
+    /// none for injected text. The record is sent as it is, so its key
+    /// and scan code may repeat what `win32` holds.
     pub const Win32Record = struct {
         /// wVirtualKeyCode
         virtual_key: u16,
