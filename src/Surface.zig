@@ -331,7 +331,7 @@ pub const Keyboard = struct {
         fn recordKey(event: input.KeyEvent) ?u8 {
             if (comptime !has_records) return null;
             if (event.key != .unidentified) return null;
-            const record = event.win32_record orelse return null;
+            const record = event.win32_records.own() orelse return null;
             return std.math.cast(u8, record.virtual_key);
         }
 
@@ -3613,7 +3613,7 @@ fn encodeKeyOpts(
     // turns them into what each console program asked for, so here the
     // mode alone is the answer.
     //
-    // Only an event that has a key record (`KeyEvent.win32_record`) is
+    // Only an event that has a key record (`KeyEvent.win32_records`) is
     // sent as one. The runtime decides which events have one, and an
     // event without one keeps the encoding it has without the mode.
     //
@@ -3624,7 +3624,7 @@ fn encodeKeyOpts(
     // of a key that sends something does, as everywhere else.
     if (comptime builtin.target.os.tag == .windows) {
         opts.win32_input = t.modes.get(.win32_input) and
-            event.win32_record != null and
+            event.win32_records.len > 0 and
             !self.child_exited;
     }
 
@@ -3732,7 +3732,7 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
         // The record Windows made for the key is that key's alone. A
         // modifier's release must not be sent as it, so these have none
         // and are encoded like any event without one.
-        if (comptime builtin.target.os.tag == .windows) pressed_key.win32_record = null;
+        if (comptime builtin.target.os.tag == .windows) pressed_key.win32_records = .{};
 
         // This is kind of nasty comptime meta programming but all we're doing
         // here is going through all the modifiers and if they're set, releasing
@@ -6963,7 +6963,7 @@ test "encodeKeyOpts: which events are sent as key records" {
 
     const event: input.KeyEvent = .{
         .key = .enter,
-        .win32_record = .{ .virtual_key = 0x0D, .scan_code = 0x1C, .unit = 0x0D },
+        .win32_records = .one(.{ .virtual_key = 0x0D, .scan_code = 0x1C, .unit = 0x0D }),
     };
     surface.child_exited = false;
     try testing.expect(surface.encodeKeyOpts(event).win32_input);
@@ -7019,8 +7019,8 @@ test "Keyboard: a key known by its record alone has its release with its press" 
 
     // Injected text: no name, and a record whose key code is the same
     // whatever the character.
-    const g: input.KeyEvent = .{ .utf8 = "g", .win32_record = .{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'g' } };
-    const x: input.KeyEvent = .{ .utf8 = "x", .win32_record = .{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'x' } };
+    const g: input.KeyEvent = .{ .utf8 = "g", .win32_records = .one(.{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'g' }) };
+    const x: input.KeyEvent = .{ .utf8 = "x", .win32_records = .one(.{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'x' }) };
     var up = x;
     up.action = .release;
     up.utf8 = "";
@@ -7052,7 +7052,7 @@ test "Keyboard: a key known by its record alone has its release with its press" 
     // A key with another key code is another key.
     keyboard.pressConsumed(x);
     var other = up;
-    other.win32_record.?.virtual_key = 0xFF;
+    other.win32_records.items[0].virtual_key = 0xFF;
     try testing.expectEqual(.write, keyboard.release(other));
     try testing.expectEqual(.drop, keyboard.release(up));
 }

@@ -3420,7 +3420,7 @@ pub const Surface = struct {
             .key = key,
             .mods = mods_in,
             .unshifted_codepoint = unshifted,
-            .win32_record = record,
+            .win32_records = if (record) |own| .one(own) else .{},
         }, &text, shiftless, alt_gr);
         self.shift.sent(key, action);
 
@@ -3553,7 +3553,7 @@ pub const Surface = struct {
         return alt_gr;
     }
 
-    /// The keys whose press was given a key record (`input.KeyEvent.win32_record`,
+    /// The keys whose press was given a key record (`input.KeyEvent.win32_records`,
     /// what win32-input-mode sends), by `scanCodeSlot`.
     ///
     /// A release gets a record only if its press had one, so that the

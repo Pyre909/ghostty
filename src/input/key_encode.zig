@@ -356,18 +356,22 @@ fn win32(
     // Keys pressed while composing belong to the input method.
     if (event.composing) return;
 
-    // A Windows apprt has the key record Windows itself made for the
-    // event, so it is sent as it is. Unlike `KeyEvent.win32`, it has
-    // the full control key state (both keys of a modifier pair held
-    // together, Scroll Lock), the repeat count, and the character
-    // Windows typed, which the record built from the event guesses for
-    // a Ctrl chord.
+    // A Windows apprt has the key records of the event as a console
+    // window of Windows' own makes them, so they are sent as they are.
+    // Unlike `KeyEvent.win32`, they have the full control key state
+    // (both keys of a modifier pair held together, Scroll Lock), the
+    // repeat count, and the character Windows typed, which the record
+    // built from the event guesses for a Ctrl chord.
     if (comptime builtin.target.os.tag == .windows) {
-        if (event.win32_record) |record| return try win32Record(
-            writer,
-            event.action,
-            record,
-        );
+        const records = event.win32_records.slice();
+        if (records.len > 0) {
+            for (records) |record| try win32Record(
+                writer,
+                event.action,
+                record,
+            );
+            return;
+        }
     }
 
     // Composed text and function keys send text directly, no key event.
@@ -3572,12 +3576,12 @@ test "win32: an apprt's key record is sent unless kitty is on" {
     const event: key.KeyEvent = .{
         .key = .enter,
         .mods = .{ .shift = true },
-        .win32_record = .{
+        .win32_records = .one(.{
             .virtual_key = 0x0D,
             .scan_code = 0x1C,
             .unit = 0x0D,
             .control_key_state = 0x10,
-        },
+        }),
     };
     var release = event;
     release.action = .release;
@@ -3594,11 +3598,20 @@ test "win32: an apprt's key record is sent unless kitty is on" {
     // the right Ctrl, Scroll Lock and a repeat count are only there.
     var held = event;
     held.action = .repeat;
-    held.win32_record.?.control_key_state = 0x10 | 0x04 | 0x40;
-    held.win32_record.?.repeat_count = 3;
+    held.win32_records.items[0].control_key_state = 0x10 | 0x04 | 0x40;
+    held.win32_records.items[0].repeat_count = 3;
     writer = .fixed(&buf);
     try encode(&writer, held, .{ .win32_input = true });
     try testing.expectEqualStrings("\x1b[13;28;13;1;84;3_", writer.buffered());
+
+    // An event with several has each sent, in their order.
+    var two = event;
+    two.win32_records.items[0].scan_code = 0;
+    two.win32_records.items[0].unit = 0x5E;
+    two.win32_records.append(event.win32_records.items[0]);
+    writer = .fixed(&buf);
+    try encode(&writer, two, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[13;0;94;1;16;1_\x1b[13;28;13;1;16;1_", writer.buffered());
 
     // The mode off: the legacy form, and nothing for the release.
     writer = .fixed(&buf);

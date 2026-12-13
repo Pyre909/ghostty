@@ -53,14 +53,14 @@ pub const KeyEvent = struct {
     /// some keyboard layouts.
     win32: Win32 = .{},
 
-    /// The Windows key record of this event, if the apprt has one. It is
-    /// what win32-input-mode sends in place of an encoding, before
-    /// anything built from `win32`: it also has both keys of a modifier
-    /// pair, Scroll Lock and the repeat count, which `win32` has no
-    /// fields for. Only a Windows apprt has it; elsewhere the field has
-    /// no size.
-    win32_record: if (builtin.target.os.tag == .windows) ?Win32Record else void =
-        if (builtin.target.os.tag == .windows) null else {},
+    /// The Windows key records of this event, if the apprt has any.
+    /// They are what win32-input-mode sends in place of an encoding,
+    /// in their order, before anything built from `win32`: they also
+    /// have both keys of a modifier pair, Scroll Lock and the repeat
+    /// count, which `win32` has no fields for. Only a Windows apprt has
+    /// them; elsewhere the field has no size.
+    win32_records: if (builtin.target.os.tag == .windows) Win32Records else void =
+        if (builtin.target.os.tag == .windows) .{} else {},
 
     /// This is GhosttyKeyEventWin32 in the C API, so its layout must never
     /// change.
@@ -103,6 +103,42 @@ pub const KeyEvent = struct {
         control_key_state: u16 = 0,
         /// wRepeatCount
         repeat_count: u16 = 1,
+    };
+
+    /// The key records of one event, in the order they are sent. Nearly
+    /// every event that has any has one. The last is the key's own.
+    pub const Win32Records = struct {
+        items: [max]Win32Record = @splat(.{ .virtual_key = 0, .scan_code = 0 }),
+        len: u8 = 0,
+
+        /// More than one key message brings.
+        pub const max = 8;
+
+        pub fn one(record: Win32Record) Win32Records {
+            var result: Win32Records = .{};
+            result.append(record);
+            return result;
+        }
+
+        /// Add `record` after the others. When there is no room the
+        /// first one goes, since the last is the key's own.
+        pub fn append(self: *Win32Records, record: Win32Record) void {
+            if (self.len == max) {
+                std.mem.copyForwards(Win32Record, self.items[0 .. max - 1], self.items[1..]);
+                self.len -= 1;
+            }
+            self.items[self.len] = record;
+            self.len += 1;
+        }
+
+        pub fn slice(self: *const Win32Records) []const Win32Record {
+            return self.items[0..self.len];
+        }
+
+        /// The key's own record, or null if the event has none.
+        pub fn own(self: *const Win32Records) ?Win32Record {
+            return if (self.len == 0) null else self.items[self.len - 1];
+        }
     };
 
     /// Returns the effective modifiers for this event. The effective
@@ -931,4 +967,20 @@ test "ctrlOrSuper" {
     var m: Mods = ctrlOrSuper(.{});
 
     try testing.expect(m.ctrlOrSuper());
+}
+
+test "Win32Records keeps the key's own record when it is full" {
+    const testing = std.testing;
+    const Records = KeyEvent.Win32Records;
+
+    var records: Records = .{};
+    try testing.expectEqual(null, records.own());
+    for (0..Records.max + 2) |i| {
+        records.append(.{ .virtual_key = 0x41, .scan_code = 0, .unit = @intCast(i) });
+    }
+    try testing.expectEqual(Records.max, records.slice().len);
+    // The first two went, in their order.
+    try testing.expectEqual(2, records.slice()[0].unit);
+    try testing.expectEqual(Records.max + 1, records.own().?.unit);
+    try testing.expectEqual(0x41, Records.one(.{ .virtual_key = 0x41, .scan_code = 0x1E }).own().?.virtual_key);
 }
