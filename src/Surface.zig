@@ -3613,11 +3613,9 @@ fn encodeKeyOpts(
     // turns them into what each console program asked for, so here the
     // mode alone is the answer.
     //
-    // Only an event that has the record Windows made for it is sent as
-    // one. The runtime leaves the record out of what a record cannot
-    // hold (text of more than one UTF-16 unit) and out of a release
-    // whose press had none, and those keep the encoding they have
-    // without the mode.
+    // Only an event that has a key record (`KeyEvent.win32_record`) is
+    // sent as one. The runtime decides which events have one, and an
+    // event without one keeps the encoding it has without the mode.
     //
     // Once the process has exited, a key that encodes to anything closes
     // the surface (keyCallback). As key records, releases and modifier

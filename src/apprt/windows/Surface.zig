@@ -3558,6 +3558,22 @@ pub const Surface = struct {
     ///
     /// A release gets a record only if its press had one, so that the
     /// program is not told of the release of a key it never saw pressed.
+    ///
+    /// These are all the events without one. Each keeps the encoding it
+    /// has without the mode:
+    ///
+    ///   - the press of a dead key, which is preedit until the next key.
+    ///   - a press with text of more than one UTF-16 unit, or with half
+    ///     a surrogate pair from a key: a record holds one unit.
+    ///   - a key injected with neither a scan code nor a character,
+    ///     whose key code the layout has no scan code for.
+    ///   - injected text whose press brought no character.
+    ///   - the release of each of those.
+    ///   - any key while the key state cannot be read (`keyEvent`).
+    ///   - what is not from a key message of its own: a character that
+    ///     came without one (`strayChar`), an input method's text
+    ///     (`imeCommit`), and the Shift release Windows left out
+    ///     (`keyEvent`).
     const KeyRecords = struct {
         down: std.bit_set.Static(512) = .empty,
 
@@ -3680,13 +3696,9 @@ pub const Surface = struct {
 
         /// The record for a key event that collected `text`, or null if
         /// the event has none. A press's is `fields` completed with its
-        /// character and a release's is `fields`. A press has none for:
-        ///
-        ///   - a dead key, which is preedit until the next key.
-        ///   - text of more than one UTF-16 unit, or half a surrogate
-        ///     pair: a record holds one unit.
-        ///
-        /// Those keep the encoding they have without the mode.
+        /// character and a release's is `fields`. A press has none for a
+        /// dead key, for text of more than one UTF-16 unit and for half
+        /// a surrogate pair.
         fn record(
             self: *KeyRecords,
             slot: usize,
