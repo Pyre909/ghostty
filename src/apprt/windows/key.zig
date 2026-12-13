@@ -353,6 +353,37 @@ pub fn layoutCodepoint(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE)
     return unit;
 }
 
+/// The character of a key's release in a key record, as a UTF-16 unit, or
+/// 0: the one the key produces with `state`, the key state as of the
+/// release.
+///
+/// Windows sends a console window of its own the release as a character
+/// message too, translated then, and that is the record's character: not
+/// the press's. Measured there on a US and a German layout: Shift+A let go
+/// after Shift is 'a', I let go with Ctrl pressed meanwhile is 0x09, and
+/// the key that followed a dead key is the plain one ('e' after 'ê').
+/// With a dead key waiting it is what the two would make ('â' for A), and
+/// asking does not use the dead key up.
+pub fn releaseUnit(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE) u16 {
+    var buf: [8]win32.WCHAR = undefined;
+    const n = win32.ToUnicodeEx(
+        vk,
+        // Only the low byte, as in `layoutCodepoint`.
+        scan & 0xFF,
+        state,
+        &buf,
+        buf.len,
+        win32.TOUNICODE_NO_STATE_CHANGE,
+        win32.GetKeyboardLayout(0),
+    );
+    if (n == 0) return 0;
+    // Negative: a dead key, whose spacing form is in buf[0].
+    if (n < 0) return buf[0];
+    // More than one: a waiting dead key that does not combine with this
+    // key comes first, and the key's own character last.
+    return buf[@min(@as(usize, @intCast(n)), buf.len) - 1];
+}
+
 /// The LANGID of this thread's input language, or 0.
 pub fn inputLanguage() u16 {
     const hkl = win32.GetKeyboardLayout(0) orelse return 0;
@@ -600,6 +631,36 @@ test "win32: a chord's character is the key's without Ctrl" {
     state[@intCast(win32.VK_MENU)] = 0x80;
     state[@intCast(win32.VK_RMENU)] = 0x80;
     try std.testing.expectEqual('B', layoutCodepoint('B', 0x30, &chordState(&state)));
+}
+
+test "win32: a key record's release has the character of the state then" {
+    // The expected characters are the US layout's.
+    if (inputLanguage() != 0x0409) return error.SkipZigTest;
+
+    const Keys = struct {
+        fn state(down: []const c_int, toggled: []const c_int) [256]win32.BYTE {
+            var keys = std.mem.zeroes([256]win32.BYTE);
+            for (down) |vk| keys[@intCast(vk)] |= 0x80;
+            for (toggled) |vk| keys[@intCast(vk)] |= 0x01;
+            return keys;
+        }
+    };
+    const shift: c_int = @intCast(win32.VK_SHIFT);
+    const ctrl: c_int = @intCast(win32.VK_CONTROL);
+    const alt: c_int = @intCast(win32.VK_MENU);
+    const caps: c_int = @intCast(win32.VK_CAPITAL);
+
+    try std.testing.expectEqual('a', releaseUnit('A', 0x1E, &Keys.state(&.{}, &.{})));
+    try std.testing.expectEqual('A', releaseUnit('A', 0x1E, &Keys.state(&.{ shift, win32.VK_LSHIFT }, &.{})));
+    try std.testing.expectEqual('A', releaseUnit('A', 0x1E, &Keys.state(&.{}, &.{caps})));
+    try std.testing.expectEqual(0x09, releaseUnit('I', 0x17, &Keys.state(&.{ ctrl, win32.VK_LCONTROL }, &.{})));
+    try std.testing.expectEqual('f', releaseUnit('F', 0x21, &Keys.state(&.{ alt, win32.VK_LMENU }, &.{})));
+    try std.testing.expectEqual(0x0D, releaseUnit(0x0D, 0x1C, &Keys.state(&.{}, &.{})));
+    // An extended key's scan code has the up bit ToUnicodeEx reads.
+    try std.testing.expectEqual(0x0D, releaseUnit(0x0D, 0xE01C, &Keys.state(&.{}, &.{})));
+    // F5 and Left type nothing.
+    try std.testing.expectEqual(0, releaseUnit(0x74, 0x3F, &Keys.state(&.{}, &.{})));
+    try std.testing.expectEqual(0, releaseUnit(0x25, 0xE04B, &Keys.state(&.{}, &.{})));
 }
 
 test "win32: AltGr is a Left Ctrl followed by an extended Right Alt" {

@@ -50,6 +50,7 @@ const isAltNumpad = @import("key.zig").isAltNumpad;
 const unshiftedCodepoint = @import("key.zig").unshiftedCodepoint;
 const shiftlessCodepoint = @import("key.zig").shiftlessCodepoint;
 const layoutCodepoint = @import("key.zig").layoutCodepoint;
+const releaseUnit = @import("key.zig").releaseUnit;
 const chordState = @import("key.zig").chordState;
 const keyRecord = @import("key.zig").keyRecord;
 const scanCodeSlot = @import("key.zig").scanCodeSlot;
@@ -3552,16 +3553,12 @@ pub const Surface = struct {
     }
 
     /// The keys whose press was given a key record (`input.KeyEvent.win32_record`,
-    /// what win32-input-mode sends), by `scanCodeSlot`, and the character of
-    /// that record.
+    /// what win32-input-mode sends), by `scanCodeSlot`.
     ///
-    /// A release has no character message, and its record carries its
-    /// press's character. A release gets a record only if its press had
-    /// one, so that the program is not told of the release of a key it
-    /// never saw pressed.
+    /// A release gets a record only if its press had one, so that the
+    /// program is not told of the release of a key it never saw pressed.
     const KeyRecords = struct {
         down: std.bit_set.Static(512) = .empty,
-        units: [512]u16 = @splat(0),
 
         /// Injected text is the one key VK_PACKET however many
         /// characters are held at once: the presses with a record that
@@ -3599,12 +3596,19 @@ pub const Surface = struct {
                 keyRecord(vk, lparam, state),
             ) orelse return null;
 
-            // A key released as a system key (Alt held without Ctrl)
-            // has no character in the record a console window of
-            // Windows' own gives for it, though its press had one: Alt+F
-            // is 'f' down and nothing up. AltGr is Ctrl and Alt, so its
-            // keys are not system keys and their releases keep theirs.
-            if (msg == win32.WM_SYSKEYUP) result.unit = 0;
+            // A release has no character message here. In the record a
+            // console window of Windows' own gives it, its character is
+            // the one the key has in the key state at the release
+            // (`releaseUnit`), which need not be its press's.
+            //
+            // A key released as a system key (Alt held without Ctrl) is
+            // the exception and has none there, though its press had
+            // one: Alt+F is 'f' down and nothing up. AltGr is Ctrl and
+            // Alt, so its keys are not system keys and their releases
+            // have theirs.
+            if (action == .release and msg != win32.WM_SYSKEYUP) {
+                result.unit = releaseUnit(vk, scan, state);
+            }
 
             // A key message can come without a scan code: a program
             // that injects keys may give only the key code. Such a key
@@ -3659,8 +3663,9 @@ pub const Surface = struct {
             return result;
         }
 
-        /// The record for a key event that collected `text`, completing
-        /// `fields` with its character, or null if the event has none:
+        /// The record for a key event that collected `text`, or null if
+        /// the event has none. A press's is `fields` completed with its
+        /// character and a release's is `fields`. A press has none for:
         ///
         ///   - a dead key, which is preedit until the next key.
         ///   - text of more than one UTF-16 unit, or half a surrogate
@@ -3679,7 +3684,6 @@ pub const Surface = struct {
                 .release => {
                     if (!self.down.isSet(slot)) return null;
                     self.down.unset(slot);
-                    result.unit = self.units[slot];
                 },
                 .press, .repeat => {
                     const unit: ?u16 = if (text.composing)
@@ -3695,7 +3699,6 @@ pub const Surface = struct {
                     };
                     self.down.setValue(slot, unit != null);
                     result.unit = unit orelse return null;
-                    self.units[slot] = result.unit;
                 },
             }
             return result;
@@ -5342,6 +5345,9 @@ test "win32: a Ctrl chord with no text takes its key's character" {
 }
 
 test "win32: a key message's record" {
+    // The characters of the releases are the US layout's.
+    if (inputLanguage() != 0x0409) return error.SkipZigTest;
+
     const testing = std.testing;
     const Text = Surface.Text;
     var records: Surface.KeyRecords = .{};
@@ -5367,7 +5373,7 @@ test "win32: a key message's record" {
     try testing.expectEqual('A', records.forMessage(win32.WM_KEYUP, 'A', a_down | up, 0x1E, .release, &none, &shift).?.unit);
 
     // Alt+F: the press has the character and the release has none.
-    // Released after Alt it is not a system key, and has it.
+    // Released as another key it has one, with Alt held or not.
     var f: Text = .{};
     f.add(win32.WM_SYSCHAR, 'f');
     f.finish(&carry);
@@ -5377,6 +5383,7 @@ test "win32: a key message's record" {
     const f_down: win32.LPARAM = 0x20210001;
     for ([_]struct { win32.UINT, *const [256]win32.BYTE, u16 }{
         .{ win32.WM_SYSKEYUP, &alt, 0 },
+        .{ win32.WM_KEYUP, &alt, 'f' },
         .{ win32.WM_KEYUP, &idle, 'f' },
     }) |case| {
         const f_press = records.forMessage(win32.WM_SYSKEYDOWN, 'F', f_down, 0x21, .press, &f, &alt).?;
@@ -5388,19 +5395,46 @@ test "win32: a key message's record" {
         try testing.expectEqual(0x21, f_up.scan_code);
     }
 
-    // AltGr+Q on a German layout, Ctrl and Alt, is not a system key: its
-    // release keeps the character.
-    var at: Text = .{};
-    at.add(win32.WM_CHAR, '@');
-    at.finish(&carry);
-    var alt_gr = idle;
-    for ([_]c_int{ win32.VK_CONTROL, win32.VK_LCONTROL, win32.VK_MENU, win32.VK_RMENU }) |key| {
-        alt_gr[@intCast(key)] = 0x80;
+    // A release has the character of the state it is released in:
+    // Shift+A let go after Shift, A let go after Shift went down, and I
+    // with Ctrl likewise.
+    var lower_a: Text = .{};
+    lower_a.add(win32.WM_CHAR, 'a');
+    lower_a.finish(&carry);
+    var tab: Text = .{};
+    tab.add(win32.WM_CHAR, 0x09);
+    tab.finish(&carry);
+    var lower_i: Text = .{};
+    lower_i.add(win32.WM_CHAR, 'i');
+    lower_i.finish(&carry);
+    var ctrl = idle;
+    ctrl[@intCast(win32.VK_CONTROL)] = 0x80;
+    ctrl[@intCast(win32.VK_LCONTROL)] = 0x80;
+    const i_down: win32.LPARAM = 0x00170001;
+    for ([_]struct { win32.UINT, win32.LPARAM, u32, *const Text, *const [256]win32.BYTE, *const [256]win32.BYTE, u16 }{
+        .{ 'A', a_down, 0x1E, &a, &shift, &idle, 'a' },
+        .{ 'A', a_down, 0x1E, &lower_a, &idle, &shift, 'A' },
+        .{ 'I', i_down, 0x17, &tab, &ctrl, &idle, 'i' },
+        .{ 'I', i_down, 0x17, &lower_i, &idle, &ctrl, 0x09 },
+    }) |case| {
+        const pressed = records.forMessage(win32.WM_KEYDOWN, case[0], case[1], case[2], .press, case[3], case[4]).?;
+        try testing.expectEqual(case[3].units[0], pressed.unit);
+        const released = records.forMessage(win32.WM_KEYUP, case[0], case[1] | up, case[2], .release, &none, case[5]).?;
+        try testing.expectEqual(case[6], released.unit);
     }
-    try testing.expectEqual('@', records.forMessage(win32.WM_KEYDOWN, 'Q', 0x00100001, 0x10, .press, &at, &alt_gr).?.unit);
-    const at_up = records.forMessage(win32.WM_KEYUP, 'Q', 0x00100001 | up, 0x10, .release, &none, &alt_gr).?;
-    try testing.expectEqual('@', at_up.unit);
-    try testing.expectEqual(0x09, at_up.control_key_state);
+
+    // Two keys held together each have their own, in either order of
+    // release.
+    var b: Text = .{};
+    b.add(win32.WM_CHAR, 'b');
+    b.finish(&carry);
+    var c: Text = .{};
+    c.add(win32.WM_CHAR, 'c');
+    c.finish(&carry);
+    try testing.expectEqual('b', records.forMessage(win32.WM_KEYDOWN, 'B', 0x00300001, 0x30, .press, &b, &idle).?.unit);
+    try testing.expectEqual('c', records.forMessage(win32.WM_KEYDOWN, 'C', 0x002E0001, 0x2E, .press, &c, &idle).?.unit);
+    try testing.expectEqual('b', records.forMessage(win32.WM_KEYUP, 'B', 0x00300001 | up, 0x30, .release, &none, &idle).?.unit);
+    try testing.expectEqual('c', records.forMessage(win32.WM_KEYUP, 'C', 0x002E0001 | up, 0x2E, .release, &none, &idle).?.unit);
 
     // Keys injected without a scan code. One that types nothing gets
     // the scan code the layout has for it, and keeps what its message
@@ -5501,7 +5535,7 @@ test "win32: a key message's record" {
     try testing.expectEqual(0x100, records.forMessage(win32.WM_KEYUP, win32.VK_LWIN, win_down | up, 0xE05B, .release, &none, &idle).?.control_key_state);
 }
 
-test "win32: a key's record carries the character Windows gave it" {
+test "win32: a key's press has a record with its character, and its release one" {
     const testing = std.testing;
     const Text = Surface.Text;
     const fields: input.KeyEvent.Win32Record = .{ .virtual_key = 0x49, .scan_code = 0x17 };
@@ -5509,7 +5543,7 @@ test "win32: a key's record carries the character Windows gave it" {
     var carry: ?u16 = null;
 
     // Ctrl+I: the control character, though the key text drops it. The
-    // release carries it too.
+    // release's character is not from here.
     var tab: Text = .{};
     tab.add(win32.WM_CHAR, 0x09);
     tab.finish(&carry);
@@ -5517,7 +5551,7 @@ test "win32: a key's record carries the character Windows gave it" {
     try testing.expectEqual(0x09, records.record(0x17, .repeat, &tab, fields).?.unit);
     const none: Text = .{};
     const up = records.record(0x17, .release, &none, fields).?;
-    try testing.expectEqual(0x09, up.unit);
+    try testing.expectEqual(0, up.unit);
     try testing.expectEqual(0x49, up.virtual_key);
 
     // Released once: a second release has no press.
@@ -5548,8 +5582,7 @@ test "win32: a key's record carries the character Windows gave it" {
         try testing.expectEqual(null, records.record(0x20, .release, &none, fields));
     }
 
-    // Two keys held together each keep their own character, in either
-    // order of release.
+    // Two keys held together each have their release, in either order.
     var b: Text = .{};
     b.add(win32.WM_CHAR, 'b');
     b.finish(&carry);
@@ -5558,8 +5591,9 @@ test "win32: a key's record carries the character Windows gave it" {
     c.finish(&carry);
     try testing.expectEqual('b', records.record(0x30, .press, &b, fields).?.unit);
     try testing.expectEqual('c', records.record(0x2E, .press, &c, fields).?.unit);
-    try testing.expectEqual('b', records.record(0x30, .release, &none, fields).?.unit);
-    try testing.expectEqual('c', records.record(0x2E, .release, &none, fields).?.unit);
+    try testing.expect(records.record(0x30, .release, &none, fields) != null);
+    try testing.expect(records.record(0x2E, .release, &none, fields) != null);
+    try testing.expectEqual(null, records.record(0x30, .release, &none, fields));
 
     // A key pressed without a record and then with one is released
     // with one.
@@ -5570,7 +5604,7 @@ test "win32: a key's record carries the character Windows gave it" {
         a.finish(&carry);
         break :text a;
     }), fields).?.unit);
-    try testing.expectEqual('a', records.record(0x21, .release, &none, fields).?.unit);
+    try testing.expect(records.record(0x21, .release, &none, fields) != null);
 }
 
 test "win32: key text pairs surrogates split between keystrokes" {
