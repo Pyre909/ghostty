@@ -3574,7 +3574,7 @@ fn encodeKeyOpts(
     // of a key that sends something does, as everywhere else.
     if (comptime builtin.target.os.tag == .windows) {
         opts.win32_input = t.modes.get(.win32_input) and
-            event.win32 != null and
+            event.win32_record != null and
             !self.child_exited;
     }
 
@@ -3682,7 +3682,7 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
         // The record Windows made for the key is that key's alone. A
         // modifier's release must not be sent as it, so these have none
         // and are encoded like any event without one.
-        if (comptime builtin.target.os.tag == .windows) pressed_key.win32 = null;
+        if (comptime builtin.target.os.tag == .windows) pressed_key.win32_record = null;
 
         // This is kind of nasty comptime meta programming but all we're doing
         // here is going through all the modifiers and if they're set, releasing
@@ -6913,7 +6913,7 @@ test "encodeKeyOpts: which events are sent as key records" {
 
     const event: input.KeyEvent = .{
         .key = .enter,
-        .win32 = .{ .virtual_key = 0x0D, .scan_code = 0x1C, .unit = 0x0D },
+        .win32_record = .{ .virtual_key = 0x0D, .scan_code = 0x1C, .unit = 0x0D },
     };
     surface.child_exited = false;
     try testing.expect(surface.encodeKeyOpts(event).win32_input);

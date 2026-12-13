@@ -47,11 +47,42 @@ pub const KeyEvent = struct {
     /// shift+a is "A" in UTF-8 but unshifted would provide 'a'.
     unshifted_codepoint: u21 = 0,
 
+    /// Win32 key event metadata. This is used by win32 input encoding
+    /// for Layout-dependent fields. This is optional, if it isn't specified
+    /// the win32 encoder still works, but may get some fields wrong for
+    /// some keyboard layouts.
+    win32: Win32 = .{},
+
     /// The Windows key record of this event, if the apprt has one. It is
-    /// what win32-input-mode sends in place of an encoding. Only a
-    /// Windows apprt has it; elsewhere the field has no size.
-    win32: if (builtin.target.os.tag == .windows) ?Win32Record else void =
+    /// what win32-input-mode sends in place of an encoding, before
+    /// anything built from `win32`: it also has both keys of a modifier
+    /// pair, Scroll Lock and the repeat count, which `win32` has no
+    /// fields for. Only a Windows apprt has it; elsewhere the field has
+    /// no size.
+    win32_record: if (builtin.target.os.tag == .windows) ?Win32Record else void =
         if (builtin.target.os.tag == .windows) null else {},
+
+    /// This is GhosttyKeyEventWin32 in the C API, so its layout must never
+    /// change.
+    pub const Win32 = extern struct {
+        /// The virtual key code, the wParam of WM_KEYDOWN. Zero if unknown.
+        virtual_key: u16 = 0,
+
+        /// The scan code, bits 16 to 23 of the lParam of WM_KEYDOWN, without
+        /// the 0xE0 prefix of an extended key. Zero if unknown.
+        scan_code: u16 = 0,
+
+        /// Whether the key is an extended key, bit 24 of the lParam of
+        /// WM_KEYDOWN. Only read when `scan_code` is set.
+        extended: bool = false,
+
+        /// Whether `unicode_char` is known.
+        has_unicode_char: bool = false,
+
+        /// The character the key typed, from WM_CHAR, as one UTF-16 code
+        /// unit. Zero if the key typed no character.
+        unicode_char: u16 = 0,
+    };
 
     /// The fields of a Windows KEY_EVENT_RECORD that are not in the
     /// event already (bKeyDown is the action), as Windows gave them.

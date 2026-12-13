@@ -52,6 +52,7 @@ const shiftlessCodepoint = @import("key.zig").shiftlessCodepoint;
 const layoutCodepoint = @import("key.zig").layoutCodepoint;
 const chordState = @import("key.zig").chordState;
 const keyRecord = @import("key.zig").keyRecord;
+const keyWin32 = @import("key.zig").keyWin32;
 const scanCodeSlot = @import("key.zig").scanCodeSlot;
 const inputLanguage = @import("key.zig").inputLanguage;
 const text_mime = @import("clipboard.zig").text_mime;
@@ -3421,7 +3422,8 @@ pub const Surface = struct {
             .key = key,
             .mods = mods_in,
             .unshifted_codepoint = unshifted,
-            .win32 = record,
+            .win32 = if (is_packet) .{} else keyWin32(vk, lparam),
+            .win32_record = record,
         }, &text, shiftless, alt_gr);
         self.shift.sent(key, action);
 
@@ -3554,7 +3556,7 @@ pub const Surface = struct {
         return alt_gr;
     }
 
-    /// The keys whose press was given a key record (`input.KeyEvent.win32`,
+    /// The keys whose press was given a key record (`input.KeyEvent.win32_record`,
     /// what win32-input-mode sends), by `scanCodeSlot`, and the character of
     /// that record.
     ///
