@@ -3563,9 +3563,9 @@ fn encodeKeyOpts(
     //
     // Only an event that has the record Windows made for it is sent as
     // one. The runtime leaves the record out of what a record cannot
-    // hold (a chord with the Windows key, text of more than one UTF-16
-    // unit, injected text) and out of a release whose press had none,
-    // and those keep the encoding they have without the mode.
+    // hold (text of more than one UTF-16 unit, injected text) and out
+    // of a release whose press had none, and those keep the encoding
+    // they have without the mode.
     //
     // Once the process has exited, a key that encodes to anything closes
     // the surface (keyCallback). As key records, releases and modifier
