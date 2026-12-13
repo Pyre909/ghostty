@@ -2959,6 +2959,10 @@ pub const Surface = struct {
             win32.WM_KEYUP,
             win32.WM_SYSKEYUP,
             => {
+                // The record of AltGr's Left Ctrl is for the key message
+                // that follows it and no other, wherever this one ends.
+                const alt_gr_ctrl = self.key_records.takeAltGrCtrl();
+
                 // First, so that a terminal with no core clears it too.
                 if (self.app.hotkeyRelease(msg, wparam)) {
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2988,7 +2992,15 @@ pub const Surface = struct {
 
                 // The synthetic Left Ctrl of AltGr. The core still sees Ctrl
                 // held (GetKeyState) and keyEvent's AltGr rule handles that.
+                // Its key record is kept for the Right Alt behind it.
                 if (isAltGrFakeCtrl(wparam, lparam)) {
+                    var keys: [256]win32.BYTE = undefined;
+                    self.key_records.altGrCtrl(
+                        @truncate(wparam),
+                        lparam,
+                        keyAction(msg, lparam),
+                        if (win32.GetKeyboardState(&keys).toBool()) &keys else null,
+                    );
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
 
@@ -3029,7 +3041,7 @@ pub const Surface = struct {
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
 
-                const result = self.keyEvent(core_surface, msg, wparam, lparam, mods);
+                const result = self.keyEvent(core_surface, msg, wparam, lparam, mods, alt_gr_ctrl);
                 // A focus move a binding chose (goto_split), now that the
                 // core's key callback has returned and before the next key
                 // is read (`Tab.pending_focus`).
@@ -3335,6 +3347,9 @@ pub const Surface = struct {
     /// TranslateMessage posted *before* that keydown was dispatched
     /// (App.run, waitForThread). The core wants both in one event, so the
     /// characters are pulled out of the queue here.
+    ///
+    /// `alt_gr_ctrl` is the record kept from the key message before this
+    /// one, if that was AltGr's Left Ctrl (`KeyRecords.altGrCtrl`).
     fn keyEvent(
         self: *Surface,
         core_surface: *CoreSurface,
@@ -3342,6 +3357,7 @@ pub const Surface = struct {
         wparam: win32.WPARAM,
         lparam: win32.LPARAM,
         mods_in: input.Mods,
+        alt_gr_ctrl: ?input.KeyEvent.Win32Record,
     ) !CoreSurface.InputEffect {
         const vk: win32.UINT = @truncate(wparam);
         const scan = scanCode(vk, lparam);
@@ -3436,7 +3452,7 @@ pub const Surface = struct {
 
         // The key records win32-input-mode sends.
         const records: input.KeyEvent.Win32Records = if (state) |held|
-            self.key_records.forMessage(
+            KeyRecords.afterAltGrCtrl(alt_gr_ctrl, vk, lparam, self.key_records.forMessage(
                 msg,
                 vk,
                 lparam,
@@ -3444,7 +3460,7 @@ pub const Surface = struct {
                 action,
                 &text,
                 held,
-            )
+            ))
         else
             .{};
 
@@ -3615,7 +3631,109 @@ pub const Surface = struct {
         /// the last press, or null if that press had no record.
         packet_unit: ?u16 = null,
 
+        /// The record of AltGr's Left Ctrl, from `altGrCtrl` until the
+        /// next key message takes it (`takeAltGrCtrl`).
+        ///
+        /// Windows puts a Left Ctrl in front of the Right Alt of a
+        /// layout that has AltGr, pressed and released. It is not sent
+        /// to the core, where it would be a Ctrl key the user never
+        /// touched. A console window of Windows' own has a record for
+        /// it all the same, and a program there sees Ctrl go down and
+        /// up around every AltGr. So the record goes with the Right
+        /// Alt's event, in front of its own (`afterAltGrCtrl`).
+        alt_gr_ctrl: ?input.KeyEvent.Win32Record = null,
+
+        /// Whether that Ctrl's press had a record, which its release
+        /// then has. Not in `down`, where the Left Ctrl key itself is:
+        /// pressed while AltGr is held, it is released by itself, and
+        /// AltGr's is released as well.
+        alt_gr_ctrl_down: bool = false,
+
         const Records = input.KeyEvent.Win32Records;
+
+        /// Keep the record of the key message `vk` and `lparam` are
+        /// of, which is AltGr's Left Ctrl (`isAltGrFakeCtrl`), for the
+        /// Right Alt message behind it. `state` is the key state as of
+        /// the message, or null if it cannot be read.
+        fn altGrCtrl(
+            self: *KeyRecords,
+            vk: win32.UINT,
+            lparam: win32.LPARAM,
+            action: input.Action,
+            state: ?*const [256]win32.BYTE,
+        ) void {
+            self.alt_gr_ctrl = null;
+            if (action == .release and !self.alt_gr_ctrl_down) return;
+            self.alt_gr_ctrl_down = false;
+            const held = state orelse return;
+            self.alt_gr_ctrl = ownRecord(vk, lparam, action, keyRecord(vk, lparam, held)) orelse return;
+            self.alt_gr_ctrl_down = action != .release;
+        }
+
+        /// The record `altGrCtrl` kept, which is then kept no longer.
+        fn takeAltGrCtrl(self: *KeyRecords) ?input.KeyEvent.Win32Record {
+            defer self.alt_gr_ctrl = null;
+            return self.alt_gr_ctrl;
+        }
+
+        /// `own`, the records of the key message `vk` and `lparam` are
+        /// of, with `ctrl` in front if there is one and the message is
+        /// a Right Alt's.
+        fn afterAltGrCtrl(
+            ctrl: ?input.KeyEvent.Win32Record,
+            vk: win32.UINT,
+            lparam: win32.LPARAM,
+            own: Records,
+        ) Records {
+            const first = ctrl orelse return own;
+            // lParam bit 24: an extended key, which Right Alt is.
+            if (vk != win32.VK_MENU or (@as(usize, @bitCast(lparam)) >> 24) & 1 == 0) return own;
+            var result: Records = .one(first);
+            for (own.slice()) |record| result.append(record);
+            return result;
+        }
+
+        /// The record of a key message that brought no character, which
+        /// is `fields` (`keyRecord`), or null if it has none.
+        ///
+        /// A key message can come without a scan code: a program that
+        /// injects keys may give only the key code. Such a key gets
+        /// the scan code the layout has for the key code in a console
+        /// window of Windows' own (F5 is 0x3F), and no record when the
+        /// layout has none: a record with neither a scan code nor a
+        /// character is one no keyboard produces, and programs have
+        /// taken it for a NUL typed. A release keeps its record then,
+        /// since `forMessage` only asks for the release of a key whose
+        /// press had one: it types nothing, and the program was told of
+        /// the press.
+        ///
+        /// A key message Windows marked as it marks a character that
+        /// is not its key's last (`Text.more_chars`) has none there
+        /// either. Its source says that is AltGr's Left Ctrl; the one
+        /// of an injected Right Alt is not marked, and has a record.
+        fn ownRecord(
+            vk: win32.UINT,
+            lparam: win32.LPARAM,
+            action: input.Action,
+            fields: input.KeyEvent.Win32Record,
+        ) ?input.KeyEvent.Win32Record {
+            if (@as(usize, @bitCast(lparam)) & Text.more_chars != 0) return null;
+            var own = fields;
+            if (own.scan_code == 0) {
+                // The layout is asked here, and `scanCode`'s answer is
+                // not used though it is from the same question: it
+                // rewrites three scan codes for the key table, and the
+                // record has the layout's own.
+                const mapped = win32.MapVirtualKeyW(vk, win32.MAPVK_VK_TO_VSC_EX);
+                if (mapped & 0xFF != 0) {
+                    own.scan_code = @intCast(mapped & 0xFF);
+                    if (mapped >> 8 == 0xE0) own.control_key_state |= enhanced_key;
+                } else if (action != .release) {
+                    return null;
+                }
+            }
+            return own;
+        }
 
         /// The records of the key message `msg`, `vk` and `lparam` are
         /// of, which collected `text`, in their order: none if it has
@@ -3667,41 +3785,18 @@ pub const Surface = struct {
                 },
             };
 
-            // No character: the record is the key message's own.
-            //
-            // A key message can come without a scan code: a program
-            // that injects keys may give only the key code. Such a key
-            // with a character keeps scan code 0 in the records a
-            // console window of Windows' own gives it. One without a
-            // character gets the scan code the layout has for the key
-            // code there (F5 is 0x3F), and no record when the layout
-            // has none: a record with neither a scan code nor a
-            // character is one no keyboard produces, and programs have
-            // taken it for a NUL typed.
+            // No character: the record is the key message's own
+            // (`ownRecord`). A key that types a character keeps the
+            // scan code its message has, 0 too.
             //
             // Whether the key has a record is settled at its press. A
             // press without one leaves no mark in `down`, so that its
             // release has none whatever character the key has by then.
-            // A release whose press had one keeps its own, with no scan
-            // code if the layout has none: it types nothing, and the
-            // program was told of the press.
             if (result.len == 0) {
-                var own = fields;
-                if (own.scan_code == 0) {
-                    // The layout is asked here, and `scan` is not used
-                    // though it is from the same question: `scanCode`
-                    // rewrites three scan codes for the key table, and
-                    // the record has the layout's own.
-                    const mapped = win32.MapVirtualKeyW(vk, win32.MAPVK_VK_TO_VSC_EX);
-                    if (mapped & 0xFF != 0) {
-                        own.scan_code = @intCast(mapped & 0xFF);
-                        if (mapped >> 8 == 0xE0) own.control_key_state |= enhanced_key;
-                    } else if (action != .release) {
-                        self.down.unset(slot);
-                        return .{};
-                    }
-                }
-                result.append(own);
+                result.append(ownRecord(vk, lparam, action, fields) orelse {
+                    if (action != .release) self.down.unset(slot);
+                    return .{};
+                });
             }
 
             if (action != .release) self.down.set(slot);
@@ -5461,6 +5556,7 @@ test "win32: an accent that did not combine is taken out of the key's text" {
     try testing.expectEqualStrings("^", accent.utf8());
     try testing.expect(!accent.composing);
     try testing.expect(accent.from_char);
+    try testing.expect(enter.from_char);
     try testing.expectEqual(1, accent.units_len);
     try testing.expect(accent.more.isSet(0));
     // Enter is left with its control character, which is no text.
@@ -5722,6 +5818,11 @@ test "win32: a key message's record" {
     try testing.expectEqual(0, settled.scan_code);
     // And a release that comes again has none.
     try testing.expectEqual(null, records.forMessage(win32.WM_SYSKEYUP, 0xFF, 1 | up, no_scan, .release, &none, &alt).own());
+    // Pressed with a record and then, with no release between, without
+    // one: the last press settles it, and the release has none.
+    try testing.expectEqual('a', records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &lower, &idle).own().?.unit);
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle).own());
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle).own());
 
     // Injected text is VK_PACKET with no scan code, a press and a
     // release for each UTF-16 unit, half a surrogate pair included, and
@@ -5918,6 +6019,118 @@ test "win32: a press has a record for each character message" {
     var sys: Text = .{};
     sys.add(win32.WM_SYSCHAR, 'f', 0x20210001);
     try testing.expectEqual('f', pressed(&sys, fields).own().?.unit);
+}
+
+test "win32: AltGr's Left Ctrl has its record in front of the Right Alt's" {
+    const testing = std.testing;
+    const Text = Surface.Text;
+    const KeyRecords = Surface.KeyRecords;
+    const Record = input.KeyEvent.Win32Record;
+    const up: win32.LPARAM = @bitCast(@as(usize, 0xC0000000));
+    const ctrl_msg: win32.LPARAM = 0x001D0001;
+    const alt_msg: win32.LPARAM = 0x01380001;
+    const alt_scan = scanCode(win32.VK_MENU, alt_msg);
+
+    // The key state at each of the four messages of AltGr pressed and
+    // let go: Ctrl down, Right Alt down, Ctrl up, Right Alt up.
+    const idle = std.mem.zeroes([256]win32.BYTE);
+    var ctrl = idle;
+    ctrl[@intCast(win32.VK_CONTROL)] = 0x80;
+    ctrl[@intCast(win32.VK_LCONTROL)] = 0x80;
+    var both = ctrl;
+    both[@intCast(win32.VK_MENU)] = 0x80;
+    both[@intCast(win32.VK_RMENU)] = 0x80;
+    var alt = idle;
+    alt[@intCast(win32.VK_MENU)] = 0x80;
+    alt[@intCast(win32.VK_RMENU)] = 0x80;
+
+    // What the window procedure does with them.
+    const Keys = struct {
+        records: KeyRecords = .{},
+
+        fn ctrlMessage(self: *@This(), lparam: win32.LPARAM, action: input.Action, state: ?*const [256]win32.BYTE) void {
+            _ = self.records.takeAltGrCtrl();
+            self.records.altGrCtrl(win32.VK_CONTROL, lparam, action, state);
+        }
+
+        fn message(
+            self: *@This(),
+            msg: win32.UINT,
+            vk: win32.UINT,
+            lparam: win32.LPARAM,
+            scan: u32,
+            action: input.Action,
+            state: *const [256]win32.BYTE,
+        ) input.KeyEvent.Win32Records {
+            const none: Text = .{};
+            const kept = self.records.takeAltGrCtrl();
+            return KeyRecords.afterAltGrCtrl(
+                kept,
+                vk,
+                lparam,
+                self.records.forMessage(msg, vk, lparam, scan, action, &none, state),
+            );
+        }
+    };
+    var keys: Keys = .{};
+
+    // As a console window of Windows' own has them: Ctrl with only
+    // itself held, then Right Alt with both; Ctrl up with Right Alt
+    // still held, then Right Alt with nothing.
+    keys.ctrlMessage(ctrl_msg, .press, &ctrl);
+    try testing.expectEqualSlices(Record, &.{
+        .{ .virtual_key = 0x11, .scan_code = 0x1D, .control_key_state = 0x0008 },
+        .{ .virtual_key = 0x12, .scan_code = 0x38, .control_key_state = 0x0109 },
+    }, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).slice());
+    keys.ctrlMessage(ctrl_msg | up, .release, &alt);
+    try testing.expectEqualSlices(Record, &.{
+        .{ .virtual_key = 0x11, .scan_code = 0x1D, .control_key_state = 0x0001 },
+        .{ .virtual_key = 0x12, .scan_code = 0x38, .control_key_state = 0x0100 },
+    }, keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle).slice());
+
+    // The real Left Ctrl pressed and let go while AltGr is held has
+    // its own, and AltGr's Ctrl is still released after it.
+    keys.ctrlMessage(ctrl_msg, .press, &ctrl);
+    try testing.expectEqual(2, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_CONTROL, ctrl_msg, 0x1D, .press, &both).len);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYUP, win32.VK_CONTROL, ctrl_msg | up, 0x1D, .release, &alt).len);
+    keys.ctrlMessage(ctrl_msg | up, .release, &alt);
+    const after = keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle).slice();
+    try testing.expectEqual(2, after.len);
+    try testing.expectEqual(0x11, after[0].virtual_key);
+
+    // A release with no press before it has none, and the Right Alt
+    // only its own.
+    keys.ctrlMessage(ctrl_msg | up, .release, &alt);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle).len);
+    keys.ctrlMessage(ctrl_msg | up, .release, &alt);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &alt).len);
+    _ = keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle);
+
+    // It is for the key message behind it alone: not another key's,
+    // nor a Right Alt's that comes later, nor the Left Alt's.
+    keys.ctrlMessage(ctrl_msg, .press, &ctrl);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, 0x74, 0x003F0001, 0x3F, .press, &ctrl).len);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
+    keys = .{};
+    keys.ctrlMessage(ctrl_msg, .press, &ctrl);
+    try testing.expectEqual(1, keys.message(win32.WM_SYSKEYDOWN, win32.VK_MENU, 0x20380001, 0x38, .press, &both).len);
+
+    // One Windows marked has no record, as there, and neither has its
+    // release. Nor has one whose key state cannot be read.
+    keys = .{};
+    keys.ctrlMessage(ctrl_msg | 0x02000000, .press, &ctrl);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
+    keys.ctrlMessage(ctrl_msg | up, .release, &alt);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle).len);
+    keys.ctrlMessage(ctrl_msg, .press, null);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
+
+    // Any key message so marked has none, pressed or released.
+    try testing.expectEqual(0, keys.message(win32.WM_KEYDOWN, 0x74, 0x023F0001, 0x3F, .press, &idle).len);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x023F0001 | up, 0x3F, .release, &idle).len);
+    try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, 0x74, 0x003F0001, 0x3F, .press, &idle).len);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x023F0001 | up, 0x3F, .release, &idle).len);
 }
 
 test "win32: a release has a record for each character the key types then" {
