@@ -357,11 +357,11 @@ fn win32(
     if (event.composing) return;
 
     // A Windows apprt has the key record Windows itself made for the
-    // event, so it is sent as it is. The record built below is the US
-    // layout's for a key that does not type its text. Windows' record
-    // has the layout's own key, scan code and character, and also both
-    // keys of a modifier pair held together, Scroll Lock and the repeat
-    // count.
+    // event, so it is sent as it is. Unlike `KeyEvent.win32`, it has
+    // the full control key state (both keys of a modifier pair held
+    // together, Scroll Lock), the repeat count, and the character
+    // Windows typed, which the record built from the event guesses for
+    // a Ctrl chord.
     if (comptime builtin.target.os.tag == .windows) {
         if (event.win32_record) |record| return try win32Record(
             writer,

@@ -173,19 +173,6 @@ pub fn keyRecord(
     };
 }
 
-/// What the key message `vk` and `lparam` are of says of the key for
-/// `KeyEvent.win32`, the fields any runtime may give: the virtual key,
-/// the scan code's byte and whether the key is an extended one. The
-/// character is left unknown, to be found from the event's text.
-pub fn keyWin32(vk: win32.UINT, lparam: win32.LPARAM) input.KeyEvent.Win32 {
-    const l: usize = @bitCast(lparam);
-    return .{
-        .virtual_key = @truncate(vk),
-        .scan_code = @truncate((l >> 16) & 0xFF),
-        .extended = (l >> 24) & 1 != 0,
-    };
-}
-
 /// A key's slot in a table of 512 by scan code, from `scanCode`'s value:
 /// the 8-bit code, and one more bit for an extended key (prefix 0xE0, or
 /// the 0xE1 the layout gives Pause). Unlike the raw bits of lParam, keys
@@ -568,20 +555,6 @@ test "win32: a key record's fields from its key message" {
     try std.testing.expectEqual(0x1D, right_ctrl.scan_code);
     try std.testing.expectEqual(0x100, right_ctrl.control_key_state);
     try std.testing.expectEqual(1, right_ctrl.repeat_count);
-}
-
-test "win32: a key message's fields for any runtime's key event" {
-    const enter = keyWin32(0x0D, 0x001C0003);
-    try std.testing.expectEqual(0x0D, enter.virtual_key);
-    try std.testing.expectEqual(0x1C, enter.scan_code);
-    try std.testing.expect(!enter.extended);
-    try std.testing.expect(!enter.has_unicode_char);
-
-    // Right Ctrl released: the byte without its prefix, and extended.
-    const right_ctrl = keyWin32(0x11, @bitCast(@as(usize, 0xC11D0001)));
-    try std.testing.expectEqual(0x11, right_ctrl.virtual_key);
-    try std.testing.expectEqual(0x1D, right_ctrl.scan_code);
-    try std.testing.expect(right_ctrl.extended);
 }
 
 test "win32: scan codes keep their own slot" {
