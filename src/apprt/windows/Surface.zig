@@ -3357,18 +3357,50 @@ pub const Surface = struct {
 
         const key: input.Key = if (is_packet) .unidentified else numpadKey(keyFromScan(scan), vk);
 
-        // Collected before `keyText` flushes the IME's text, so that
-        // nothing the flush triggers can dispatch the queued WM_CHAR out of
-        // turn.
-        var text: Text = .{};
-        if (action != .release) text.collect(self.hwnd, &self.high_surrogate);
-
-        const unshifted: u21 = if (is_packet) 0 else unshiftedCodepoint(vk, scan);
-
         // The key state as of this message, like currentMods.
         var state_buf: [256]win32.BYTE = undefined;
         const state: ?*const [256]win32.BYTE =
             if (win32.GetKeyboardState(&state_buf).toBool()) &state_buf else null;
+
+        // Collected before `keyText` flushes the IME's text, so that
+        // nothing the flush triggers can dispatch the queued WM_CHAR out of
+        // turn.
+        var text: Text = .{};
+
+        // The accent of a dead key that was waiting and did not combine
+        // with this key. Windows posts it in front of the key's own
+        // character, and it is not this key's text: sent with Enter,
+        // Escape or Backspace it would be taken for an input method's
+        // commit by the encoder, which then sends the text and not the
+        // key, and Tab's encoding has no place for it. It goes first
+        // as text of no key, as an input method's text does, and as
+        // GTK's dead keys do, whose accent is committed before the key
+        // is handled.
+        var accent: Text = .{};
+        if (action != .release) {
+            text.collect(self.hwnd);
+            if (state) |held| {
+                if (!is_packet) accent = text.takeFlushed(typedUnits(vk, scan, held).slice());
+            }
+            accent.finish(&self.high_surrogate);
+            text.finish(&self.high_surrogate);
+        }
+        if (accent.units_len > 0) {
+            // Its records are the ones it has in the key's press: this
+            // key's, with no scan code.
+            const effect = try self.keyText(core_surface, .{
+                .action = .press,
+                .key = .unidentified,
+                .mods = .{},
+                .win32_records = if (state) |held|
+                    KeyRecords.pressed(&accent, keyRecord(vk, lparam, held))
+                else
+                    .{},
+            }, &accent, 0, false);
+            if (effect == .closed) return effect;
+        }
+
+        const unshifted: u21 = if (is_packet) 0 else unshiftedCodepoint(vk, scan);
 
         const alt_gr = altGrKey(&self.alt_gr, Ime.scanSlot(lparam), action, mods_in, &text);
 
@@ -4622,12 +4654,13 @@ pub const Surface = struct {
             self.len = std.unicode.utf8Encode(cp, &self.bytes) catch 0;
         }
 
-        /// Remove every pending character message for `hwnd` and convert.
+        /// Remove every pending character message for `hwnd`. `finish`
+        /// converts them.
         ///
         /// Two separate peeks, never one over 0x0102-0x0107: that range
         /// also contains WM_SYSKEYDOWN (0x0104) and WM_SYSKEYUP (0x0105),
         /// which a single peek would swallow.
-        fn collect(self: *Text, hwnd: win32.HWND, carry: *?u16) void {
+        fn collect(self: *Text, hwnd: win32.HWND) void {
             const ranges = [_][2]win32.UINT{
                 .{ win32.WM_CHAR, win32.WM_DEADCHAR },
                 .{ win32.WM_SYSCHAR, win32.WM_SYSDEADCHAR },
@@ -4638,7 +4671,45 @@ pub const Surface = struct {
                     self.add(m.message, @truncate(m.wParam), m.lParam);
                 }
             }
-            self.finish(carry);
+        }
+
+        /// Take out the units in front of the key's own, which are
+        /// `own` (what the key types now, `typedUnits`), and return
+        /// them: the accent of a dead key that was waiting and did not
+        /// combine with the key. Windows has used the dead key up by
+        /// the time the key message is handled, so what the key types
+        /// now is without it.
+        ///
+        /// Nothing is taken unless the units end with `own` and each
+        /// one in front came as a character with another to follow
+        /// (`more`), as such an accent does. A key that types two
+        /// letters has them both in `own`, and an accent that did
+        /// combine left one character that is not the key's own.
+        /// Before `finish`, which each of the two then needs.
+        fn takeFlushed(self: *Text, own: []const u16) Text {
+            var flushed: Text = .{};
+            const len = self.units_len;
+            if (own.len == 0 or own.len >= len) return flushed;
+            const n = len - own.len;
+            if (!std.mem.eql(u16, self.units[n..len], own)) return flushed;
+            for (0..n) |i| {
+                if (self.dead.isSet(i) or !self.more.isSet(i)) return flushed;
+            }
+
+            // The messages of one key message are all system characters
+            // or none is.
+            var rest: Text = .{ .from_char = self.from_char };
+            flushed.from_char = self.from_char;
+            for (0..len) |i| {
+                const to = if (i < n) &flushed else &rest;
+                to.units[to.units_len] = self.units[i];
+                to.more.setValue(to.units_len, self.more.isSet(i));
+                to.dead.setValue(to.units_len, self.dead.isSet(i));
+                if (self.dead.isSet(i)) to.composing = true;
+                to.units_len += 1;
+            }
+            self.* = rest;
+            return flushed;
         }
 
         /// Add the character message `msg`, whose wParam is `unit`.
@@ -5366,6 +5437,109 @@ test "win32: key text drops controls and decodes surrogate pairs" {
         try std.testing.expectEqual(f.composing, text.composing);
         try std.testing.expectEqual(f.from_char, text.from_char);
     }
+}
+
+test "win32: an accent that did not combine is taken out of the key's text" {
+    const testing = std.testing;
+    const Text = Surface.Text;
+    const more: win32.LPARAM = 0x02000000;
+    const Unit = struct { win32.UINT, u16, win32.LPARAM };
+    const make = struct {
+        fn text(units: []const Unit) Text {
+            var result: Text = .{};
+            for (units) |u| result.add(u[0], u[1], u[2]);
+            return result;
+        }
+    }.text;
+
+    // Enter after a dead key: the accent, then Enter's own character.
+    var carry: ?u16 = null;
+    var enter = make(&.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 0x0D, 0 } });
+    var accent = enter.takeFlushed(&.{0x0D});
+    accent.finish(&carry);
+    enter.finish(&carry);
+    try testing.expectEqualStrings("^", accent.utf8());
+    try testing.expect(!accent.composing);
+    try testing.expect(accent.from_char);
+    try testing.expectEqual(1, accent.units_len);
+    try testing.expect(accent.more.isSet(0));
+    // Enter is left with its control character, which is no text.
+    try testing.expectEqualStrings("", enter.utf8());
+    try testing.expectEqualSlices(u16, &.{0x0D}, enter.units[0..enter.units_len]);
+    try testing.expect(!enter.more.isSet(0));
+
+    // A letter it does not combine with, and the dead key again, which
+    // types the accent itself then.
+    for ([_]u16{ 'x', '^' }) |own| {
+        var key = make(&.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, own, 0 } });
+        var front = key.takeFlushed(&.{own});
+        front.finish(&carry);
+        key.finish(&carry);
+        try testing.expectEqualStrings("^", front.utf8());
+        try testing.expectEqual(1, key.units_len);
+        try testing.expectEqual(own, key.units[0]);
+    }
+
+    // Another dead key after it, where one follows the other: the
+    // second is still a dead character.
+    var chained = make(&.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_DEADCHAR, 0xB4, 0 } });
+    var first = chained.takeFlushed(&.{0xB4});
+    first.finish(&carry);
+    chained.finish(&carry);
+    try testing.expectEqualStrings("^", first.utf8());
+    try testing.expect(!first.composing);
+    try testing.expect(chained.composing);
+    try testing.expect(chained.dead.isSet(0));
+    try testing.expectEqualStrings("\u{B4}", chained.utf8());
+
+    // With Alt held they are system characters, both.
+    var sys = make(&.{ .{ win32.WM_SYSCHAR, '^', more }, .{ win32.WM_SYSCHAR, 'x', 0 } });
+    const sys_front = sys.takeFlushed(&.{'x'});
+    try testing.expectEqual(1, sys_front.units_len);
+    try testing.expect(!sys_front.from_char);
+    try testing.expect(!sys.from_char);
+
+    // Nothing is taken from these, which stay whole:
+    const whole = [_]struct { []const Unit, []const u16 }{
+        // an accent that combined: one character, not the key's own.
+        .{ &.{.{ win32.WM_CHAR, 0xEA, 0 }}, &.{'e'} },
+        // a key that types two letters, and one that types a letter
+        // outside the Basic Multilingual Plane.
+        .{ &.{ .{ win32.WM_CHAR, 0x0644, more }, .{ win32.WM_CHAR, 0x0627, 0 } }, &.{ 0x0644, 0x0627 } },
+        .{ &.{ .{ win32.WM_CHAR, 0xD83A, more }, .{ win32.WM_CHAR, 0xDD3B, 0 } }, &.{ 0xD83A, 0xDD3B } },
+        // a key alone, a dead key alone, and no text.
+        .{ &.{.{ win32.WM_CHAR, 'a', 0 }}, &.{'a'} },
+        .{ &.{.{ win32.WM_DEADCHAR, '^', 0 }}, &.{'^'} },
+        .{ &.{}, &.{'a'} },
+        // a key that types nothing now.
+        .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{} },
+        // text that does not end with what the key types.
+        .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'y'} },
+        // a character in front that Windows did not mark as one of
+        // several, or that is a dead character.
+        .{ &.{ .{ win32.WM_CHAR, '^', 0 }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
+        .{ &.{ .{ win32.WM_DEADCHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
+    };
+    for (whole) |case| {
+        var text = make(case[0]);
+        const before = text;
+        try testing.expectEqual(0, text.takeFlushed(case[1]).units_len);
+        try testing.expectEqual(before.units_len, text.units_len);
+        try testing.expectEqualSlices(u16, before.units[0..before.units_len], text.units[0..text.units_len]);
+        try testing.expectEqual(before.composing, text.composing);
+    }
+
+    // An accent in front of a key that types two letters.
+    var both = make(&.{
+        .{ win32.WM_CHAR, '^', more },
+        .{ win32.WM_CHAR, 0x0644, more },
+        .{ win32.WM_CHAR, 0x0627, 0 },
+    });
+    const lone = both.takeFlushed(&.{ 0x0644, 0x0627 });
+    try testing.expectEqualSlices(u16, &.{'^'}, lone.units[0..lone.units_len]);
+    try testing.expectEqualSlices(u16, &.{ 0x0644, 0x0627 }, both.units[0..both.units_len]);
+    try testing.expect(both.more.isSet(0));
+    try testing.expect(!both.more.isSet(1));
 }
 
 test "win32: a Ctrl chord with no text takes its key's character" {
