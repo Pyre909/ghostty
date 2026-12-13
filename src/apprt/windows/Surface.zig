@@ -3561,14 +3561,12 @@ pub const Surface = struct {
         down: std.bit_set.Static(512) = .empty,
 
         /// Injected text is the one key VK_PACKET however many
-        /// characters are held at once: the presses with a record that
-        /// have had no release yet, and the last one's character. A
-        /// second character held with the first comes as a repeat of
-        /// the key, so the count starts over at a press: a character
-        /// that repeats by itself has one release for all its presses,
-        /// and would leave the count above what is held.
-        packets: u8 = 0,
-        packet_unit: u16 = 0,
+        /// characters are held at once, so nothing says which press a
+        /// release ends, nor how many releases there will be: characters
+        /// that overlap have one each, and a character that repeats by
+        /// itself has one for all its presses. This is the character of
+        /// the last press, or null if that press had no record.
+        packet_unit: ?u16 = null,
 
         /// The record of the key message `msg`, `vk` and `lparam` are of,
         /// which collected `text`, or null if it has none. `scan` is
@@ -3636,8 +3634,9 @@ pub const Surface = struct {
         /// KEYEVENTF_UNICODE), which comes one UTF-16 unit to a key
         /// message, each half of a surrogate pair by itself. A console
         /// window of Windows' own gives each unit a press and a release
-        /// of VK_PACKET with no scan code, and a release the character
-        /// of the last press, whichever press it ends.
+        /// of VK_PACKET with no scan code, and every release the
+        /// character of the last press, whichever press it ends and
+        /// whether or not another release came before it.
         ///
         /// Sent as text instead, the console host makes up the key that
         /// would type it on its own layout, which is a different key or
@@ -3649,22 +3648,17 @@ pub const Surface = struct {
             fields: input.KeyEvent.Win32Record,
         ) ?input.KeyEvent.Win32Record {
             switch (action) {
-                .press, .repeat => {
-                    if (action == .press) self.packets = 0;
-                    if (text.units_len != 1) return null;
-                    self.packet_unit = text.units[0];
-                    self.packets +|= 1;
-                },
-                .release => {
-                    if (self.packets == 0) return null;
-                    self.packets -= 1;
-                },
+                .press, .repeat => self.packet_unit = if (text.units_len == 1)
+                    text.units[0]
+                else
+                    null,
+                .release => {},
             }
 
             var result = fields;
             // The message's scan code field is part of the character.
             result.scan_code = 0;
-            result.unit = self.packet_unit;
+            result.unit = self.packet_unit orelse return null;
             return result;
         }
 
@@ -5508,7 +5502,7 @@ test "win32: a key message's record" {
     carry = null;
 
     // Two held together are each released with the last one's
-    // character, and a release with no press has no record.
+    // character, and so is a release that follows them.
     var x: Text = .{};
     x.add(win32.WM_CHAR, 'x');
     x.finish(&carry);
@@ -5519,23 +5513,45 @@ test "win32: a key message's record" {
     const again: win32.LPARAM = 0x40000001;
     try testing.expectEqual('x', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &x, &idle).?.unit);
     try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, again, 0, .repeat, &y, &idle).?.unit);
-    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
-    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
-    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
+    for (0..3) |_| {
+        try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+    }
 
-    // One that repeats by itself has one release, and the next press
-    // and its release are the only ones after it.
+    // Three that overlap, as typed fast through a remote client: x, y,
+    // x let go, z, y let go, z let go. The first release ends the key
+    // for Windows, so z comes as a press, and each of the three
+    // releases has a record.
+    var z: Text = .{};
+    z.add(win32.WM_CHAR, 'z');
+    z.finish(&carry);
+    for ([_]struct { input.Action, *const Text, win32.LPARAM, u16 }{
+        .{ .press, &x, 1, 'x' },
+        .{ .repeat, &y, again, 'y' },
+        .{ .release, &none, 1 | up, 'y' },
+        .{ .press, &z, 1, 'z' },
+        .{ .release, &none, 1 | up, 'z' },
+        .{ .release, &none, 1 | up, 'z' },
+    }) |case| {
+        const msg: win32.UINT = if (case[0] == .release) win32.WM_KEYUP else win32.WM_KEYDOWN;
+        try testing.expectEqual(case[3], records.forMessage(msg, win32.VK_PACKET, case[2], 0, case[0], case[1], &idle).?.unit);
+    }
+
+    // One that repeats by itself has one release for its presses.
     for ([_]input.Action{ .press, .repeat, .repeat }) |action| {
         try testing.expectEqual('x', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, action, &x, &idle).?.unit);
     }
     try testing.expectEqual('x', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
-    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &y, &idle).?.unit);
-    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
-    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
 
-    // One that brought no character has no record, nor has its release.
+    // One that brought no character has no record, nor has a release
+    // after it, until the next that brings one.
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &none, &idle));
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &y, &idle).?.unit);
+    try testing.expectEqual('y', records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle).?.unit);
+
+    // And none before the first press.
+    var fresh: Surface.KeyRecords = .{};
+    try testing.expectEqual(null, fresh.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle));
 
     // Left Windows+F13: the Windows key has its record and F13 has its
     // own, with nothing in it for the Windows key.
