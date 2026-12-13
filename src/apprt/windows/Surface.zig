@@ -3402,6 +3402,7 @@ pub const Surface = struct {
         // The key record win32-input-mode sends.
         const record: ?input.KeyEvent.Win32Record = if (state) |held|
             self.key_records.forMessage(
+                msg,
                 vk,
                 lparam,
                 scan,
@@ -3563,8 +3564,8 @@ pub const Surface = struct {
         down: std.bit_set.Static(512) = .empty,
         units: [512]u16 = @splat(0),
 
-        /// The record of the key message `vk` and `lparam` are of, which
-        /// collected `text`, or null if it has none. `scan` is
+        /// The record of the key message `msg`, `vk` and `lparam` are of,
+        /// which collected `text`, or null if it has none. `scan` is
         /// `scanCode`'s, `state` is the key state as of the message, and
         /// `super` is whether a Windows key is held.
         ///
@@ -3574,6 +3575,7 @@ pub const Surface = struct {
         /// is not sent as the chord without it.
         fn forMessage(
             self: *KeyRecords,
+            msg: win32.UINT,
             vk: win32.UINT,
             lparam: win32.LPARAM,
             scan: u32,
@@ -3583,13 +3585,21 @@ pub const Surface = struct {
             super: bool,
         ) ?input.KeyEvent.Win32Record {
             if (vk == win32.VK_PACKET) return null;
-            return self.record(
+            var result = self.record(
                 scanCodeSlot(scan),
                 action,
                 text,
                 super,
                 keyRecord(vk, lparam, state),
-            );
+            ) orelse return null;
+
+            // A key released as a system key (Alt held without Ctrl)
+            // has no character in the record a console window of
+            // Windows' own gives for it, though its press had one: Alt+F
+            // is 'f' down and nothing up. AltGr is Ctrl and Alt, so its
+            // keys are not system keys and their releases keep theirs.
+            if (msg == win32.WM_SYSKEYUP) result.unit = 0;
+            return result;
         }
 
         /// The record for a key event that collected `text`, completing
@@ -5293,24 +5303,60 @@ test "win32: a key message's record" {
     a.add(win32.WM_CHAR, 'A');
     a.finish(&carry);
     const a_down: win32.LPARAM = 0x001E0002;
-    const down = records.forMessage('A', a_down, 0x1E, .press, &a, &shift, false).?;
+    const down = records.forMessage(win32.WM_KEYDOWN, 'A', a_down, 0x1E, .press, &a, &shift, false).?;
     try testing.expectEqual(0x41, down.virtual_key);
     try testing.expectEqual(0x1E, down.scan_code);
     try testing.expectEqual('A', down.unit);
     try testing.expectEqual(0x10, down.control_key_state);
     try testing.expectEqual(2, down.repeat_count);
-    try testing.expectEqual('A', records.forMessage('A', a_down | up, 0x1E, .release, &none, &shift, false).?.unit);
+    try testing.expectEqual('A', records.forMessage(win32.WM_KEYUP, 'A', a_down | up, 0x1E, .release, &none, &shift, false).?.unit);
+
+    // Alt+F: the press has the character and the release has none.
+    // Released after Alt it is not a system key, and has it.
+    var f: Text = .{};
+    f.add(win32.WM_SYSCHAR, 'f');
+    f.finish(&carry);
+    var alt = idle;
+    alt[@intCast(win32.VK_MENU)] = 0x80;
+    alt[@intCast(win32.VK_LMENU)] = 0x80;
+    const f_down: win32.LPARAM = 0x20210001;
+    for ([_]struct { win32.UINT, *const [256]win32.BYTE, u16 }{
+        .{ win32.WM_SYSKEYUP, &alt, 0 },
+        .{ win32.WM_KEYUP, &idle, 'f' },
+    }) |case| {
+        const f_press = records.forMessage(win32.WM_SYSKEYDOWN, 'F', f_down, 0x21, .press, &f, &alt, false).?;
+        try testing.expectEqual('f', f_press.unit);
+        try testing.expectEqual(0x02, f_press.control_key_state);
+        const f_up = records.forMessage(case[0], 'F', f_down | up, 0x21, .release, &none, case[1], false).?;
+        try testing.expectEqual(case[2], f_up.unit);
+        try testing.expectEqual(0x46, f_up.virtual_key);
+        try testing.expectEqual(0x21, f_up.scan_code);
+    }
+
+    // AltGr+Q on a German layout, Ctrl and Alt, is not a system key: its
+    // release keeps the character.
+    var at: Text = .{};
+    at.add(win32.WM_CHAR, '@');
+    at.finish(&carry);
+    var alt_gr = idle;
+    for ([_]c_int{ win32.VK_CONTROL, win32.VK_LCONTROL, win32.VK_MENU, win32.VK_RMENU }) |key| {
+        alt_gr[@intCast(key)] = 0x80;
+    }
+    try testing.expectEqual('@', records.forMessage(win32.WM_KEYDOWN, 'Q', 0x00100001, 0x10, .press, &at, &alt_gr, false).?.unit);
+    const at_up = records.forMessage(win32.WM_KEYUP, 'Q', 0x00100001 | up, 0x10, .release, &none, &alt_gr, false).?;
+    try testing.expectEqual('@', at_up.unit);
+    try testing.expectEqual(0x09, at_up.control_key_state);
 
     // Injected text is not a key.
     var q: Text = .{};
     q.add(win32.WM_CHAR, 'q');
     q.finish(&carry);
-    try testing.expectEqual(null, records.forMessage(win32.VK_PACKET, 1, 0, .press, &q, &idle, false));
-    try testing.expectEqual(null, records.forMessage(win32.VK_PACKET, 1 | up, 0, .release, &none, &idle, false));
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, win32.VK_PACKET, 1, 0, .press, &q, &idle, false));
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, win32.VK_PACKET, 1 | up, 0, .release, &none, &idle, false));
 
     // Nor is a chord with the Windows key sent as the chord without it.
-    try testing.expectEqual(null, records.forMessage(0x7C, 0x00640001, 0x64, .press, &none, &idle, true));
-    try testing.expectEqual(null, records.forMessage(0x7C, 0x00640001 | up, 0x64, .release, &none, &idle, true));
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0x7C, 0x00640001, 0x64, .press, &none, &idle, true));
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0x7C, 0x00640001 | up, 0x64, .release, &none, &idle, true));
 }
 
 test "win32: a key's record carries the character Windows gave it" {
