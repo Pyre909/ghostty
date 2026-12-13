@@ -300,7 +300,7 @@ pub const Keyboard = struct {
     /// The keys whose press a leader held back in `sequence_queued`. The
     /// release of one is held back with it, so that it is not written
     /// ahead of its press, or without it if the sequence drops the press.
-    sequence_keys: std.EnumSet(input.Key) = .empty,
+    sequence_keys: Keys = .{},
 
     /// The keys whose press was never written: a binding consumed it, or
     /// a sequence dropped it. Their release is not written either. A key
@@ -312,7 +312,53 @@ pub const Keyboard = struct {
     /// first. It did not matter while a release encoded to nothing
     /// without the Kitty protocol's event reports; in win32-input-mode
     /// every release encodes.
-    unwritten_keys: std.EnumSet(input.Key) = .empty,
+    unwritten_keys: Keys = .{},
+
+    /// A set of keys, by what tells one key from another: its name, or
+    /// for a key the apprt cannot name, the key code of the Windows key
+    /// record it has. Injected text is such a key there, and its
+    /// release encodes like any other in win32-input-mode. A key with
+    /// neither is in no set: nothing tells its release from that of
+    /// another such key.
+    const Keys = struct {
+        named: std.EnumSet(input.Key) = .empty,
+        records: Records = if (has_records) .empty else {},
+
+        const has_records = builtin.target.os.tag == .windows;
+        const Records = if (has_records) std.bit_set.Static(256) else void;
+
+        /// The key code `event` is known by if it has no name.
+        fn recordKey(event: input.KeyEvent) ?u8 {
+            if (comptime !has_records) return null;
+            if (event.key != .unidentified) return null;
+            const record = event.win32_record orelse return null;
+            return std.math.cast(u8, record.virtual_key);
+        }
+
+        fn insert(self: *Keys, event: input.KeyEvent) void {
+            if (event.key != .unidentified) return self.named.insert(event.key);
+            if (comptime !has_records) return;
+            if (recordKey(event)) |vk| self.records.set(vk);
+        }
+
+        fn remove(self: *Keys, event: input.KeyEvent) void {
+            if (event.key != .unidentified) return self.named.remove(event.key);
+            if (comptime !has_records) return;
+            if (recordKey(event)) |vk| self.records.unset(vk);
+        }
+
+        fn contains(self: *const Keys, event: input.KeyEvent) bool {
+            if (event.key != .unidentified) return self.named.contains(event.key);
+            if (comptime !has_records) return false;
+            const vk = recordKey(event) orelse return false;
+            return self.records.isSet(vk);
+        }
+
+        fn setUnion(self: *Keys, other: Keys) void {
+            self.named.setUnion(other.named);
+            if (comptime has_records) self.records.setUnion(other.records);
+        }
+    };
 
     /// What to do with a key release, given the presses before it.
     const Release = enum {
@@ -325,32 +371,38 @@ pub const Keyboard = struct {
     };
 
     fn release(self: *const Keyboard, event: input.KeyEvent) Release {
-        if (self.last_trigger) |last| {
-            // We don't reset the last trigger on release because
-            // an apprt may send multiple release events for a single
-            // press event.
-            if (last == event.bindingHash()) return .drop;
+        // The hash has nothing of a key without a name but its
+        // modifiers, so the one of the last press a binding consumed
+        // would also match the release of every other such key, whose
+        // press was written. For one known by its record the sets
+        // below decide, which tell it from the others.
+        if (Keys.recordKey(event) == null) {
+            if (self.last_trigger) |last| {
+                // We don't reset the last trigger on release because
+                // an apprt may send multiple release events for a single
+                // press event.
+                if (last == event.bindingHash()) return .drop;
+            }
         }
-        if (event.key == .unidentified) return .write;
-        if (self.sequence_keys.contains(event.key)) return .queue;
-        if (self.unwritten_keys.contains(event.key)) return .drop;
+        if (self.sequence_keys.contains(event)) return .queue;
+        if (self.unwritten_keys.contains(event)) return .drop;
         return .write;
     }
 
-    /// A key was pressed (or repeats). Whatever became of its last
-    /// press, this one is judged anew.
-    fn pressed(self: *Keyboard, key: input.Key) void {
-        self.unwritten_keys.remove(key);
+    /// The key of `event` was pressed (or repeats). Whatever became of
+    /// its last press, this one is judged anew.
+    fn pressed(self: *Keyboard, event: input.KeyEvent) void {
+        self.unwritten_keys.remove(event);
     }
 
-    /// A binding consumed the press of `key`.
-    fn pressConsumed(self: *Keyboard, key: input.Key) void {
-        if (key != .unidentified) self.unwritten_keys.insert(key);
+    /// A binding consumed the press `event`.
+    fn pressConsumed(self: *Keyboard, event: input.KeyEvent) void {
+        self.unwritten_keys.insert(event);
     }
 
-    /// The press of `key` was held back in `sequence_queued`.
-    fn pressQueued(self: *Keyboard, key: input.Key) void {
-        if (key != .unidentified) self.sequence_keys.insert(key);
+    /// The press `event` was held back in `sequence_queued`.
+    fn pressQueued(self: *Keyboard, event: input.KeyEvent) void {
+        self.sequence_keys.insert(event);
     }
 
     /// The key sequence ended and its queued presses were written
@@ -360,7 +412,7 @@ pub const Keyboard = struct {
             .flush => {},
             .drop => self.unwritten_keys.setUnion(self.sequence_keys),
         }
-        self.sequence_keys = .empty;
+        self.sequence_keys = .{};
     }
 };
 
@@ -3152,7 +3204,7 @@ fn maybeHandleBinding(
         },
 
         // Carry on processing.
-        .press, .repeat => self.keyboard.pressed(event.key),
+        .press, .repeat => self.keyboard.pressed(event),
     }
 
     // Find an entry in the keybind set that matches our event.
@@ -3221,7 +3273,7 @@ fn maybeHandleBinding(
                     req.deinit();
                     return err;
                 };
-                self.keyboard.pressQueued(event.key);
+                self.keyboard.pressQueued(event);
             }
 
             // Setup the next set we'll look at only after all fallible work.
@@ -3342,7 +3394,7 @@ fn maybeHandleBinding(
 
         // Store our last trigger so we don't encode the release event
         self.keyboard.last_trigger = event.bindingHash();
-        self.keyboard.pressConsumed(event.key);
+        self.keyboard.pressConsumed(event);
 
         if (insp_ev) |ev| {
             ev.binding = self.alloc.dupe(
@@ -6939,27 +6991,72 @@ test "Keyboard: the release of a press that was not written is not written" {
     const up: input.KeyEvent = .{ .action = .release, .key = .page_up };
 
     // A key nothing consumed is released like any key.
-    keyboard.pressed(.page_up);
+    keyboard.pressed(press);
     try testing.expectEqual(.write, keyboard.release(up));
 
     // A binding consumed Shift+PageUp and Shift was let go first: the
     // release has other modifiers than the press, and is still dropped,
     // each time it is sent.
-    keyboard.pressed(.page_up);
+    keyboard.pressed(press);
     keyboard.last_trigger = press.bindingHash();
-    keyboard.pressConsumed(.page_up);
+    keyboard.pressConsumed(press);
     try testing.expectEqual(.drop, keyboard.release(up));
     try testing.expectEqual(.drop, keyboard.release(up));
     try testing.expectEqual(.write, keyboard.release(.{ .action = .release, .key = .key_a }));
 
     // Pressed again with nothing consuming it, it is released again.
     keyboard.last_trigger = null;
-    keyboard.pressed(.page_up);
+    keyboard.pressed(press);
     try testing.expectEqual(.write, keyboard.release(up));
 
     // An apprt that cannot name the key is not matched by it.
-    keyboard.pressConsumed(.unidentified);
+    keyboard.pressConsumed(.{});
     try testing.expectEqual(.write, keyboard.release(.{ .action = .release }));
+}
+
+test "Keyboard: a key known by its record alone has its release with its press" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var keyboard: Keyboard = .{};
+
+    // Injected text: no name, and a record whose key code is the same
+    // whatever the character.
+    const g: input.KeyEvent = .{ .utf8 = "g", .win32_record = .{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'g' } };
+    const x: input.KeyEvent = .{ .utf8 = "x", .win32_record = .{ .virtual_key = 0xE7, .scan_code = 0, .unit = 'x' } };
+    var up = x;
+    up.action = .release;
+    up.utf8 = "";
+
+    // A leader holds the press back: the release is held back with it,
+    // and dropped with it when the sequence completes.
+    keyboard.pressed(g);
+    keyboard.pressQueued(g);
+    try testing.expectEqual(.queue, keyboard.release(up));
+    keyboard.sequenceEnded(.drop);
+    try testing.expectEqual(.drop, keyboard.release(up));
+
+    // A binding consumed the press: the release is dropped, with the
+    // modifiers as they were or not.
+    keyboard.pressed(g);
+    keyboard.last_trigger = g.bindingHash();
+    keyboard.pressConsumed(g);
+    try testing.expectEqual(.drop, keyboard.release(up));
+    var shifted = up;
+    shifted.mods.shift = true;
+    try testing.expectEqual(.drop, keyboard.release(shifted));
+
+    // Another character is injected after it and written. Its hash is
+    // the consumed one's, and its release is written all the same.
+    try testing.expectEqual(g.bindingHash(), x.bindingHash());
+    keyboard.pressed(x);
+    try testing.expectEqual(.write, keyboard.release(up));
+
+    // A key with another key code is another key.
+    keyboard.pressConsumed(x);
+    var other = up;
+    other.win32_record.?.virtual_key = 0xFF;
+    try testing.expectEqual(.write, keyboard.release(other));
+    try testing.expectEqual(.drop, keyboard.release(up));
 }
 
 test "Keyboard: a leader's release stays with its press" {
@@ -6968,8 +7065,9 @@ test "Keyboard: a leader's release stays with its press" {
     const up: input.KeyEvent = .{ .action = .release, .key = .key_a };
 
     // While the press is held back, so is the release.
-    keyboard.pressed(.key_a);
-    keyboard.pressQueued(.key_a);
+    const down: input.KeyEvent = .{ .key = .key_a };
+    keyboard.pressed(down);
+    keyboard.pressQueued(down);
     try testing.expectEqual(.queue, keyboard.release(up));
     try testing.expectEqual(.write, keyboard.release(.{ .action = .release, .key = .control_left }));
 
@@ -6980,11 +7078,11 @@ test "Keyboard: a leader's release stays with its press" {
 
     // The sequence completed and its presses were dropped: so is a
     // release that comes after, until the key is pressed again.
-    keyboard.pressed(.key_a);
-    keyboard.pressQueued(.key_a);
+    keyboard.pressed(down);
+    keyboard.pressQueued(down);
     keyboard.sequenceEnded(.drop);
     try testing.expectEqual(.drop, keyboard.release(up));
-    keyboard.pressed(.key_a);
+    keyboard.pressed(down);
     try testing.expectEqual(.write, keyboard.release(up));
 }
 
