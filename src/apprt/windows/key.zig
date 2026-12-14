@@ -720,6 +720,24 @@ test "win32: a key record's release has the character of the state then" {
     try std.testing.expect(!typedUnits('A', 0x1E, &Keys.state(&.{}, &.{}), us).dead);
 }
 
+test "win32: the character messages Windows marks" {
+    const testing = std.testing;
+
+    // lParams of character messages as Windows posted them, measured
+    // on Windows 11. Enter after a German dead circumflex: the accent,
+    // then Enter's own character.
+    try testing.expect(isFakeMessage(0x021C0001));
+    try testing.expect(!isFakeMessage(0x001C0001));
+    // The Arabic key that types lam and alef, and the ADLaM key whose
+    // letter is a surrogate pair.
+    try testing.expect(isFakeMessage(0x02300001));
+    try testing.expect(!isFakeMessage(0x00300001));
+    try testing.expect(isFakeMessage(0x02100001));
+    try testing.expect(!isFakeMessage(0x00100001));
+    // The dead circumflex's own dead character.
+    try testing.expect(!isFakeMessage(0x00290001));
+}
+
 test "win32: a dead key with nothing waiting types its accent alone" {
     const testing = std.testing;
 
