@@ -3616,6 +3616,8 @@ pub const Surface = struct {
     ///   - a key injected with neither a scan code nor a character,
     ///     whose key code the layout has no scan code for.
     ///   - injected text whose press brought no character.
+    ///   - a key message with `fake_message` that brought no character
+    ///     (`ownRecord`).
     ///   - the release of each of those.
     ///   - any key while the key state cannot be read (`keyEvent`).
     ///   - what is not from a key message of its own: a character that
