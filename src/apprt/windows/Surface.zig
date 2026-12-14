@@ -3398,7 +3398,11 @@ pub const Surface = struct {
         if (action != .release) {
             text.collect(self.hwnd);
             if (state) |held| {
-                if (!is_packet) accent = text.takeFlushed(typedUnits(vk, scan, held).slice());
+                // The layout is asked only for a text that can have
+                // such an accent, which nearly none has.
+                if (!is_packet and text.mayHaveFlushed()) {
+                    accent = text.takeFlushed(typedUnits(vk, scan, held).slice());
+                }
             }
             accent.finish(&self.high_surrogate);
             text.finish(&self.high_surrogate);
@@ -4790,6 +4794,7 @@ pub const Surface = struct {
         /// Before `finish`, which each of the two then needs.
         fn takeFlushed(self: *Text, own: []const u16) Text {
             var flushed: Text = .{};
+            if (!self.mayHaveFlushed()) return flushed;
             const len = self.units_len;
             if (own.len == 0 or own.len >= len) return flushed;
             const n = len - own.len;
@@ -4812,6 +4817,13 @@ pub const Surface = struct {
             }
             self.* = rest;
             return flushed;
+        }
+
+        /// Whether `takeFlushed` can take anything, whatever the key
+        /// types now: there is a unit in front of another, and it came
+        /// as an accent that did not combine does.
+        fn mayHaveFlushed(self: *const Text) bool {
+            return self.units_len >= 2 and self.more.isSet(0) and !self.dead.isSet(0);
         }
 
         /// Add the character message `msg`, whose wParam is `unit`.
@@ -5553,6 +5565,7 @@ test "win32: an accent that did not combine is taken out of the key's text" {
     // Enter after a dead key: the accent, then Enter's own character.
     var carry: ?u16 = null;
     var enter = make(&.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 0x0D, 0 } });
+    try testing.expect(enter.mayHaveFlushed());
     var accent = enter.takeFlushed(&.{0x0D});
     accent.finish(&carry);
     enter.finish(&carry);
@@ -5623,6 +5636,10 @@ test "win32: an accent that did not combine is taken out of the key's text" {
     for (whole) |case| {
         var text = make(case[0]);
         const before = text;
+        // Only a text with a marked character in front of another can
+        // have such an accent, and the layout is asked for no other.
+        const can = case[0].len >= 2 and case[0][0][0] == win32.WM_CHAR and case[0][0][2] == more;
+        try testing.expectEqual(can, text.mayHaveFlushed());
         try testing.expectEqual(0, text.takeFlushed(case[1]).units_len);
         try testing.expectEqual(before.units_len, text.units_len);
         try testing.expectEqualSlices(u16, before.units[0..before.units_len], text.units[0..text.units_len]);
