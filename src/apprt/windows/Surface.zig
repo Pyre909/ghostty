@@ -4799,6 +4799,9 @@ pub const Surface = struct {
         /// (`more`), as such an accent does. A key that types two
         /// letters has them both in `own`, and an accent that did
         /// combine left one character that is not the key's own.
+        /// Nor is anything taken from a text with a dead character:
+        /// measured, that is the one character message of its key,
+        /// also where one dead key follows another.
         /// Before `finish`, which each of the two then needs.
         fn takeFlushed(self: *Text, own: []const u16) Text {
             var flushed: Text = .{};
@@ -4808,7 +4811,7 @@ pub const Surface = struct {
             const n = len - own.len;
             if (!std.mem.eql(u16, self.units[n..len], own)) return flushed;
             for (0..n) |i| {
-                if (self.dead.isSet(i) or !self.more.isSet(i)) return flushed;
+                if (!self.more.isSet(i)) return flushed;
             }
 
             // The messages of one key message are all system characters
@@ -4819,8 +4822,6 @@ pub const Surface = struct {
                 const to = if (i < n) &flushed else &rest;
                 to.units[to.units_len] = self.units[i];
                 to.more.setValue(to.units_len, self.more.isSet(i));
-                to.dead.setValue(to.units_len, self.dead.isSet(i));
-                if (self.dead.isSet(i)) to.composing = true;
                 to.units_len += 1;
             }
             self.* = rest;
@@ -4828,10 +4829,11 @@ pub const Surface = struct {
         }
 
         /// Whether `takeFlushed` can take anything, whatever the key
-        /// types now: there is a unit in front of another, and it came
-        /// as an accent that did not combine does.
+        /// types now: there is a unit in front of another, it came as
+        /// an accent that did not combine does, and none is a dead
+        /// character.
         fn mayHaveFlushed(self: *const Text) bool {
-            return self.units_len >= 2 and self.more.isSet(0) and !self.dead.isSet(0);
+            return self.units_len >= 2 and self.more.isSet(0) and !self.composing;
         }
 
         /// Add the character message `msg`, whose wParam is `unit`.
@@ -5625,16 +5627,18 @@ test "win32: an accent that did not combine is taken out of the key's text" {
         // text that does not end with what the key types.
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'y'} },
         // a character in front that Windows did not mark as one of
-        // several, or that is a dead character.
+        // several, and a text with a dead character, in front or
+        // behind.
         .{ &.{ .{ win32.WM_CHAR, '^', 0 }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
         .{ &.{ .{ win32.WM_DEADCHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
+        .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_DEADCHAR, 0xB4, 0 } }, &.{0xB4} },
     };
     for (whole) |case| {
         var text = make(case[0]);
         const before = text;
         // Only a text with a marked character in front of another can
         // have such an accent, and the layout is asked for no other.
-        const can = case[0].len >= 2 and case[0][0][0] == win32.WM_CHAR and case[0][0][2] == more;
+        const can = case[0].len >= 2 and case[0][0][2] == more and !before.composing;
         try testing.expectEqual(can, text.mayHaveFlushed());
         try testing.expectEqual(0, text.takeFlushed(case[1]).units_len);
         try testing.expectEqual(before.units_len, text.units_len);
