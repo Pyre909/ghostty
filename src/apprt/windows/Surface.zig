@@ -5714,6 +5714,13 @@ test "win32: a key message's record" {
     try testing.expectEqual('A', down.unit);
     try testing.expectEqual(0x10, down.control_key_state);
     try testing.expectEqual(2, down.repeat_count);
+    // Held, it repeats, and each repeat has the character like the
+    // press.
+    const held_down: win32.LPARAM = 0x40000000;
+    const repeated = records.forMessage(win32.WM_KEYDOWN, 'A', a_down | held_down, 0x1E, .repeat, &a, &shift).own().?;
+    try testing.expectEqual('A', repeated.unit);
+    try testing.expectEqual(0x1E, repeated.scan_code);
+    try testing.expectEqual(2, repeated.repeat_count);
     try testing.expectEqual('A', records.forMessage(win32.WM_KEYUP, 'A', a_down | up, 0x1E, .release, &none, &shift).own().?.unit);
 
     // Alt+F: the press has the character and the release has none.
@@ -5831,6 +5838,12 @@ test "win32: a key message's record" {
     // one: the last press settles it, and the release has none.
     try testing.expectEqual('a', records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &lower, &idle).own().?.unit);
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle).own());
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle).own());
+    // A repeat settles it as a press does: pressed without a record
+    // and repeated with one, it is released with one.
+    try testing.expectEqual(null, records.forMessage(win32.WM_KEYDOWN, 0xFF, 1, no_scan, .press, &none, &idle).own());
+    try testing.expectEqual('a', records.forMessage(win32.WM_KEYDOWN, 0xFF, 1 | held_down, no_scan, .repeat, &lower, &idle).own().?.unit);
+    try testing.expect(records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle).own() != null);
     try testing.expectEqual(null, records.forMessage(win32.WM_KEYUP, 0xFF, 1 | up, no_scan, .release, &none, &idle).own());
 
     // Injected text is VK_PACKET with no scan code, a press and a
