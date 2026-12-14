@@ -3659,6 +3659,14 @@ pub const Surface = struct {
 
         const Records = input.KeyEvent.Win32Records;
 
+        comptime {
+            // A key message's records all fit: one for each unit of its
+            // text (`pressed`), and AltGr's Left Ctrl in front
+            // (`afterAltGrCtrl`). A release has fewer (`TypedUnits`).
+            std.debug.assert(Text.max_units + 1 <= Records.max);
+            std.debug.assert(@typeInfo(@FieldType(TypedUnits, "units")).array.len <= Text.max_units);
+        }
+
         /// Keep the record of the key message `vk` and `lparam` are
         /// of, which is AltGr's Left Ctrl (`isAltGrFakeCtrl`), for the
         /// Right Alt message behind it. `state` is the key state as of

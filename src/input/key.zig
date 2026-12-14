@@ -111,9 +111,14 @@ pub const KeyEvent = struct {
         items: [max]Win32Record = @splat(.{ .virtual_key = 0, .scan_code = 0 }),
         len: u8 = 0,
 
-        /// More than one key message brings.
-        pub const max = 8;
+        /// The most records one event holds: what the Windows runtime
+        /// can make for one key message, which checks this at compile
+        /// time. It keeps up to 16 UTF-16 units of the text a key
+        /// message brings and makes a record of each, and the Right Alt
+        /// of AltGr has one more in front, its Left Ctrl's.
+        pub const max = 17;
 
+        /// The records of an event that has the one `record`.
         pub fn one(record: Win32Record) Win32Records {
             var result: Win32Records = .{};
             result.append(record);
@@ -131,6 +136,7 @@ pub const KeyEvent = struct {
             self.len += 1;
         }
 
+        /// The records, in the order they are sent.
         pub fn slice(self: *const Win32Records) []const Win32Record {
             return self.items[0..self.len];
         }
