@@ -1125,6 +1125,9 @@ test "win32: a removed toast's click handler is taken off and its object release
 /// fails.
 const TestSystemNotifier = extern struct {
     vtable: *const IToastNotifier.VTable = &test_vtable,
+    /// Where `TestNotification`'s IUnknown slots, which this shares, count
+    /// them.
+    refs: ULONG = 1,
     shows: u32 = 0,
     fail: bool = false,
 
@@ -1223,6 +1226,9 @@ test "win32: removing a toast or a group takes its click handlers off" {
     // The system's history, which only counts what it is asked.
     const History = extern struct {
         vtable: *const IToastNotificationHistory.VTable = &history_vtable,
+        /// Where `TestNotification`'s IUnknown slots, which this shares,
+        /// count them.
+        refs: ULONG = 1,
         tags: u32 = 0,
         groups: u32 = 0,
 
@@ -1261,19 +1267,21 @@ test "win32: removing a toast or a group takes its click handlers off" {
     };
 
     var history: History = .{};
-    const id = try String.init(std.unicode.utf8ToUtf16LeStringLiteral("test"));
-    defer id.deinit();
-    // Its notifier and its factory are only for showing.
+    // Its notifier and its factory are only released here; any object
+    // stands in for the factory.
+    var system: TestSystemNotifier = .{};
+    var factory: TestNotification = .{};
     var t: Toasts = .{
         .alloc = alloc,
-        .app_id = id,
-        .notifier = undefined,
+        .app_id = try String.init(std.unicode.utf8ToUtf16LeStringLiteral("test")),
+        .notifier = @ptrCast(&system),
         .history = @ptrCast(&history),
-        .factory = undefined,
+        .factory = @ptrCast(&factory),
         .hwnd = win32.HWND_MESSAGE,
         .message = 0,
     };
-    defer t.shown.deinit(alloc);
+    var ended = false;
+    defer if (!ended) t.deinit();
     var toasts: [4]TestNotification = @splat(.{});
     for (&toasts, [_][2]u64{ .{ 7, 1 }, .{ 7, 2 }, .{ 9, 3 }, .{ 11, 4 } }) |*n, at| {
         try t.shown.reserve(alloc);
@@ -1305,6 +1313,17 @@ test "win32: removing a toast or a group takes its click handlers off" {
     try testing.expectEqual(0, toasts[3].removes);
     try testing.expectEqual(1, toasts[3].refs);
     try testing.expectEqual(1, t.shown.entries.items.len);
+
+    // The notifier's end: what is still kept goes the same way, and then
+    // the system's objects.
+    ended = true;
+    t.deinit();
+    try testing.expectEqual(1, toasts[3].removes);
+    try testing.expectEqual(0, toasts[3].refs);
+    try testing.expectEqual(0, system.refs);
+    try testing.expectEqual(0, history.refs);
+    try testing.expectEqual(0, factory.refs);
+    try testing.expectEqual(0, factory.removes);
 }
 
 test "win32: a toast's click handler counts references and posts its group" {
