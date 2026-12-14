@@ -5632,6 +5632,8 @@ test "win32: an accent that did not combine is taken out of the key's text" {
         .{ &.{ .{ win32.WM_CHAR, '^', 0 }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
         .{ &.{ .{ win32.WM_DEADCHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'x'} },
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_DEADCHAR, 0xB4, 0 } }, &.{0xB4} },
+        // a second character in front that is not marked.
+        .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 }, .{ win32.WM_CHAR, 'y', 0 } }, &.{'y'} },
     };
     for (whole) |case| {
         var text = make(case[0]);
