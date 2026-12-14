@@ -167,7 +167,7 @@ const IToastNotification = extern struct {
         add_Dismissed: Slot,
         remove_Dismissed: Slot,
         add_Activated: *const fn (*IToastNotification, *Activated, *EventToken) callconv(.winapi) HRESULT,
-        remove_Activated: Slot,
+        remove_Activated: *const fn (*IToastNotification, EventToken) callconv(.winapi) HRESULT,
         add_Failed: Slot,
         remove_Failed: Slot,
     };
@@ -258,9 +258,10 @@ pub const Activated = extern struct {
         Invoke: *const fn (*Activated, ?*IToastNotification, ?*anyopaque) callconv(.winapi) HRESULT,
     };
 
-    /// The process's own, thread-safe, rather than the app's: the Activated
-    /// registration is never removed, so Windows may release the handler on
-    /// any thread at any time, after the app and its allocator are gone.
+    /// The process's own, thread-safe, rather than the app's: Windows holds
+    /// the handler as well, and nothing here says on which thread it lets
+    /// it go, or that it has by the time the app and its allocator are
+    /// gone.
     const alloc = std.heap.smp_allocator;
 
     const handler_vtable: VTable = .{
@@ -592,6 +593,92 @@ pub const TestNotifier = struct {
     }
 };
 
+/// The toasts shown and not yet removed by Ghostty, each with the
+/// registration of its click handler (`Activated`), which is taken off
+/// when Ghostty removes the toast or ends.
+///
+/// Windows keeps a toast's object while a handler is registered on it:
+/// measured, with the registration left, every one outlived its toast's
+/// removal for as long as the process ran, and one whose toast was still
+/// shown when the session ended left blocks that Windows' notification
+/// library had not freed when it was unloaded. With the handler taken off
+/// and this reference dropped, the object goes at once.
+///
+/// A toast the user dismisses is not known here: its entry stays until
+/// Ghostty would have removed the toast, which for a terminal's is when
+/// it lapses or the terminal gains the focus or closes
+/// (`DesktopNotifications`).
+const Shown = struct {
+    entries: std.ArrayList(Entry) = .empty,
+
+    const Entry = struct {
+        /// One reference, the entry's.
+        notification: *IToastNotification,
+        token: EventToken,
+        group: u64,
+        tag: u64,
+
+        /// Take the click handler off. The toast itself, if it is still
+        /// shown, stays.
+        fn unregister(self: Entry) void {
+            win32.checkHr(
+                self.notification.vtable.remove_Activated(self.notification, self.token),
+                error.ToastFailed,
+                "toast: remove_Activated",
+            ) catch {};
+        }
+    };
+
+    /// Which toasts `drop` is for.
+    const Which = union(enum) {
+        all,
+        group: u64,
+        one: struct { group: u64, tag: u64 },
+
+        fn has(self: Which, entry: Entry) bool {
+            return switch (self) {
+                .all => true,
+                .group => |group| entry.group == group,
+                .one => |one| entry.group == one.group and entry.tag == one.tag,
+            };
+        }
+    };
+
+    fn deinit(self: *Shown, alloc: Allocator) void {
+        self.drop(.all);
+        self.entries.deinit(alloc);
+    }
+
+    /// Room for one more entry, so that `keep` cannot fail once the toast
+    /// is shown.
+    fn reserve(self: *Shown, alloc: Allocator) Allocator.Error!void {
+        try self.entries.ensureUnusedCapacity(alloc, 1);
+    }
+
+    /// Takes `entry`'s reference (`reserve` first).
+    fn keep(self: *Shown, entry: Entry) void {
+        self.entries.appendAssumeCapacity(entry);
+    }
+
+    /// Take the click handler off each of `which` and let the toast's
+    /// object go. Its calls are answered while a message another process
+    /// sent is handled (measured in WM_ENDSESSION), where one out of the
+    /// process is refused (`Notifier.removeGroupsOnThread`).
+    fn drop(self: *Shown, which: Which) void {
+        var i: usize = 0;
+        while (i < self.entries.items.len) {
+            const entry = self.entries.items[i];
+            if (!which.has(entry)) {
+                i += 1;
+                continue;
+            }
+            _ = self.entries.swapRemove(i);
+            entry.unregister();
+            release(entry.notification);
+        }
+    }
+};
+
 /// The system's notifications for one app ID. Its methods run on the UI
 /// thread, a single-threaded apartment (`App.init`).
 pub const Toasts = struct {
@@ -603,6 +690,7 @@ pub const Toasts = struct {
     /// Where a click is posted, as `message` (`Activated`).
     hwnd: HWND,
     message: u32,
+    shown: Shown = .{},
 
     pub fn init(alloc: Allocator, id_utf8: []const u8, hwnd: HWND, message: u32) !Toasts {
         var buf: [256]u16 = undefined;
@@ -636,6 +724,7 @@ pub const Toasts = struct {
     }
 
     pub fn deinit(self: *Toasts) void {
+        self.shown.deinit(self.alloc);
         release(self.factory);
         release(self.history);
         release(self.notifier);
@@ -689,7 +778,8 @@ pub const Toasts = struct {
             &notification,
         ), error.ToastFailed, "toast: CreateToastNotification");
         const toast_notification = notification orelse return error.ToastFailed;
-        defer release(toast_notification);
+        // Kept in `shown` once the toast is.
+        errdefer release(toast_notification);
 
         const tagged = try query(toast_notification, IToastNotification2);
         defer release(tagged);
@@ -700,16 +790,34 @@ pub const Toasts = struct {
         try win32.checkHr(tagged.vtable.put_Tag(tagged, tag.handle), error.ToastFailed, "toast: put_Tag");
         try win32.checkHr(tagged.vtable.put_Group(tagged, group.handle), error.ToastFailed, "toast: put_Group");
 
-        const handler = try Activated.create(self.hwnd, self.message, toast.group);
+        try self.showKept(toast_notification, toast.group, toast.tag);
+    }
+
+    /// Show `notification`, a click on which posts `group`, and keep it
+    /// with the registration of its click handler (`Shown`), which takes
+    /// the caller's reference; if it cannot be shown, nothing is left
+    /// registered on it and the reference stays the caller's.
+    fn showKept(self: *Toasts, notification: *IToastNotification, group: u64, tag: u64) !void {
+        try self.shown.reserve(self.alloc);
+        const handler = try Activated.create(self.hwnd, self.message, group);
         defer _ = Activated.releaseRef(handler);
         var token: EventToken = undefined;
-        try win32.checkHr(toast_notification.vtable.add_Activated(toast_notification, handler, &token), error.ToastFailed, "toast: add_Activated");
+        try win32.checkHr(notification.vtable.add_Activated(notification, handler, &token), error.ToastFailed, "toast: add_Activated");
+        const entry: Shown.Entry = .{
+            .notification = notification,
+            .token = token,
+            .group = group,
+            .tag = tag,
+        };
+        errdefer entry.unregister();
 
-        try win32.checkHr(self.notifier.vtable.Show(self.notifier, toast_notification), error.ToastFailed, "toast: Show");
+        try win32.checkHr(self.notifier.vtable.Show(self.notifier, notification), error.ToastFailed, "toast: Show");
+        self.shown.keep(entry);
     }
 
     fn removeOpaque(ptr: *anyopaque, group: u64, tag: u64) void {
         const self: *Toasts = @ptrCast(@alignCast(ptr));
+        self.shown.drop(.{ .one = .{ .group = group, .tag = tag } });
         const t = String.decimal(tag) catch return;
         defer t.deinit();
         const g = String.decimal(group) catch return;
@@ -719,6 +827,7 @@ pub const Toasts = struct {
 
     fn removeGroupOpaque(ptr: *anyopaque, group: u64) void {
         const self: *Toasts = @ptrCast(@alignCast(ptr));
+        self.shown.drop(.{ .group = group });
         const g = String.decimal(group) catch return;
         defer g.deinit();
         win32.checkHr(self.history.vtable.RemoveGroupWithId(self.history, g.handle, self.app_id.handle), error.ToastFailed, "toast: RemoveGroupWithId") catch {};
@@ -726,6 +835,12 @@ pub const Toasts = struct {
 
     fn removeGroupsOnThreadOpaque(ptr: *anyopaque, groups: []const u64) Removal {
         const self: *Toasts = @ptrCast(@alignCast(ptr));
+        // The click handlers go here, on the thread that registered them:
+        // only the toasts' removal, a call out of the process, is the
+        // other thread's.
+        for (groups) |group| self.shown.drop(.{ .group = group });
+        // A test stops here: the thread calls the system.
+        if (builtin.is_test) return .{};
         // The thread reads `app_id`, which lives until `deinit`, and
         // `groups`, which the caller keeps until the join.
         const thread = std.Thread.spawn(internal_os.thread_config, removeGroupsWith, .{ self.app_id.handle, groups }) catch |err| {
@@ -784,6 +899,7 @@ test "win32: the toast interfaces have the SDK's slots" {
     try testing.expectEqual(6 * p, @offsetOf(IToastNotifier.VTable, "Show"));
     try testing.expectEqual(6 * p, @offsetOf(IToastNotificationFactory.VTable, "CreateToastNotification"));
     try testing.expectEqual(11 * p, @offsetOf(IToastNotification.VTable, "add_Activated"));
+    try testing.expectEqual(12 * p, @offsetOf(IToastNotification.VTable, "remove_Activated"));
     try testing.expectEqual(6 * p, @offsetOf(IToastNotification2.VTable, "put_Tag"));
     try testing.expectEqual(8 * p, @offsetOf(IToastNotification2.VTable, "put_Group"));
     try testing.expectEqual(6 * p, @offsetOf(IXmlDocumentIO.VTable, "LoadXml"));
@@ -870,6 +986,325 @@ test "win32: a toast's group gets through a message's two parameters" {
         const message = groupMessage(group);
         try std.testing.expectEqual(group, messageGroup(message[0], message[1]));
     }
+}
+
+/// For tests: a toast's object, which keeps what is asked of it.
+const TestNotification = extern struct {
+    vtable: *const IToastNotification.VTable = &test_vtable,
+    refs: ULONG = 1,
+    /// `remove_Activated`'s calls, the token of the last, and the
+    /// references held during it.
+    removes: u32 = 0,
+    token: i64 = 0,
+    refs_at_remove: ULONG = 0,
+    /// Fail `remove_Activated`.
+    fail: bool = false,
+    /// `add_Activated`'s calls, which give `added` as the token, or fail.
+    adds: u32 = 0,
+    added: i64 = 0,
+    fail_add: bool = false,
+
+    const unused: Slot = @ptrCast(&unusedSlot);
+    const test_vtable: IToastNotification.VTable = .{
+        .base = .{
+            .base = .{ .QueryInterface = queryInterface, .AddRef = addRef, .Release = releaseRef },
+            .GetIids = unused,
+            .GetRuntimeClassName = unused,
+            .GetTrustLevel = unused,
+        },
+        .get_Content = unused,
+        .put_ExpirationTime = unused,
+        .get_ExpirationTime = unused,
+        .add_Dismissed = unused,
+        .remove_Dismissed = unused,
+        .add_Activated = addActivated,
+        .remove_Activated = removeActivated,
+        .add_Failed = unused,
+        .remove_Failed = unused,
+    };
+
+    fn unusedSlot() callconv(.winapi) void {}
+
+    fn queryInterface(_: *com.IUnknown, _: com.REFIID, out: *?*anyopaque) callconv(com.cc) HRESULT {
+        out.* = null;
+        return win32.E_NOINTERFACE;
+    }
+
+    fn addRef(u: *com.IUnknown) callconv(com.cc) ULONG {
+        const self: *TestNotification = @ptrCast(@alignCast(u));
+        self.refs += 1;
+        return self.refs;
+    }
+
+    fn releaseRef(u: *com.IUnknown) callconv(com.cc) ULONG {
+        const self: *TestNotification = @ptrCast(@alignCast(u));
+        self.refs -= 1;
+        return self.refs;
+    }
+
+    fn addActivated(n: *IToastNotification, _: *Activated, token: *EventToken) callconv(.winapi) HRESULT {
+        const self: *TestNotification = @ptrCast(@alignCast(n));
+        self.adds += 1;
+        if (self.fail_add) return win32.E_FAIL;
+        token.* = .{ .value = self.added };
+        return win32.S_OK;
+    }
+
+    fn removeActivated(n: *IToastNotification, token: EventToken) callconv(.winapi) HRESULT {
+        const self: *TestNotification = @ptrCast(@alignCast(n));
+        self.removes += 1;
+        self.token = token.value;
+        self.refs_at_remove = self.refs;
+        return if (self.fail) win32.E_FAIL else win32.S_OK;
+    }
+
+    /// The entry `Toasts.show` keeps for it, with the reference it has.
+    fn entry(self: *TestNotification, group: u64, tag: u64) Shown.Entry {
+        return .{
+            .notification = @ptrCast(self),
+            .token = .{ .value = @intCast(100 * group + tag) },
+            .group = group,
+            .tag = tag,
+        };
+    }
+};
+
+test "win32: a removed toast's click handler is taken off and its object released" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Two toasts of one group, one of another, one of the app's.
+    var toasts: [4]TestNotification = @splat(.{});
+    var shown: Shown = .{};
+    defer shown.deinit(alloc);
+    for (&toasts, [_][2]u64{ .{ 7, 1 }, .{ 7, 2 }, .{ 9, 3 }, .{ 0, 4 } }) |*t, id| {
+        try shown.reserve(alloc);
+        shown.keep(t.entry(id[0], id[1]));
+    }
+
+    // One toast: its handler goes, by its own token and while the object
+    // is still held, and then the object. Another group's toast of the
+    // same tag is not it.
+    shown.drop(.{ .one = .{ .group = 9, .tag = 1 } });
+    try testing.expectEqual(4, shown.entries.items.len);
+    shown.drop(.{ .one = .{ .group = 7, .tag = 1 } });
+    try testing.expectEqual(3, shown.entries.items.len);
+    try testing.expectEqual(1, toasts[0].removes);
+    try testing.expectEqual(701, toasts[0].token);
+    try testing.expectEqual(1, toasts[0].refs_at_remove);
+    try testing.expectEqual(0, toasts[0].refs);
+    for (toasts[1..]) |t| {
+        try testing.expectEqual(0, t.removes);
+        try testing.expectEqual(1, t.refs);
+    }
+
+    // A group: what is left of it, and no other's. One whose handler
+    // cannot be taken off is released all the same.
+    toasts[1].fail = true;
+    shown.drop(.{ .group = 7 });
+    try testing.expectEqual(2, shown.entries.items.len);
+    try testing.expectEqual(1, toasts[1].removes);
+    try testing.expectEqual(702, toasts[1].token);
+    try testing.expectEqual(0, toasts[1].refs);
+    try testing.expectEqual(1, toasts[2].refs);
+    try testing.expectEqual(1, toasts[3].refs);
+
+    // Every one, each once: a second time finds none.
+    shown.drop(.all);
+    shown.drop(.all);
+    try testing.expectEqual(0, shown.entries.items.len);
+    for (toasts, [_]i64{ 701, 702, 903, 4 }) |t, token| {
+        try testing.expectEqual(1, t.removes);
+        try testing.expectEqual(token, t.token);
+        try testing.expectEqual(1, t.refs_at_remove);
+        try testing.expectEqual(0, t.refs);
+    }
+}
+
+/// For tests: the system's notifier, which shows what it is given, or
+/// fails.
+const TestSystemNotifier = extern struct {
+    vtable: *const IToastNotifier.VTable = &test_vtable,
+    shows: u32 = 0,
+    fail: bool = false,
+
+    const unused = TestNotification.unused;
+    const test_vtable: IToastNotifier.VTable = .{
+        .base = .{
+            .base = TestNotification.test_vtable.base.base,
+            .GetIids = unused,
+            .GetRuntimeClassName = unused,
+            .GetTrustLevel = unused,
+        },
+        .Show = show,
+        .Hide = unused,
+        .get_Setting = unused,
+        .AddToSchedule = unused,
+        .RemoveFromSchedule = unused,
+        .GetScheduledToastNotifications = unused,
+    };
+
+    fn show(n: *IToastNotifier, _: *IToastNotification) callconv(.winapi) HRESULT {
+        const self: *TestSystemNotifier = @ptrCast(@alignCast(n));
+        self.shows += 1;
+        return if (self.fail) win32.E_FAIL else win32.S_OK;
+    }
+};
+
+test "win32: a shown toast is kept with its click handler's registration" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var system: TestSystemNotifier = .{};
+    const id = try String.init(std.unicode.utf8ToUtf16LeStringLiteral("test"));
+    defer id.deinit();
+    // Its history and its factory are not for this.
+    var t: Toasts = .{
+        .alloc = alloc,
+        .app_id = id,
+        .notifier = @ptrCast(&system),
+        .history = undefined,
+        .factory = undefined,
+        .hwnd = win32.HWND_MESSAGE,
+        .message = 0,
+    };
+    defer t.shown.deinit(alloc);
+
+    // No room to keep it: not shown, and no handler registered.
+    {
+        var failing: testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+        t.alloc = failing.allocator();
+        defer t.alloc = alloc;
+        var unkept: TestNotification = .{};
+        try testing.expectError(error.OutOfMemory, t.showKept(@ptrCast(&unkept), 7, 4));
+        try testing.expectEqual(0, unkept.adds);
+        try testing.expectEqual(0, system.shows);
+        try testing.expectEqual(1, unkept.refs);
+        try testing.expectEqual(0, t.shown.entries.items.len);
+    }
+
+    // Shown: kept, with the token its handler was registered under, which
+    // is what takes the handler off when it goes.
+    var shown: TestNotification = .{ .added = 41 };
+    try t.showKept(@ptrCast(&shown), 7, 1);
+    try testing.expectEqual(1, shown.adds);
+    try testing.expectEqual(1, system.shows);
+    try testing.expectEqual(1, t.shown.entries.items.len);
+    try testing.expectEqual(0, shown.removes);
+    t.shown.drop(.{ .one = .{ .group = 7, .tag = 1 } });
+    try testing.expectEqual(1, shown.removes);
+    try testing.expectEqual(41, shown.token);
+    try testing.expectEqual(0, shown.refs);
+
+    // Not shown: the handler is taken off again, and the object is still
+    // the caller's.
+    system.fail = true;
+    var refused: TestNotification = .{ .added = 42 };
+    try testing.expectError(error.ToastFailed, t.showKept(@ptrCast(&refused), 7, 2));
+    try testing.expectEqual(2, system.shows);
+    try testing.expectEqual(1, refused.removes);
+    try testing.expectEqual(42, refused.token);
+    try testing.expectEqual(1, refused.refs);
+    try testing.expectEqual(0, t.shown.entries.items.len);
+    system.fail = false;
+
+    // No handler registered: not shown, and nothing to take off.
+    var unregistered: TestNotification = .{ .fail_add = true };
+    try testing.expectError(error.ToastFailed, t.showKept(@ptrCast(&unregistered), 7, 3));
+    try testing.expectEqual(2, system.shows);
+    try testing.expectEqual(0, unregistered.removes);
+    try testing.expectEqual(1, unregistered.refs);
+}
+
+test "win32: removing a toast or a group takes its click handlers off" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // The system's history, which only counts what it is asked.
+    const History = extern struct {
+        vtable: *const IToastNotificationHistory.VTable = &history_vtable,
+        tags: u32 = 0,
+        groups: u32 = 0,
+
+        const unused = TestNotification.unused;
+        const history_vtable: IToastNotificationHistory.VTable = .{
+            .base = .{
+                .base = TestNotification.test_vtable.base.base,
+                .GetIids = unused,
+                .GetRuntimeClassName = unused,
+                .GetTrustLevel = unused,
+            },
+            .RemoveGroup = unused,
+            .RemoveGroupWithId = removeGroup,
+            .RemoveGroupedTagWithId = removeTag,
+            .RemoveGroupedTag = unused,
+            .Remove = unused,
+            .Clear = unused,
+            .ClearWithId = clear,
+        };
+
+        fn removeGroup(h: *IToastNotificationHistory, _: HSTRING, _: HSTRING) callconv(.winapi) HRESULT {
+            const self: *@This() = @ptrCast(@alignCast(h));
+            self.groups += 1;
+            return win32.S_OK;
+        }
+
+        fn removeTag(h: *IToastNotificationHistory, _: HSTRING, _: HSTRING, _: HSTRING) callconv(.winapi) HRESULT {
+            const self: *@This() = @ptrCast(@alignCast(h));
+            self.tags += 1;
+            return win32.S_OK;
+        }
+
+        fn clear(_: *IToastNotificationHistory, _: HSTRING) callconv(.winapi) HRESULT {
+            return win32.E_FAIL;
+        }
+    };
+
+    var history: History = .{};
+    const id = try String.init(std.unicode.utf8ToUtf16LeStringLiteral("test"));
+    defer id.deinit();
+    // Its notifier and its factory are only for showing.
+    var t: Toasts = .{
+        .alloc = alloc,
+        .app_id = id,
+        .notifier = undefined,
+        .history = @ptrCast(&history),
+        .factory = undefined,
+        .hwnd = win32.HWND_MESSAGE,
+        .message = 0,
+    };
+    defer t.shown.deinit(alloc);
+    var toasts: [4]TestNotification = @splat(.{});
+    for (&toasts, [_][2]u64{ .{ 7, 1 }, .{ 7, 2 }, .{ 9, 3 }, .{ 11, 4 } }) |*n, at| {
+        try t.shown.reserve(alloc);
+        t.shown.keep(n.entry(at[0], at[1]));
+    }
+    const notifier = t.notifierOf();
+
+    // A lapsed toast: removed from the system, and its handler with it.
+    notifier.remove(7, 2);
+    try testing.expectEqual(1, history.tags);
+    try testing.expectEqual(1, toasts[1].removes);
+    try testing.expectEqual(0, toasts[1].refs);
+    try testing.expectEqual(3, t.shown.entries.items.len);
+
+    // A terminal's toasts, when it gains the focus or closes.
+    notifier.removeGroup(7);
+    try testing.expectEqual(1, history.groups);
+    try testing.expectEqual(1, toasts[0].removes);
+    try testing.expectEqual(0, toasts[0].refs);
+    try testing.expectEqual(0, toasts[2].removes);
+    try testing.expectEqual(1, toasts[2].refs);
+    try testing.expectEqual(2, t.shown.entries.items.len);
+
+    // The session's end: the handlers of the groups named go before the
+    // call returns, whatever the thread then does.
+    notifier.removeGroupsOnThread(&.{9}).join();
+    try testing.expectEqual(1, toasts[2].removes);
+    try testing.expectEqual(0, toasts[2].refs);
+    try testing.expectEqual(0, toasts[3].removes);
+    try testing.expectEqual(1, toasts[3].refs);
+    try testing.expectEqual(1, t.shown.entries.items.len);
 }
 
 test "win32: a toast's click handler counts references and posts its group" {
