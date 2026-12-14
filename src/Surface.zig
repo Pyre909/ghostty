@@ -3718,6 +3718,17 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
         // All our actions will be releases
         pressed_key.action = .release;
 
+        // On Windows none of them is sent as key records
+        // (win32-input-mode). The key's records are its press's, and a
+        // console window of Windows' own tells its program nothing when
+        // it loses the focus with a key held: measured there, the key's
+        // release is reported only if the window has the focus again by
+        // then, and that one comes from the runtime like any release.
+        // Without records these are encoded as they are without the
+        // mode, so a program that asked for the Kitty protocol's
+        // releases is still sent them.
+        if (comptime builtin.target.os.tag == .windows) pressed_key.win32_records = .{};
+
         // Release the full key first
         if (pressed_key.key != .unidentified) {
             assert(self.keyCallback(pressed_key) catch |err| err: {
@@ -3728,11 +3739,6 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
 
         // Release any modifiers if set
         if (pressed_key.mods.empty()) break :unfocused;
-
-        // The records Windows made for the key are that key's alone. A
-        // modifier's release must not be sent as them, so these have
-        // none and are encoded like any event without one.
-        if (comptime builtin.target.os.tag == .windows) pressed_key.win32_records = .{};
 
         // This is kind of nasty comptime meta programming but all we're doing
         // here is going through all the modifiers and if they're set, releasing
