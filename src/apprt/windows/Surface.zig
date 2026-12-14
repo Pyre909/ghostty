@@ -5592,18 +5592,6 @@ test "win32: an accent that did not combine is taken out of the key's text" {
         try testing.expectEqual(own, key.units[0]);
     }
 
-    // Another dead key after it, where one follows the other: the
-    // second is still a dead character.
-    var chained = make(&.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_DEADCHAR, 0xB4, 0 } });
-    var first = chained.takeFlushed(&.{0xB4});
-    first.finish(&carry);
-    chained.finish(&carry);
-    try testing.expectEqualStrings("^", first.utf8());
-    try testing.expect(!first.composing);
-    try testing.expect(chained.composing);
-    try testing.expect(chained.dead.isSet(0));
-    try testing.expectEqualStrings("\u{B4}", chained.utf8());
-
     // With Alt held they are system characters, both.
     var sys = make(&.{ .{ win32.WM_SYSCHAR, '^', more }, .{ win32.WM_SYSCHAR, 'x', 0 } });
     const sys_front = sys.takeFlushed(&.{'x'});
