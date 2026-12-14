@@ -125,6 +125,29 @@ pub fn keyAction(msg: win32.UINT, lparam: win32.LPARAM) input.Action {
     return if ((l >> 30) & 1 != 0) .repeat else .press;
 }
 
+/// lParam bit 25 of a key message or a character message.
+///
+/// Microsoft's pages for these messages list bits 25 to 28 as reserved.
+/// The console host reads this one all the same, and its key records
+/// are what the ones made here are measured against: a character
+/// message with the bit is a "fake character", whose record it gives
+/// no scan code, and a key message with it is AltGr's, which it gives
+/// no record.
+/// Ref: https://github.com/microsoft/terminal/blob/main/src/interactivity/win32/windowio.cpp
+/// (HandleKeyEvent)
+///
+/// Which character messages have it is not said there. Measured on
+/// Windows 11 with a German, an Arabic and an ADLaM layout: of the
+/// character messages one key message brings, each but the last has
+/// it, and a dead character has not.
+pub const fake_message: usize = 0x02000000;
+
+/// Whether the key message or character message `lparam` is of has
+/// `fake_message`.
+pub fn isFakeMessage(lparam: win32.LPARAM) bool {
+    return @as(usize, @bitCast(lparam)) & fake_message != 0;
+}
+
 /// ENHANCED_KEY in a key record's dwControlKeyState (wincon.h): the key
 /// is an extended one.
 pub const enhanced_key: u16 = 0x0100;

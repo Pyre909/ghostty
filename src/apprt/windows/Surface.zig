@@ -42,6 +42,8 @@ const Overrides = @import("Overrides.zig");
 const currentMods = @import("key.zig").currentMods;
 const isAltGrFakeCtrl = @import("key.zig").isAltGrFakeCtrl;
 const enhanced_key = @import("key.zig").enhanced_key;
+const fake_message = @import("key.zig").fake_message;
+const isFakeMessage = @import("key.zig").isFakeMessage;
 const keyAction = @import("key.zig").keyAction;
 const scanCode = @import("key.zig").scanCode;
 const keyFromScan = @import("key.zig").keyFromScan;
@@ -3707,17 +3709,16 @@ pub const Surface = struct {
         /// press had one: it types nothing, and the program was told of
         /// the press.
         ///
-        /// A key message Windows marked as it marks a character that
-        /// is not its key's last (`Text.more_chars`) has none there
-        /// either. Its source says that is AltGr's Left Ctrl; the one
-        /// of an injected Right Alt is not marked, and has a record.
+        /// A key message with `fake_message` has none there either.
+        /// Its source says that is AltGr's Left Ctrl; the one of an
+        /// injected Right Alt is not marked, and has a record.
         fn ownRecord(
             vk: win32.UINT,
             lparam: win32.LPARAM,
             action: input.Action,
             fields: input.KeyEvent.Win32Record,
         ) ?input.KeyEvent.Win32Record {
-            if (@as(usize, @bitCast(lparam)) & Text.more_chars != 0) return null;
+            if (isFakeMessage(lparam)) return null;
             var own = fields;
             if (own.scan_code == 0) {
                 // The layout is asked here, and `scanCode`'s answer is
@@ -4698,11 +4699,11 @@ pub const Surface = struct {
         units: [16]u16 = undefined,
         units_len: usize = 0,
 
-        /// The units whose message Windows marked as not the last of
-        /// its key message (lParam bit 25, which every character
-        /// message of a key but the last has): an accent that was
-        /// waiting and did not combine with the key, the first of two
-        /// letters one key types, the first half of a surrogate pair.
+        /// The units whose message has `fake_message`, which every
+        /// character message of a key message but the last has: an
+        /// accent that was waiting and did not combine with the key,
+        /// the first of two letters one key types, the first half of a
+        /// surrogate pair.
         more: std.bit_set.Static(16) = .empty,
 
         /// The units that came as a dead character.
@@ -4817,13 +4818,9 @@ pub const Surface = struct {
             if (self.units_len == self.units.len) return;
             self.units[self.units_len] = unit;
             self.dead.setValue(self.units_len, dead);
-            self.more.setValue(self.units_len, @as(usize, @bitCast(lparam)) & more_chars != 0);
+            self.more.setValue(self.units_len, isFakeMessage(lparam));
             self.units_len += 1;
         }
-
-        /// lParam bit 25 of a character message: another character
-        /// message of the same key message follows it.
-        const more_chars: usize = 0x02000000;
 
         /// Decode the units, dropping C0 controls and DEL as GTK does
         /// (the GTK `Surface.keyEvent` IM filter): the encoder derives
@@ -5537,7 +5534,7 @@ test "win32: key text drops controls and decodes surrogate pairs" {
 test "win32: an accent that did not combine is taken out of the key's text" {
     const testing = std.testing;
     const Text = Surface.Text;
-    const more: win32.LPARAM = 0x02000000;
+    const more: win32.LPARAM = fake_message;
     const Unit = struct { win32.UINT, u16, win32.LPARAM };
     const make = struct {
         fn text(units: []const Unit) Text {
@@ -5962,7 +5959,7 @@ test "win32: a press has a record for each character message" {
     };
     // What Windows sets in every character message of a key message
     // but the last.
-    const more: win32.LPARAM = 0x02000000;
+    const more: win32.LPARAM = fake_message;
 
     // No message, no record: the key message's own is `forMessage`'s.
     try testing.expectEqual(0, pressed(&.{}, fields).len);
@@ -6029,6 +6026,7 @@ test "win32: AltGr's Left Ctrl has its record in front of the Right Alt's" {
     const Record = input.KeyEvent.Win32Record;
     const up: win32.LPARAM = @bitCast(@as(usize, 0xC0000000));
     const ctrl_msg: win32.LPARAM = 0x001D0001;
+    const fake: win32.LPARAM = fake_message;
     const alt_msg: win32.LPARAM = 0x01380001;
     const alt_scan = scanCode(win32.VK_MENU, alt_msg);
 
@@ -6120,7 +6118,7 @@ test "win32: AltGr's Left Ctrl has its record in front of the Right Alt's" {
     // One Windows marked has no record, as there, and neither has its
     // release. Nor has one whose key state cannot be read.
     keys = .{};
-    keys.ctrlMessage(ctrl_msg | 0x02000000, .press, &ctrl);
+    keys.ctrlMessage(ctrl_msg | fake, .press, &ctrl);
     try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
     keys.ctrlMessage(ctrl_msg | up, .release, &alt);
     try testing.expectEqual(1, keys.message(win32.WM_KEYUP, win32.VK_MENU, alt_msg | up, alt_scan, .release, &idle).len);
@@ -6128,10 +6126,10 @@ test "win32: AltGr's Left Ctrl has its record in front of the Right Alt's" {
     try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, win32.VK_MENU, alt_msg, alt_scan, .press, &both).len);
 
     // Any key message so marked has none, pressed or released.
-    try testing.expectEqual(0, keys.message(win32.WM_KEYDOWN, 0x74, 0x023F0001, 0x3F, .press, &idle).len);
-    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x023F0001 | up, 0x3F, .release, &idle).len);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYDOWN, 0x74, 0x003F0001 | fake, 0x3F, .press, &idle).len);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x003F0001 | fake | up, 0x3F, .release, &idle).len);
     try testing.expectEqual(1, keys.message(win32.WM_KEYDOWN, 0x74, 0x003F0001, 0x3F, .press, &idle).len);
-    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x023F0001 | up, 0x3F, .release, &idle).len);
+    try testing.expectEqual(0, keys.message(win32.WM_KEYUP, 0x74, 0x003F0001 | fake | up, 0x3F, .release, &idle).len);
 }
 
 test "win32: a release has a record for each character the key types then" {
