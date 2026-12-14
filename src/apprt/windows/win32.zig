@@ -53,7 +53,7 @@ pub const HGLOBAL = *anyopaque;
 const SHORT = w.SHORT;
 
 /// Keyboard layout handle. Only ever passed back to user32.
-const HKL = *opaque {};
+pub const HKL = *opaque {};
 
 pub const WNDPROC = *const fn (
     hwnd: HWND,
@@ -1381,6 +1381,9 @@ pub extern "user32" fn SetKeyboardState(key_state: *const [256]BYTE) callconv(.w
 pub extern "kernel32" fn Sleep(ms: DWORD) callconv(.winapi) void;
 pub extern "user32" fn MapVirtualKeyW(code: UINT, map_type: UINT) callconv(.winapi) UINT;
 pub extern "user32" fn GetKeyboardLayout(thread_id: DWORD) callconv(.winapi) ?HKL;
+/// The layouts the session has loaded: up to `count` of them in `list`.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeyboardlayoutlist
+pub extern "user32" fn GetKeyboardLayoutList(count: c_int, list: ?[*]?HKL) callconv(.winapi) c_int;
 /// MapVirtualKeyW on `layout`.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapvirtualkeyexw
 pub extern "user32" fn MapVirtualKeyExW(code: UINT, map_type: UINT, layout: ?HKL) callconv(.winapi) UINT;

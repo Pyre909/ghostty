@@ -395,8 +395,9 @@ pub const TypedUnits = struct {
     }
 };
 
-/// What the key types with `state`, the key state, without changing what
-/// the layout holds: asking does not use a waiting dead key up.
+/// What the key types on `layout` with `state`, the key state, without
+/// changing what the layout holds: asking does not use a waiting dead
+/// key up. A key message's layout is its thread's (GetKeyboardLayout).
 ///
 /// It is what a key's release has in its key records. Windows sends a
 /// console window of its own the release as character messages too,
@@ -410,7 +411,12 @@ pub const TypedUnits = struct {
 /// combine, which for the dead key itself is its accent twice. A key
 /// that types two letters, or one outside the Basic Multilingual Plane,
 /// has two units.
-pub fn typedUnits(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE) TypedUnits {
+pub fn typedUnits(
+    vk: win32.UINT,
+    scan: u32,
+    state: *const [256]win32.BYTE,
+    layout: ?win32.HKL,
+) TypedUnits {
     var result: TypedUnits = .{};
     const n = win32.ToUnicodeEx(
         vk,
@@ -420,7 +426,7 @@ pub fn typedUnits(vk: win32.UINT, scan: u32, state: *const [256]win32.BYTE) Type
         &result.units,
         result.units.len,
         win32.TOUNICODE_NO_STATE_CHANGE,
-        win32.GetKeyboardLayout(0),
+        layout,
     );
     if (n < 0) {
         // A dead key, whose spacing form is the first unit.
@@ -698,19 +704,65 @@ test "win32: a key record's release has the character of the state then" {
     const alt: c_int = @intCast(win32.VK_MENU);
     const caps: c_int = @intCast(win32.VK_CAPITAL);
 
-    try std.testing.expectEqualSlices(u16, &.{'a'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{})).slice());
-    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{ shift, win32.VK_LSHIFT }, &.{})).slice());
-    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{caps})).slice());
-    try std.testing.expectEqualSlices(u16, &.{0x09}, typedUnits('I', 0x17, &Keys.state(&.{ ctrl, win32.VK_LCONTROL }, &.{})).slice());
-    try std.testing.expectEqualSlices(u16, &.{'f'}, typedUnits('F', 0x21, &Keys.state(&.{ alt, win32.VK_LMENU }, &.{})).slice());
-    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0x1C, &Keys.state(&.{}, &.{})).slice());
+    const us = win32.GetKeyboardLayout(0);
+    try std.testing.expectEqualSlices(u16, &.{'a'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{}), us).slice());
+    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{ shift, win32.VK_LSHIFT }, &.{}), us).slice());
+    try std.testing.expectEqualSlices(u16, &.{'A'}, typedUnits('A', 0x1E, &Keys.state(&.{}, &.{caps}), us).slice());
+    try std.testing.expectEqualSlices(u16, &.{0x09}, typedUnits('I', 0x17, &Keys.state(&.{ ctrl, win32.VK_LCONTROL }, &.{}), us).slice());
+    try std.testing.expectEqualSlices(u16, &.{'f'}, typedUnits('F', 0x21, &Keys.state(&.{ alt, win32.VK_LMENU }, &.{}), us).slice());
+    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0x1C, &Keys.state(&.{}, &.{}), us).slice());
     // An extended key's scan code has the up bit ToUnicodeEx reads.
-    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0xE01C, &Keys.state(&.{}, &.{})).slice());
+    try std.testing.expectEqualSlices(u16, &.{0x0D}, typedUnits(0x0D, 0xE01C, &Keys.state(&.{}, &.{}), us).slice());
     // F5 and Left type nothing.
-    try std.testing.expectEqual(0, typedUnits(0x74, 0x3F, &Keys.state(&.{}, &.{})).len);
-    try std.testing.expectEqual(0, typedUnits(0x25, 0xE04B, &Keys.state(&.{}, &.{})).len);
+    try std.testing.expectEqual(0, typedUnits(0x74, 0x3F, &Keys.state(&.{}, &.{}), us).len);
+    try std.testing.expectEqual(0, typedUnits(0x25, 0xE04B, &Keys.state(&.{}, &.{}), us).len);
     // The US layout has no dead key.
-    try std.testing.expect(!typedUnits('A', 0x1E, &Keys.state(&.{}, &.{})).dead);
+    try std.testing.expect(!typedUnits('A', 0x1E, &Keys.state(&.{}, &.{}), us).dead);
+}
+
+test "win32: a dead key with nothing waiting types its accent alone" {
+    const testing = std.testing;
+
+    // A layout that has a dead key, from those the session has. None
+    // is loaded here: a layout a process loads stays in the session
+    // when the process is killed, so a run of this test that crashed
+    // would leave it there. Measured on Windows 11, as are the keys.
+    const Dead = struct { id: u32, vk: win32.UINT, scan: u32, accent: u16 };
+    const known = [_]Dead{
+        // US-International's apostrophe and German's circumflex.
+        .{ .id = 0xF0010409, .vk = 0xDE, .scan = 0x28, .accent = '\'' },
+        .{ .id = 0x04070407, .vk = 0xDC, .scan = 0x29, .accent = '^' },
+    };
+    var list: [64]?win32.HKL = @splat(null);
+    const count: usize = @intCast(@max(0, win32.GetKeyboardLayoutList(list.len, &list)));
+    var found: ?struct { win32.HKL, Dead } = null;
+    for (list[0..@min(count, list.len)]) |entry| {
+        const layout = entry orelse continue;
+        const id: u32 = @truncate(@intFromPtr(layout));
+        for (known) |dead| {
+            if (dead.id == id) found = .{ layout, dead };
+        }
+    }
+    const layout, const dead = found orelse return error.SkipZigTest;
+
+    const idle = std.mem.zeroes([256]win32.BYTE);
+    const typed = typedUnits(dead.vk, dead.scan, &idle, layout);
+    try testing.expect(typed.dead);
+    try testing.expectEqualSlices(u16, &.{dead.accent}, typed.slice());
+    // Asking left nothing waiting: the answer is the same again, and
+    // a letter is the letter, not the two combined.
+    try testing.expect(typedUnits(dead.vk, dead.scan, &idle, layout).dead);
+    const letter = typedUnits('A', 0x1E, &idle, layout);
+    try testing.expect(!letter.dead);
+    try testing.expectEqualSlices(u16, &.{'a'}, letter.slice());
+
+    // It is the layout asked that decides: the same key on the US
+    // layout types its character.
+    const us = win32.GetKeyboardLayout(0) orelse return;
+    if (@as(u32, @truncate(@intFromPtr(us))) != 0x04090409) return;
+    const plain = typedUnits(dead.vk, dead.scan, &idle, us);
+    try testing.expect(!plain.dead);
+    try testing.expectEqual(1, plain.len);
 }
 
 test "win32: AltGr is a Left Ctrl followed by an extended Right Alt" {

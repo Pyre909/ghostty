@@ -3401,7 +3401,7 @@ pub const Surface = struct {
                 // The layout is asked only for a text that can have
                 // such an accent, which nearly none has.
                 if (!is_packet and text.mayHaveFlushed()) {
-                    accent = text.takeFlushed(typedUnits(vk, scan, held).slice());
+                    accent = text.takeFlushed(typedUnits(vk, scan, held, win32.GetKeyboardLayout(0)).slice());
                 }
             }
             accent.finish(&self.high_surrogate);
@@ -3788,7 +3788,7 @@ pub const Surface = struct {
                     // is Ctrl and Alt, so its keys are not system keys
                     // and their releases have theirs.
                     if (msg == win32.WM_SYSKEYUP) break :result .{};
-                    break :result released(typedUnits(vk, scan, state), fields);
+                    break :result released(typedUnits(vk, scan, state, win32.GetKeyboardLayout(0)), fields);
                 },
             };
 
@@ -5952,7 +5952,12 @@ test "win32: a key message's record" {
     try testing.expectEqual(1, dead_down.len);
     try testing.expectEqual(0, dead_down.own().?.unit);
     try testing.expectEqual(0x29, dead_down.own().?.scan_code);
-    try testing.expect(records.forMessage(win32.WM_KEYUP, 0xDC, 0x00290001 | up, 0x29, .release, &none, &idle).len > 0);
+    // Let go on the US layout these cases are for, where the key
+    // types a backslash.
+    const dead_up = records.forMessage(win32.WM_KEYUP, 0xDC, 0x00290001 | up, 0x29, .release, &none, &idle);
+    try testing.expectEqual(1, dead_up.len);
+    try testing.expectEqual('\\', dead_up.own().?.unit);
+    try testing.expectEqual(0x29, dead_up.own().?.scan_code);
 
     // Enter after it has two, the accent's first, and is released.
     var flushed: Text = .{};
