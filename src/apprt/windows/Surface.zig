@@ -5623,6 +5623,7 @@ test "win32: an accent that did not combine is taken out of the key's text" {
         .{ &.{}, &.{'a'} },
         // a key that types nothing now, whatever marks its text has.
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{} },
+        .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', more } }, &.{} },
         .{ &.{.{ win32.WM_CHAR, '^', more }}, &.{} },
         // text that does not end with what the key types.
         .{ &.{ .{ win32.WM_CHAR, '^', more }, .{ win32.WM_CHAR, 'x', 0 } }, &.{'y'} },
