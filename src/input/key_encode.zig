@@ -345,7 +345,8 @@ fn kitty(
 }
 
 /// Perform win32-input-mode encoding of the key event. Each press, repeat
-/// and release becomes one key record, `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
+/// and release becomes one or more key records,
+/// `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`.
 /// Releases are encoded too because the console host doesn't create
 /// them on its own.
 fn win32(
