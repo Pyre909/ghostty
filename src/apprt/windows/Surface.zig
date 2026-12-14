@@ -4695,10 +4695,14 @@ pub const Surface = struct {
 
     /// The text a keystroke produced, collected from WM_(SYS)(DEAD)CHAR.
     const Text = struct {
-        /// UTF-16 code units as received. One keystroke yields at most a few
-        /// (a surrogate pair, or a layout's ligature); extra units past the
-        /// buffer are still removed from the queue, just not kept.
-        units: [16]u16 = undefined,
+        /// How many UTF-16 code units are kept. One keystroke yields at
+        /// most a few (a surrogate pair, or a layout's ligature); extra
+        /// units past these are still removed from the queue, just not
+        /// kept.
+        const max_units = 16;
+
+        /// UTF-16 code units as received.
+        units: [max_units]u16 = undefined,
         units_len: usize = 0,
 
         /// The units whose message has `fake_message`, which every
@@ -4706,10 +4710,10 @@ pub const Surface = struct {
         /// accent that was waiting and did not combine with the key,
         /// the first of two letters one key types, the first half of a
         /// surrogate pair.
-        more: std.bit_set.Static(16) = .empty,
+        more: std.bit_set.Static(max_units) = .empty,
 
         /// The units that came as a dead character.
-        dead: std.bit_set.Static(16) = .empty,
+        dead: std.bit_set.Static(max_units) = .empty,
 
         /// The UTF-8 result, valid after `finish`.
         bytes: [64]u8 = undefined,
