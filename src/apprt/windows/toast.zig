@@ -988,6 +988,30 @@ test "win32: a toast's group gets through a message's two parameters" {
     }
 }
 
+/// For tests: IUnknown's slots for an object of type `T`, which counts its
+/// references in `T.refs` and answers no interface.
+fn testUnknown(comptime T: type) com.IUnknown.VTable {
+    const slots = struct {
+        fn queryInterface(_: *com.IUnknown, _: com.REFIID, out: *?*anyopaque) callconv(com.cc) HRESULT {
+            out.* = null;
+            return win32.E_NOINTERFACE;
+        }
+
+        fn addRef(u: *com.IUnknown) callconv(com.cc) ULONG {
+            const self: *T = @ptrCast(@alignCast(u));
+            self.refs += 1;
+            return self.refs;
+        }
+
+        fn releaseRef(u: *com.IUnknown) callconv(com.cc) ULONG {
+            const self: *T = @ptrCast(@alignCast(u));
+            self.refs -= 1;
+            return self.refs;
+        }
+    };
+    return .{ .QueryInterface = slots.queryInterface, .AddRef = slots.addRef, .Release = slots.releaseRef };
+}
+
 /// For tests: a toast's object, which keeps what is asked of it.
 const TestNotification = extern struct {
     vtable: *const IToastNotification.VTable = &test_vtable,
@@ -1007,7 +1031,7 @@ const TestNotification = extern struct {
     const unused: Slot = @ptrCast(&unusedSlot);
     const test_vtable: IToastNotification.VTable = .{
         .base = .{
-            .base = .{ .QueryInterface = queryInterface, .AddRef = addRef, .Release = releaseRef },
+            .base = testUnknown(TestNotification),
             .GetIids = unused,
             .GetRuntimeClassName = unused,
             .GetTrustLevel = unused,
@@ -1024,23 +1048,6 @@ const TestNotification = extern struct {
     };
 
     fn unusedSlot() callconv(.winapi) void {}
-
-    fn queryInterface(_: *com.IUnknown, _: com.REFIID, out: *?*anyopaque) callconv(com.cc) HRESULT {
-        out.* = null;
-        return win32.E_NOINTERFACE;
-    }
-
-    fn addRef(u: *com.IUnknown) callconv(com.cc) ULONG {
-        const self: *TestNotification = @ptrCast(@alignCast(u));
-        self.refs += 1;
-        return self.refs;
-    }
-
-    fn releaseRef(u: *com.IUnknown) callconv(com.cc) ULONG {
-        const self: *TestNotification = @ptrCast(@alignCast(u));
-        self.refs -= 1;
-        return self.refs;
-    }
 
     fn addActivated(n: *IToastNotification, _: *Activated, token: *EventToken) callconv(.winapi) HRESULT {
         const self: *TestNotification = @ptrCast(@alignCast(n));
@@ -1125,8 +1132,6 @@ test "win32: a removed toast's click handler is taken off and its object release
 /// fails.
 const TestSystemNotifier = extern struct {
     vtable: *const IToastNotifier.VTable = &test_vtable,
-    /// Where `TestNotification`'s IUnknown slots, which this shares, count
-    /// them.
     refs: ULONG = 1,
     shows: u32 = 0,
     fail: bool = false,
@@ -1134,7 +1139,7 @@ const TestSystemNotifier = extern struct {
     const unused = TestNotification.unused;
     const test_vtable: IToastNotifier.VTable = .{
         .base = .{
-            .base = TestNotification.test_vtable.base.base,
+            .base = testUnknown(TestSystemNotifier),
             .GetIids = unused,
             .GetRuntimeClassName = unused,
             .GetTrustLevel = unused,
@@ -1226,8 +1231,6 @@ test "win32: removing a toast or a group takes its click handlers off" {
     // The system's history, which only counts what it is asked.
     const History = extern struct {
         vtable: *const IToastNotificationHistory.VTable = &history_vtable,
-        /// Where `TestNotification`'s IUnknown slots, which this shares,
-        /// count them.
         refs: ULONG = 1,
         tags: u32 = 0,
         groups: u32 = 0,
@@ -1235,7 +1238,7 @@ test "win32: removing a toast or a group takes its click handlers off" {
         const unused = TestNotification.unused;
         const history_vtable: IToastNotificationHistory.VTable = .{
             .base = .{
-                .base = TestNotification.test_vtable.base.base,
+                .base = testUnknown(@This()),
                 .GetIids = unused,
                 .GetRuntimeClassName = unused,
                 .GetTrustLevel = unused,
