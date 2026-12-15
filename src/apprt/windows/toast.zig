@@ -1027,6 +1027,10 @@ const TestNotification = extern struct {
     adds: u32 = 0,
     added: i64 = 0,
     fail_add: bool = false,
+    /// The handler registered, with a reference of this object's own, as
+    /// Windows holds one, until it is taken off; and the group it posts.
+    handler: ?*Activated = null,
+    handler_group: u64 = 0,
 
     const unused: Slot = @ptrCast(&unusedSlot);
     const test_vtable: IToastNotification.VTable = .{
@@ -1049,10 +1053,13 @@ const TestNotification = extern struct {
 
     fn unusedSlot() callconv(.winapi) void {}
 
-    fn addActivated(n: *IToastNotification, _: *Activated, token: *EventToken) callconv(.winapi) HRESULT {
+    fn addActivated(n: *IToastNotification, handler: *Activated, token: *EventToken) callconv(.winapi) HRESULT {
         const self: *TestNotification = @ptrCast(@alignCast(n));
         self.adds += 1;
         if (self.fail_add) return win32.E_FAIL;
+        _ = handler.vtable.AddRef(handler);
+        self.handler = handler;
+        self.handler_group = handler.group;
         token.* = .{ .value = self.added };
         return win32.S_OK;
     }
@@ -1062,6 +1069,10 @@ const TestNotification = extern struct {
         self.removes += 1;
         self.token = token.value;
         self.refs_at_remove = self.refs;
+        if (self.handler) |handler| {
+            _ = handler.vtable.Release(handler);
+            self.handler = null;
+        }
         return if (self.fail) win32.E_FAIL else win32.S_OK;
     }
 
@@ -1199,10 +1210,15 @@ test "win32: a shown toast is kept with its click handler's registration" {
     try testing.expectEqual(1, system.shows);
     try testing.expectEqual(1, t.shown.entries.items.len);
     try testing.expectEqual(0, shown.removes);
+    // Its handler posts the toast's group, not its tag, and the only
+    // reference left on it is the registration's.
+    try testing.expectEqual(7, shown.handler_group);
+    try testing.expectEqual(1, shown.handler.?.refs.load(.monotonic));
     t.shown.drop(.{ .one = .{ .group = 7, .tag = 1 } });
     try testing.expectEqual(1, shown.removes);
     try testing.expectEqual(41, shown.token);
     try testing.expectEqual(0, shown.refs);
+    try testing.expect(shown.handler == null);
 
     // Not shown: the handler is taken off again, and the object is still
     // the caller's.
@@ -1213,6 +1229,7 @@ test "win32: a shown toast is kept with its click handler's registration" {
     try testing.expectEqual(1, refused.removes);
     try testing.expectEqual(42, refused.token);
     try testing.expectEqual(1, refused.refs);
+    try testing.expect(refused.handler == null);
     try testing.expectEqual(0, t.shown.entries.items.len);
     system.fail = false;
 
