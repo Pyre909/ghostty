@@ -61,6 +61,7 @@ aredmondd
 arneshbanerjee
 arvin7liu
 aryanhamedani
+aster-void
 athaapa
 atomk
 aurelleb
@@ -78,6 +79,7 @@ beryesa
 binaryfire
 bitigchi
 bkircher
+bkorumaz
 bleikurr
 bo2themax
 bousii
@@ -336,6 +338,7 @@ paaloeye
 pan93412
 pangoraw
 pauley-unsaturated
+pavolulicny
 pearkes
 pedronaugusto
 peilingjiang
@@ -368,6 +371,7 @@ reo101
 rewdy
 rgehan
 rhodes-b
+-ridloabelian slop comment machine gun
 rightaditya
 -riskirills66 Demonstrated indefensibly poor taste, judgement and AI steering capabilities
 rjwittams
@@ -453,6 +457,7 @@ yamshta
 ydah
 yeager
 yinxiangshi
+zariel
 -zaviro
 zenangst
 zenyr
