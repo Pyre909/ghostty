@@ -51,7 +51,7 @@ const log = std.log.scoped(.win32);
 pub const class_name = "GhosttyKeyStateClass";
 
 /// The most tables the core keeps active, a copy of its
-/// `max_active_key_tables` (src/Surface.zig:62), which is not public;
+/// `max_active_key_tables` (src/Surface.zig), which is not public;
 /// it activates no more, and says nothing. A test reads the core's from
 /// its source (`coreMaxKeyTables` in App.zig) and activates that many,
 /// so it fails if the core's grows past this one.

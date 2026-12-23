@@ -1,10 +1,10 @@
 //! A terminal's bell border (`bell-features` `border`): a line around the
 //! terminal's edges while its bell rings (`Surface.bell_ringing`), as GTK
-//! shows one over its surface (the revealer at
-//! src/apprt/gtk/ui/1.0/surface.blp:129, styled `bell-overlay` at
-//! src/apprt/gtk/css/style.css:132) and macOS (`BellBorderOverlay`,
-//! macos/Sources/Ghostty/Surface View/SurfaceView.swift:905). It is
-//! macOS's (lines 910-912): 3 pixels wide at 96 DPI, amber at half
+//! shows one over its surface (the `bell-overlay` revealer in
+//! src/apprt/gtk/ui/1.0/surface.blp, styled in
+//! src/apprt/gtk/css/style.css) and macOS (`BellBorderOverlay` in
+//! macos/Sources/Ghostty/Surface View/SurfaceView.swift). It is
+//! macOS's: 3 pixels wide at 96 DPI, amber at half
 //! opacity, here blended with the terminal's background
 //! (`Overlays.terminalBackground`), since an overlay is opaque. GTK's
 //! also fills the terminal with its accent colour at half opacity, which

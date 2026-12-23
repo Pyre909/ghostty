@@ -169,7 +169,7 @@ pub fn ask(
 /// The most parts a write holds. The core commits each type a program
 /// sends, at most `max_write_mimes`, then each alias that names a new
 /// type, at most `max_write_aliases`, as a part of its own
-/// (src/terminal/kitty/clipboard_write.zig:25-26 and `WriteState.commit`).
+/// (`WriteState.commit` in src/terminal/kitty/clipboard_write.zig).
 const max_write_parts = terminal.kitty.clipboard.max_write_mimes + terminal.kitty.clipboard.max_write_aliases;
 
 /// What a write would write: every part it carries, or for an empty write,

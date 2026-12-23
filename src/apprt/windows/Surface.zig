@@ -1700,11 +1700,11 @@ pub const Surface = struct {
 
     /// What the prompt before this terminal closes says. The core asks for
     /// a read-only terminal before it looks at its command
-    /// (`CoreSurface.needsConfirmQuit`, src/Surface.zig:1019 and 1023), so
-    /// once the command has exited that is the only reason, and the prompt
-    /// says the terminal is read-only; otherwise it says a process is still
-    /// running in it. The core's actions tell this runtime both
-    /// (`readonly`, `show_child_exited`).
+    /// (`CoreSurface.needsConfirmQuit`), so once the command has exited
+    /// that is the only reason, and the prompt says the terminal is
+    /// read-only; otherwise it says a process is still running in it. The
+    /// core's actions tell this runtime both (`readonly`,
+    /// `show_child_exited`).
     fn closePrompt(self: *const Surface, question: *Question) win32.LPCWSTR {
         // GTK has no prompt of this kind to take the words from, so it is
         // in the source's only.
@@ -5029,8 +5029,8 @@ pub const CommandReply = struct {
 };
 
 /// GTK's rule for a command that took `duration` to finish in a terminal
-/// with the focus or not (`commandFinished`,
-/// src/apprt/gtk/class/surface.zig:1172-1229): nothing with
+/// with the focus or not (`commandFinished` in
+/// src/apprt/gtk/class/surface.zig): nothing with
 /// `notify-on-command-finish` at `never`, or at `unfocused` while the
 /// terminal has the focus, unless `next` (the context menu's "Notify on
 /// Next Command Finish") asks for this command; then nothing for one that
@@ -5054,8 +5054,8 @@ pub fn commandFinishedReply(
 
 /// The bytes `commandFinishedText`'s body may take: the longest, which
 /// took 583y 51w 6d 23h 59m 59s 999ms and exited with code 255, takes 68.
-/// Config's `Duration.format` (src/config/Config.zig:10431-10447) treats a
-/// full buffer as unreachable; the toast text test fails if it grows.
+/// Config's `Duration.format` treats a full buffer as unreachable; the
+/// toast text test fails if it grows.
 const command_body_max = 128;
 
 /// GTK's toast for a finished command, its body in `buf`: whether it
