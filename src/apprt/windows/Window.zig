@@ -3999,7 +3999,7 @@ pub fn holdsActivation(self: *const Window) bool {
 /// (`focusTarget`), gets the focus if it shows: a hidden tab's terminals
 /// are hidden (`selectTab`), and so is one a zoom hides (`layout`).
 pub fn giveSearchFocus(self: *Window, surface: *Surface) void {
-    if (!shownByLayout(surface.hwnd)) return;
+    if (!SearchBar.visibleStyle(surface.hwnd)) return;
     self.giveFocus(surface);
 }
 
@@ -4025,20 +4025,15 @@ fn placeTerminals(self: *Window, client: win32.RECT) void {
 
     // A zoom's covered terminals are hidden only now, their batch having
     // ended, which is when the renderer can be told (`windowHidden`).
-    // The first layout saw every window as it was, batch or not.
+    // The first layout saw every window as it was, batch or not. Which
+    // of them the layout hides is each window's own style: IsWindowVisible
+    // asks its frame as well.
     if (placer.hid) {
         var it = self.tab().tree.iterator();
         while (it.next()) |entry| {
-            if (!shownByLayout(entry.view.hwnd)) entry.view.windowHidden();
+            if (!SearchBar.visibleStyle(entry.view.hwnd)) entry.view.windowHidden();
         }
     }
-}
-
-/// Whether the layout shows this terminal's window: not whether it can be
-/// seen, which also asks its frame (IsWindowVisible).
-fn shownByLayout(hwnd: win32.HWND) bool {
-    const visible: isize = win32.WS_VISIBLE;
-    return win32.GetWindowLongPtrW(hwnd, win32.GWL_STYLE) & visible != 0;
 }
 
 /// Moves each terminal where `layout` puts it: in a batch while there is
@@ -4069,7 +4064,7 @@ const Placer = struct {
 
     /// A terminal a zoom hides (`layout`): its core stops drawing.
     pub fn hidden(self: *Placer, surface: *Surface) void {
-        if (shownByLayout(surface.hwnd)) self.hid = true;
+        if (SearchBar.visibleStyle(surface.hwnd)) self.hid = true;
         surface.occlusionChanged(false);
         self.place(surface.hwnd, .{ .left = 0, .top = 0, .right = 0, .bottom = 0 }, hide_flags);
     }
