@@ -271,6 +271,95 @@ test "base64 decode" {
     try testing.expectEqualStrings("hello world", str);
 }
 
+test "base64 decode with whitespace writes inside maxLen" {
+    // The scalar decoder takes no whitespace.
+    if (comptime !options.simd) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const encoder = std.base64.standard_no_pad.Encoder;
+
+    // Encoded bytes cut in three by two runs of whitespace, with and
+    // without padding, and with one character too many. The lengths sit
+    // on and around the 64-character block the SIMD decoders work in,
+    // where they hand over to their tail code. Every caller allocates
+    // maxLen(input) bytes and no more, so a decoder must leave what
+    // follows them alone, whether it gives the bytes back or an error.
+    const parts = [_]usize{ 0, 1, 2, 3, 4, 15, 16, 17, 47, 48, 60, 63, 64, 65, 127, 128, 129 };
+    const gaps = [_]usize{ 0, 1, 2, 3, 15, 16, 17, 63, 64, 65, 128 };
+    const second_gaps = [_]usize{ 0, 1, 64 };
+    const tails = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const whitespace = " \n\t\r\x0c";
+    const guard = 32;
+
+    var bytes: [200]u8 = undefined;
+    for (&bytes, 0..) |*b, i| b.* = @truncate(i *% 167 +% 13);
+
+    var text: [272]u8 = undefined;
+    var input: [272 + 128 + 64 + 2]u8 = undefined;
+    var output: [input.len + guard]u8 = undefined;
+
+    for (parts) |a| {
+        for (gaps) |w1| {
+            for (parts) |b| {
+                for (second_gaps) |w2| {
+                    for (tails) |c| {
+                        const chars = a + b + c;
+                        // No base64 text is 4n+1 characters long: such
+                        // an input is one more character after 4n.
+                        const valid = chars % 4 != 1;
+                        const want = bytes[0 .. (chars - @intFromBool(!valid)) * 3 / 4];
+                        const whole = encoder.encode(&text, want);
+                        if (!valid) text[whole.len] = 'A';
+                        const encoded = text[0..chars];
+                        try testing.expectEqual(chars, whole.len + @intFromBool(!valid));
+
+                        for ([_]bool{ false, true }) |padded| {
+                            if (padded and chars % 4 < 2) continue;
+                            errdefer std.debug.print(
+                                "parts {d}/{d}/{d} gaps {d}/{d} padded={}\n",
+                                .{ a, b, c, w1, w2, padded },
+                            );
+
+                            var n: usize = 0;
+                            @memcpy(input[n..][0..a], encoded[0..a]);
+                            n += a;
+                            for (0..w1) |i| input[n + i] = whitespace[i % whitespace.len];
+                            n += w1;
+                            @memcpy(input[n..][0..b], encoded[a..][0..b]);
+                            n += b;
+                            for (0..w2) |i| input[n + i] = whitespace[(i + 1) % whitespace.len];
+                            n += w2;
+                            @memcpy(input[n..][0..c], encoded[a + b ..]);
+                            n += c;
+                            if (padded) {
+                                const pad = 4 - chars % 4;
+                                @memset(input[n..][0..pad], '=');
+                                n += pad;
+                            }
+
+                            const in = input[0..n];
+                            const len = maxLen(in);
+                            // Two fills, so that a stray byte equal to one
+                            // of them shows against the other.
+                            for ([_]u8{ 0xA5, 0x5A }) |fill| {
+                                @memset(&output, fill);
+                                if (decode(in, output[0..len])) |got| {
+                                    try testing.expect(valid);
+                                    try testing.expectEqualSlices(u8, want, got);
+                                } else |err| {
+                                    try testing.expectEqual(error.Base64Invalid, err);
+                                    try testing.expect(!valid);
+                                }
+                                try testing.expect(std.mem.allEqual(u8, output[len..][0..guard], fill));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "base64 strict decode valid" {
     const testing = std.testing;
     var output: [128]u8 = undefined;
