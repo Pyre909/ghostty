@@ -331,6 +331,15 @@ fn drainMailbox(self: *Thread) !void {
                 // check the visible state themselves to control their behavior.
             },
 
+            .release_gpu_resources => if (!self.flags.visible) {
+                // The same release `setVisible` made when the surface
+                // stopped being visible; what was released then is
+                // skipped.
+                self.renderer.draw_mutex.lockUncancelable(global.io());
+                defer self.renderer.draw_mutex.unlock(global.io());
+                self.renderer.releaseGpuResources();
+            },
+
             .focus => |v| focus: {
                 // If our state didn't change we do nothing.
                 if (self.flags.focused == v) break :focus;

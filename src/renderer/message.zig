@@ -22,6 +22,14 @@ pub const Message = union(enum) {
     /// and still have focus.
     visible: bool,
 
+    /// Release the surface's GPU resources again while it is not visible.
+    /// `visible` is only sent on a change, and what can be released may
+    /// change after it: Direct3D 11 frees a swap chain's buffers only
+    /// once its window is hidden, which the Windows apprt may do after
+    /// its surface stopped being visible. Does nothing for a visible
+    /// surface.
+    release_gpu_resources,
+
     /// Reset the cursor blink by immediately showing the cursor then
     /// restarting the timer.
     reset_cursor_blink,
