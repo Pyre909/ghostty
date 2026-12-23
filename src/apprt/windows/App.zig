@@ -10959,6 +10959,90 @@ test "win32: a pane dropped in another window takes that window's DPI, and in a 
     try std.testing.expect(two.tabs.items[0].focused == a);
 }
 
+test "win32: a terminal's renderer is asked to release once a tab or a zoom hides its window" {
+    // The renderer frees the swap chain buffers of a window that is
+    // hidden, so it is asked when one is (`Surface.windowHidden`): after
+    // a tab's terminals are hidden, and after the batch of the layout
+    // that zooms a split, never before. A terminal already told it
+    // cannot be seen is asked too, as in a minimized frame: the core
+    // ignores its second report, so nothing else would reach the
+    // renderer.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const Seen = struct {
+        var panes: [3]?*Surface = @splat(null);
+        var visible: [3]bool = @splat(true);
+        /// The times each terminal's renderer was asked.
+        var asked: [3]usize = @splat(0);
+        /// One was asked while its window still showed, or before it
+        /// was told it cannot be seen.
+        var early: bool = false;
+        fn occlusion(surface: *Surface, v: bool) void {
+            for (&panes, &visible) |pane, *seen| {
+                if (pane == surface) seen.* = v;
+            }
+        }
+        fn hidden(surface: *Surface) void {
+            for (&panes, &visible, &asked) |pane, seen, *n| {
+                if (pane != surface) continue;
+                n.* += 1;
+                if (shown(surface.hwnd) or seen) early = true;
+            }
+        }
+    };
+    Surface.test_occlusion = &Seen.occlusion;
+    defer Surface.test_occlusion = null;
+    Surface.test_window_hidden = &Seen.hidden;
+    defer Surface.test_window_hidden = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b });
+    window.tab().focused = a;
+    const c = try testTab(&app, window);
+    Seen.panes = .{ a, b, c };
+    Seen.visible = @splat(true);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.selectTab(1);
+    window.selectTab(0);
+    try std.testing.expectEqual([3]bool{ true, true, false }, Seen.visible);
+    Seen.asked = @splat(0);
+    Seen.early = false;
+
+    // A tab's terminals, each once its window is hidden.
+    window.selectTab(1);
+    try std.testing.expectEqual([3]usize{ 1, 1, 0 }, Seen.asked);
+    window.selectTab(0);
+    try std.testing.expectEqual([3]usize{ 1, 1, 1 }, Seen.asked);
+
+    // A zoom: the terminal it covers, by the layout that hides it and
+    // by no later one.
+    window.toggleZoom(a);
+    try std.testing.expect(!shown(b.hwnd));
+    try std.testing.expectEqual([3]usize{ 1, 2, 1 }, Seen.asked);
+    window.relayout();
+    try std.testing.expectEqual([3]usize{ 1, 2, 1 }, Seen.asked);
+    window.toggleZoom(a);
+    try std.testing.expect(shown(b.hwnd));
+    try std.testing.expectEqual([3]usize{ 1, 2, 1 }, Seen.asked);
+
+    // A minimized frame's shown terminals are already told they cannot
+    // be seen. Hidden there, they are asked all the same.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWMINNOACTIVE);
+    try std.testing.expectEqual([3]bool{ false, false, false }, Seen.visible);
+    window.selectTab(1);
+    try std.testing.expectEqual([3]usize{ 2, 3, 1 }, Seen.asked);
+    try std.testing.expect(!Seen.early);
+}
+
 test "win32: a cloaked frame's terminals cannot be seen, whatever its layout does" {
     // DWM cloaks a frame on a virtual desktop that does not show, and
     // tells of it only by an event (`watchCloaks`). The frame is still

@@ -675,6 +675,7 @@ fn hideTab(t: *Tab) void {
         entry.view.search_bar.hideWindow();
         entry.view.overlays.hideWindows();
         entry.view.occlusionChanged(false);
+        entry.view.windowHidden();
     }
 }
 
@@ -3998,8 +3999,7 @@ pub fn holdsActivation(self: *const Window) bool {
 /// (`focusTarget`), gets the focus if it shows: a hidden tab's terminals
 /// are hidden (`selectTab`), and so is one a zoom hides (`layout`).
 pub fn giveSearchFocus(self: *Window, surface: *Surface) void {
-    const visible: isize = win32.WS_VISIBLE;
-    if (win32.GetWindowLongPtrW(surface.hwnd, win32.GWL_STYLE) & visible == 0) return;
+    if (!shownByLayout(surface.hwnd)) return;
     self.giveFocus(surface);
 }
 
@@ -4011,17 +4011,34 @@ fn placeTerminals(self: *Window, client: win32.RECT) void {
     const count = std.math.lossyCast(c_int, self.tab().tree.nodes.len);
     var placer: Placer = .{ .batch = win32.BeginDeferWindowPos(count) };
     layout(&self.tab().tree, client, divider, &placer);
-    if (placer.batch) |batch| {
-        if (win32.EndDeferWindowPos(batch).toBool()) return;
-    } else if (!placer.dropped) {
+    const placed = if (placer.batch) |batch|
+        win32.EndDeferWindowPos(batch).toBool()
+    else
         // There was no batch, and each terminal is already in place.
-        return;
+        !placer.dropped;
+    if (!placed) {
+        // The batch failed, and none of its positions were applied: each
+        // terminal is placed on its own instead.
+        var direct: Placer = .{ .batch = null };
+        layout(&self.tab().tree, client, divider, &direct);
     }
 
-    // The batch failed, and none of its positions were applied: each
-    // terminal is placed on its own instead.
-    var direct: Placer = .{ .batch = null };
-    layout(&self.tab().tree, client, divider, &direct);
+    // A zoom's covered terminals are hidden only now, their batch having
+    // ended, which is when the renderer can be told (`windowHidden`).
+    // The first layout saw every window as it was, batch or not.
+    if (placer.hid) {
+        var it = self.tab().tree.iterator();
+        while (it.next()) |entry| {
+            if (!shownByLayout(entry.view.hwnd)) entry.view.windowHidden();
+        }
+    }
+}
+
+/// Whether the layout shows this terminal's window: not whether it can be
+/// seen, which also asks its frame (IsWindowVisible).
+fn shownByLayout(hwnd: win32.HWND) bool {
+    const visible: isize = win32.WS_VISIBLE;
+    return win32.GetWindowLongPtrW(hwnd, win32.GWL_STYLE) & visible != 0;
 }
 
 /// Moves each terminal where `layout` puts it: in a batch while there is
@@ -4032,6 +4049,10 @@ const Placer = struct {
     /// A DeferWindowPos failed. The batch is then abandoned, as its
     /// documentation says, so none of its positions are applied.
     dropped: bool = false,
+
+    /// This layout hides a terminal's window that was shown, as the
+    /// first one after a split is zoomed does.
+    hid: bool = false,
 
     // Not SWP_NOCOPYBITS: it would repaint a terminal on every step of a
     // shrink, which the class styles avoid (`App.registerClasses`), and a
@@ -4048,6 +4069,7 @@ const Placer = struct {
 
     /// A terminal a zoom hides (`layout`): its core stops drawing.
     pub fn hidden(self: *Placer, surface: *Surface) void {
+        if (shownByLayout(surface.hwnd)) self.hid = true;
         surface.occlusionChanged(false);
         self.place(surface.hwnd, .{ .left = 0, .top = 0, .right = 0, .bottom = 0 }, hide_flags);
     }

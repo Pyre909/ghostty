@@ -2658,6 +2658,34 @@ pub const Surface = struct {
             log.warn("occlusion callback failed err={}", .{err});
     }
 
+    /// This terminal's window has just been hidden: ask the renderer to
+    /// release for it again, as it frees a hidden window's swap chain
+    /// buffers. It looks at the window when the core passes on that the
+    /// terminal cannot be seen, and that can be too early or never: a
+    /// zoom tells its covered terminals before its batch hides their
+    /// windows, and the core ignores the report for a terminal it
+    /// already has as unseen, as those of a minimized or cloaked frame
+    /// are. So call this after the window is hidden and after
+    /// `occlusionChanged(false)`.
+    pub fn windowHidden(self: *Surface) void {
+        if (builtin.is_test) if (test_window_hidden) |seen| seen(self);
+        const cs = self.liveCore() orelse return;
+        // The tests' live cores have no renderer thread.
+        if (builtin.is_test) return;
+        _ = cs.renderer_thread.mailbox.push(
+            global.io(),
+            .{ .release_gpu_resources = {} },
+            .{ .forever = {} },
+        );
+        cs.renderer_thread.wakeup.notify() catch |err|
+            log.warn("error waking the renderer for a hidden window err={}", .{err});
+    }
+
+    /// Told each terminal `windowHidden` is called for, in tests only,
+    /// where a terminal has no renderer to ask.
+    pub var test_window_hidden: if (builtin.is_test) ?*const fn (*Surface) void else void =
+        if (builtin.is_test) null else {};
+
     /// Told what `reportOcclusion` reports for each terminal, in tests
     /// only, where a terminal has no core to see it.
     pub var test_occlusion: if (builtin.is_test) ?*const fn (*Surface, bool) void else void =
