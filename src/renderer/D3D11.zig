@@ -1393,10 +1393,11 @@ const hidden_chain_size: api.UINT = 1;
 /// caller's flush frees its buffers. A flip model chain holds two the
 /// size of the window, and nothing draws to those of a hidden window or
 /// shows them: the Win32 runtime hides the terminals of every tab but the
-/// selected one, and those a zoomed split covers. The caller cleared the
-/// pipeline state, so nothing holds a back buffer, which ResizeBuffers
-/// requires. `present` resizes the chain to each frame's target, so the
-/// first frame after the window is shown brings the buffers back.
+/// selected one, those a zoomed split covers, and the frame of a quick
+/// terminal that is put away. The caller cleared the pipeline state, so
+/// nothing holds a back buffer, which ResizeBuffers requires. `present`
+/// resizes the chain to each frame's target, so the first frame after
+/// the window is shown brings the buffers back.
 ///
 /// The resized chain is not presented. The window then keeps showing the
 /// frame it was last given until its next one, as it does with the
