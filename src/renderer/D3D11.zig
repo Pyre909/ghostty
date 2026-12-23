@@ -1421,6 +1421,7 @@ fn shrinkHiddenChain(self: *D3D11) void {
     if (api.failed(self.swap_chain.getDesc1(&desc))) return;
     if (desc.Width == hidden_chain_size and desc.Height == hidden_chain_size) return;
 
+    if (builtin.is_test) test_hidden_resizes += 1;
     const hr = self.swap_chain.resizeBuffers(0, hidden_chain_size, hidden_chain_size, .UNKNOWN, desc.Flags);
     if (api.failed(hr)) {
         // The chain keeps its buffers, and the next frame's present
@@ -1435,6 +1436,10 @@ fn shrinkHiddenChain(self: *D3D11) void {
         @intFromPtr(hwnd), desc.Width, desc.Height, hidden_chain_size, hidden_chain_size,
     });
 }
+
+/// For tests: the times `shrinkHiddenChain` asked for a chain to be
+/// resized.
+var test_hidden_resizes: usize = 0;
 
 /// Whether DXGI has the chain in full-screen. A state that cannot be read
 /// is taken as windowed. This only reads the state; it sends the window
@@ -2162,12 +2167,16 @@ test "d3d11: a hidden window's chain gives up its buffers until the next frame" 
         try expectPresents(&r, kind.alpha);
 
         // What the generic renderer calls when the surface is hidden.
+        test_hidden_resizes = 0;
+        defer test_hidden_resizes = 0;
         r.gpuResourcesReleased();
         try testing.expectEqual(small, try chainSize(&r));
+        try testing.expectEqual(1, test_hidden_resizes);
         // Again while still hidden, as when two releases follow each
-        // other: nothing left to give up, and no error.
+        // other: the chain is small already and is not resized again.
         r.gpuResourcesReleased();
         try testing.expectEqual(small, try chainSize(&r));
+        try testing.expectEqual(1, test_hidden_resizes);
 
         // The first frame after it is shown has its buffers again, and
         // the frames after that present as before.
@@ -2193,6 +2202,9 @@ test "d3d11: a hidden window's chain gives up its buffers until the next frame" 
         try expectPresents(&r, kind.alpha);
         r.gpuResourcesReleased();
         try testing.expectEqual(small, try chainSize(&r));
+        // Neither the shown window's chain nor the lost device's was
+        // asked to resize.
+        try testing.expectEqual(2, test_hidden_resizes);
     }
 }
 
