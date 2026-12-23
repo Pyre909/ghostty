@@ -4731,11 +4731,11 @@ pub fn resetSize(self: *Window) void {
     }
 }
 
-/// `resize_window`, which a program asks for (CSI 8 t): resize the window
-/// so that `surface`, its one terminal, which fills the client area, is
-/// `size` in points, a zero dimension kept as it is, its top-left corner
-/// kept and clamped to the work area (`resizeClient`), as macOS does it.
-/// Nothing changes when it may not be (`terminalResizable`).
+/// `resize_window`, which a program asks for (CSI 8 t or DECCOLM): resize
+/// the window so that `surface`, its one terminal, which fills the client
+/// area, is `size` in points, a zero dimension kept as it is, its top-left
+/// corner kept and clamped to the work area (`resizeClient`), as macOS
+/// does it. Nothing changes when it may not be (`terminalResizable`).
 pub fn resizeToTerminal(self: *Window, surface: *Surface, size: apprt.action.ResizeWindow) void {
     if (!self.terminalResizable(surface)) return;
     const scale = surface.getContentScale() catch unreachable;

@@ -4850,7 +4850,7 @@ pub const App = struct {
         return true;
     }
 
-    /// `.resize_window`, which a program asks for (CSI 8 t) when
+    /// `.resize_window`, which a program asks for (CSI 8 t or DECCOLM) when
     /// `vt-window-resize-allowed` lets it: recorded for `run`, as
     /// `toggle_fullscreen` is, since the terminals are laid out again, and
     /// made then if it still may be (`Window.resizeToTerminal`). `false`
@@ -19215,11 +19215,11 @@ test "win32: goto_window waits for run and goes round the windows" {
 }
 
 test "win32: resize_window waits for run and resizes the window of a lone terminal" {
-    // A program asks for it (CSI 8 t), and the core asks from inside a
-    // tick; the terminals are laid out again, so it is recorded and made
-    // by createRequested. As on GTK and macOS only the one terminal of a
-    // window at a size of its own is resized, and a zero dimension is
-    // kept.
+    // A program asks for it (CSI 8 t or DECCOLM), and the core asks from
+    // inside a tick; the terminals are laid out again, so it is recorded
+    // and made by createRequested. As on GTK and macOS only the one
+    // terminal of a window at a size of its own is resized, and a zero
+    // dimension, which DECCOLM sends for the rows, is kept.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
