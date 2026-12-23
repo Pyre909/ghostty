@@ -761,8 +761,7 @@ pub extern "user32" fn SystemParametersInfoW(
     win_ini: UINT,
 ) callconv(.winapi) BOOL;
 pub extern "user32" fn SetWindowTextW(hwnd: HWND, text: LPCWSTR) callconv(.winapi) BOOL;
-/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible
-pub extern "user32" fn IsWindowVisible(hwnd: HWND) callconv(.winapi) BOOL;
+pub const IsWindowVisible = internal_os.windows.exp.user32.IsWindowVisible;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowtextw
 pub extern "user32" fn GetWindowTextW(hwnd: HWND, text: [*]u16, max: c_int) callconv(.winapi) c_int;
 pub extern "user32" fn SetWindowPos(
