@@ -1340,6 +1340,7 @@ pub const Surface = struct {
         self.search_bar.hideWindow();
         self.overlays.hideWindows();
         self.occlusionChanged(false);
+        self.windowHidden();
         self.destroy_deferred = false;
         self.parked = true;
         self.app.forgetClosing(&self.core_surface);
@@ -2666,7 +2667,8 @@ pub const Surface = struct {
     /// windows, and the core ignores the report for a terminal it
     /// already has as unseen, as those of a minimized or cloaked frame
     /// are. So call this after the window is hidden and after
-    /// `occlusionChanged(false)`.
+    /// `occlusionChanged(false)`, as a tab's hide, a zoom's layout and
+    /// a park for `undo` do.
     pub fn windowHidden(self: *Surface) void {
         if (builtin.is_test) if (test_window_hidden) |seen| seen(self);
         const cs = self.liveCore() orelse return;
