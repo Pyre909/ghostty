@@ -141,9 +141,13 @@ const log = std.log.scoped(.d3d11);
 const win32 = struct {
     const RECT = internal_os.windows.RECT;
     const GetClientRect = internal_os.windows.exp.user32.GetClientRect;
+    const IsWindowVisible = internal_os.windows.exp.user32.IsWindowVisible;
 
     // For the tests' windows only.
     const WS_POPUP: u32 = 0x80000000;
+    const SW_HIDE: i32 = 0;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    extern "user32" fn ShowWindow(hwnd: api.HWND, cmd: i32) callconv(.winapi) api.BOOL;
     extern "user32" fn CreateWindowExW(
         ex_style: u32,
         class_name: [*:0]const u16,
@@ -1372,12 +1376,68 @@ fn releaseGpu(self: *D3D11) void {
 /// Presentation Swap Chains" in the ID3D11DeviceContext::Flush docs). A
 /// hidden surface draws nothing, so without this the memory stays
 /// allocated until it is shown again. Unbind everything and flush, as
-/// `releaseGpu` does, so it is freed now. Nothing to do when the device
-/// is already released.
+/// `releaseGpu` does, so it is freed now. Between the two, a hidden
+/// window's swap chain gives up its buffers as well (`shrinkHiddenChain`).
+/// Nothing to do when the device is already released.
 pub fn gpuResourcesReleased(self: *D3D11) void {
     if (self.released) return;
     self.context.vtable.ClearState(self.context);
+    self.shrinkHiddenChain();
     self.context.vtable.Flush(self.context);
+}
+
+/// The width and height a hidden window's swap chain is resized to.
+const hidden_chain_size: api.UINT = 1;
+
+/// Resize the swap chain of a hidden window to one pixel. A flip model
+/// chain holds two buffers the size of the window, and for a terminal
+/// whose window is hidden, as the Win32 runtime hides the terminals of
+/// every tab but the selected one, nothing draws to them or shows them
+/// (measured: 34 MiB for each such terminal of a maximized 2832x1614
+/// window, 137 MiB of a five tab window's 190). `present` resizes the
+/// chain to each frame's target, so the first frame after the window is
+/// shown brings the buffers back. The caller cleared the pipeline state,
+/// so nothing holds a back buffer, which ResizeBuffers requires, and
+/// flushes afterwards, which is what frees them.
+///
+/// Resizing presents nothing, so the window keeps showing the frame it
+/// was last given until the next one, the same as with the buffers kept.
+/// Measured on Windows 11: a tab selected again showed, until its first
+/// frame, the pixels it shows there without this, after two minutes
+/// hidden with an HWND chain and after eight seconds with a composition
+/// chain. Presenting the resized chain as well was measured too, and
+/// leaves the window blank until that frame.
+///
+/// Only a hidden window. The generic renderer also releases its resources
+/// for a surface that cannot be seen though its window is shown (a
+/// minimized or cloaked frame, a locked session). The system goes on
+/// drawing such a window, in a thumbnail for one, and what it draws of a
+/// chain resized under it was not measured, so those keep their buffers.
+/// Nor was a chain in full-screen, which is left as it is.
+///
+/// A lost device is left to recovery, which makes a new chain.
+fn shrinkHiddenChain(self: *D3D11) void {
+    if (self.lost) return;
+    const hwnd = self.chain_hwnd orelse return;
+    if (win32.IsWindowVisible(hwnd).toBool()) return;
+    if (isFullscreen(self.swap_chain)) return;
+
+    var desc: api.DXGI_SWAP_CHAIN_DESC1 = undefined;
+    if (api.failed(self.swap_chain.getDesc1(&desc))) return;
+    if (desc.Width == hidden_chain_size and desc.Height == hidden_chain_size) return;
+
+    const hr = self.swap_chain.resizeBuffers(0, hidden_chain_size, hidden_chain_size, .UNKNOWN, desc.Flags);
+    if (api.failed(hr)) {
+        // The buffers stay as they were; the next frame's present reports
+        // a device that was lost.
+        log.warn("ResizeBuffers of a hidden window's chain failed hwnd={x} hr=0x{x}", .{
+            @intFromPtr(hwnd), @as(u32, @bitCast(hr)),
+        });
+        return;
+    }
+    log.debug("swap chain of hidden window hwnd={x} resized from {d}x{d} to {d}x{d}", .{
+        @intFromPtr(hwnd), desc.Width, desc.Height, hidden_chain_size, hidden_chain_size,
+    });
 }
 
 /// Whether DXGI has the chain in full-screen. A state that cannot be read
@@ -2079,6 +2139,65 @@ test "d3d11: a composition chain made on the window's thread is recovered on ano
     try testing.expect(!r.lost);
     try testing.expect(r.presentsAlpha());
     try testing.expect(r.composition != null);
+}
+
+/// The width and height of the chain's buffers.
+fn chainSize(r: *D3D11) ![2]api.UINT {
+    var desc: api.DXGI_SWAP_CHAIN_DESC1 = undefined;
+    if (api.failed(r.swap_chain.getDesc1(&desc))) return error.NoChainDescription;
+    return .{ desc.Width, desc.Height };
+}
+
+test "d3d11: a hidden window's chain gives up its buffers until the next frame" {
+    const testing = std.testing;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    const full: [2]api.UINT = .{ 64, 48 };
+    const small: [2]api.UINT = .{ hidden_chain_size, hidden_chain_size };
+
+    const kinds = [_]struct { chain: Chain, alpha: api.DXGI_ALPHA_MODE }{
+        .{ .chain = .hwnd, .alpha = .IGNORE },
+        .{ .chain = .composition, .alpha = .PREMULTIPLIED },
+    };
+    for (kinds) |kind| {
+        _ = win32.ShowWindow(hwnd, win32.SW_HIDE);
+        var r = try initWindow(hwnd, try loadCompiler(), true, .native, kind.chain);
+        defer r.deinit();
+        try expectPresents(&r, kind.alpha);
+
+        // What the generic renderer calls when the surface is hidden.
+        r.gpuResourcesReleased();
+        try testing.expectEqual(small, try chainSize(&r));
+        // Again while still hidden, as when two releases follow each
+        // other: nothing left to give up, and no error.
+        r.gpuResourcesReleased();
+        try testing.expectEqual(small, try chainSize(&r));
+
+        // The first frame after it is shown has its buffers again, and
+        // the frames after that present as before.
+        var target = try r.initTarget(full[0], full[1]);
+        defer target.deinit();
+        try r.present(target, .{ 0, 0, 0 }, false);
+        try testing.expectEqual(full, try chainSize(&r));
+        try expectPresents(&r, kind.alpha);
+
+        // A window that is shown keeps its buffers: the surface may be
+        // unseen for another reason, and the system still draws it.
+        _ = win32.ShowWindow(hwnd, win32.SW_SHOWNOACTIVATE);
+        r.gpuResourcesReleased();
+        try testing.expectEqual(full, try chainSize(&r));
+        try expectPresents(&r, kind.alpha);
+
+        // A lost device's chain is recovery's to replace, hidden or not.
+        _ = win32.ShowWindow(hwnd, win32.SW_HIDE);
+        r.lost = true;
+        r.gpuResourcesReleased();
+        try testing.expectEqual(full, try chainSize(&r));
+        try r.recoverDevice();
+        try expectPresents(&r, kind.alpha);
+        r.gpuResourcesReleased();
+        try testing.expectEqual(small, try chainSize(&r));
+    }
 }
 
 test "d3d11: an HWND chain takes each frame's background colour, a composition chain none" {

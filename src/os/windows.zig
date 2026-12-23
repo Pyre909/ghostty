@@ -641,6 +641,8 @@ pub const exp = struct {
         ) callconv(.winapi) BOOL;
         /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdoubleclicktime
         pub extern "user32" fn GetDoubleClickTime() callconv(.winapi) UINT;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowvisible
+        pub extern "user32" fn IsWindowVisible(hWnd: HWND) callconv(.winapi) BOOL;
     };
     pub const shell32 = struct {
         /// The path is the caller's to free with CoTaskMemFree, whether
