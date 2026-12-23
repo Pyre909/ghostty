@@ -1929,12 +1929,18 @@ pub fn hideQuick(self: *Window) void {
 /// The quick terminal, at the end of a hide (`hideQuick`, `quickStep`):
 /// off screen, with its shown tab's terminals told they no longer show, as
 /// a minimized frame's are (WM_SIZE); the other tabs' were told when they
-/// were hidden (`hideTab`).
+/// were hidden (`hideTab`). Their renderers are asked to release as well
+/// (`Surface.windowHidden`): the frame is hidden only now, and a terminal
+/// told before that it cannot be seen, as under a locked session, is not
+/// told again.
 fn quickHidden(self: *Window) void {
     // The BOOL is the previous visibility, not success.
     _ = win32.ShowWindow(self.hwnd, win32.SW_HIDE);
     var it = self.tab().tree.iterator();
-    while (it.next()) |entry| entry.view.occlusionChanged(false);
+    while (it.next()) |entry| {
+        entry.view.occlusionChanged(false);
+        entry.view.windowHidden();
+    }
 }
 
 /// Put the quick terminal in the band of windows always on top, where it

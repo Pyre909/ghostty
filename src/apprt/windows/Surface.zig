@@ -2659,16 +2659,17 @@ pub const Surface = struct {
             log.warn("occlusion callback failed err={}", .{err});
     }
 
-    /// This terminal's window has just been hidden: ask the renderer to
-    /// release for it again, as it frees a hidden window's swap chain
-    /// buffers. It looks at the window when the core passes on that the
-    /// terminal cannot be seen, and that can be too early or never: a
-    /// zoom tells its covered terminals before its batch hides their
-    /// windows, and the core ignores the report for a terminal it
-    /// already has as unseen, as those of a minimized or cloaked frame
-    /// are. So call this after the window is hidden and after
-    /// `occlusionChanged(false)`, as a tab's hide, a zoom's layout and
-    /// a park for `undo` do.
+    /// This terminal's window has just been hidden, or its frame has:
+    /// ask the renderer to release for it again, as it frees a hidden
+    /// window's swap chain buffers. It looks at the window when the
+    /// core passes on that the terminal cannot be seen, and that can be
+    /// too early or never: a zoom tells its covered terminals before
+    /// its batch hides their windows, and the core ignores the report
+    /// for a terminal it already has as unseen, as those of a minimized
+    /// or cloaked frame are, and all of them while the session is
+    /// locked. So call this after the window is hidden and after
+    /// `occlusionChanged(false)`, as a tab's hide, a zoom's layout, a
+    /// park for `undo` and the quick terminal's hide do.
     pub fn windowHidden(self: *Surface) void {
         if (builtin.is_test) if (test_window_hidden) |seen| seen(self);
         const cs = self.liveCore() orelse return;

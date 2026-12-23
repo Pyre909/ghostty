@@ -28659,6 +28659,75 @@ fn testQuickAtOnce() !void {
     try std.testing.expect((try TestQuick.region(quick)) == null);
 }
 
+test "win32: a quick terminal put away has its renderer asked to release, locked or not" {
+    // On a desktop of its own, as the toggle's test (testOnOwnDesktop).
+    try testOnOwnDesktop(testQuickRelease, .{});
+}
+
+/// The test of what the quick terminal's renderer is asked as it is put
+/// away, run by its test on a desktop of its own.
+fn testQuickRelease() !void {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestQuick.start();
+    defer TestQuick.stop();
+    try TestQuick.beside(&app);
+    const Asked = struct {
+        var pane: ?*Surface = null;
+        var count: usize = 0;
+        /// It was asked while its frame still showed, or before it was
+        /// told it cannot be seen.
+        var early: bool = false;
+        fn hidden(surface: *Surface) void {
+            if (surface != pane) return;
+            count += 1;
+            if (win32.IsWindowVisible(surface.hwnd).toBool() or TestQuick.shows) early = true;
+        }
+    };
+    Asked.pane = null;
+    Asked.count = 0;
+    Asked.early = false;
+    Surface.test_window_hidden = &Asked.hidden;
+    defer Surface.test_window_hidden = null;
+
+    try TestQuick.toggle(&app);
+    const quick = app.quick orelse return error.TestUnexpectedResult;
+    const pane = quick.tab().focused orelse return error.TestUnexpectedResult;
+    Asked.pane = pane;
+    try std.testing.expect(win32.IsWindowVisible(pane.hwnd).toBool());
+    try std.testing.expect(TestQuick.shows);
+
+    // Put away: its terminal's own window stays shown, and the renderer
+    // is asked once the frame is hidden.
+    try TestQuick.hideInFront(&app, quick);
+    try std.testing.expect(shown(pane.hwnd));
+    try std.testing.expectEqual(1, Asked.count);
+    try std.testing.expect(!Asked.early);
+
+    // Shown again, and the session locks: its terminal is told it cannot
+    // be seen while the frame still shows, and nothing is asked.
+    try TestQuick.toggle(&app);
+    try std.testing.expect(TestQuick.shows);
+    app.sessionChanged(win32.WTS_SESSION_LOCK);
+    testPump();
+    try std.testing.expect(quick.locked);
+    try std.testing.expect(!TestQuick.shows);
+    try std.testing.expect(win32.IsWindowVisible(pane.hwnd).toBool());
+    try std.testing.expectEqual(1, Asked.count);
+
+    // Put away while locked. The core ignores a terminal told twice that
+    // it cannot be seen, so only this reaches the renderer.
+    try TestQuick.hideInFront(&app, quick);
+    try std.testing.expectEqual(2, Asked.count);
+    try std.testing.expect(!Asked.early);
+}
+
 test "win32: the quick terminal on its way out is hidden no further, and owns no prompt" {
     // On a desktop of its own, as the toggle's test (testOnOwnDesktop).
     try testOnOwnDesktop(testQuickOnItsWayOut, .{});
