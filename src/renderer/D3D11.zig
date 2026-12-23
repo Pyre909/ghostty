@@ -1389,31 +1389,26 @@ pub fn gpuResourcesReleased(self: *D3D11) void {
 /// The width and height a hidden window's swap chain is resized to.
 const hidden_chain_size: api.UINT = 1;
 
-/// Resize the swap chain of a hidden window to one pixel. A flip model
-/// chain holds two buffers the size of the window, and for a terminal
-/// whose window is hidden, as the Win32 runtime hides the terminals of
-/// every tab but the selected one, nothing draws to them or shows them
-/// (measured: 34 MiB for each such terminal of a maximized 2832x1614
-/// window, 137 MiB of a five tab window's 190). `present` resizes the
-/// chain to each frame's target, so the first frame after the window is
-/// shown brings the buffers back. The caller cleared the pipeline state,
-/// so nothing holds a back buffer, which ResizeBuffers requires, and
-/// flushes afterwards, which is what frees them.
+/// Resize the swap chain of a hidden window to one pixel, so that the
+/// caller's flush frees its buffers. A flip model chain holds two the
+/// size of the window, and nothing draws to those of a hidden window or
+/// shows them: the Win32 runtime hides the terminals of every tab but the
+/// selected one, and those a zoomed split covers. The caller cleared the
+/// pipeline state, so nothing holds a back buffer, which ResizeBuffers
+/// requires. `present` resizes the chain to each frame's target, so the
+/// first frame after the window is shown brings the buffers back.
 ///
-/// Resizing presents nothing, so the window keeps showing the frame it
-/// was last given until the next one, the same as with the buffers kept.
-/// Measured on Windows 11: a tab selected again showed, until its first
-/// frame, the pixels it shows there without this, after two minutes
-/// hidden with an HWND chain and after eight seconds with a composition
-/// chain. Presenting the resized chain as well was measured too, and
-/// leaves the window blank until that frame.
+/// The resized chain is not presented. The window then keeps showing the
+/// frame it was last given until its next one, as it does with the
+/// buffers kept; presenting would leave it blank until then.
 ///
 /// Only a hidden window. The generic renderer also releases its resources
 /// for a surface that cannot be seen though its window is shown (a
-/// minimized or cloaked frame, a locked session). The system goes on
-/// drawing such a window, in a thumbnail for one, and what it draws of a
-/// chain resized under it was not measured, so those keep their buffers.
-/// Nor was a chain in full-screen, which is left as it is.
+/// minimized or cloaked frame, a locked session), and the system goes on
+/// drawing such a window, in a thumbnail for one, so those keep their
+/// buffers. A chain DXGI has in full-screen is not resized either: the
+/// renderer never asks for that state and only gets out of it
+/// (`fullscreen_chain`).
 ///
 /// A lost device is left to recovery, which makes a new chain.
 fn shrinkHiddenChain(self: *D3D11) void {
@@ -1428,8 +1423,9 @@ fn shrinkHiddenChain(self: *D3D11) void {
 
     const hr = self.swap_chain.resizeBuffers(0, hidden_chain_size, hidden_chain_size, .UNKNOWN, desc.Flags);
     if (api.failed(hr)) {
-        // The buffers stay as they were; the next frame's present reports
-        // a device that was lost.
+        // The chain keeps its buffers, and the next frame's present
+        // resizes it as usual. A device that was removed is found by
+        // that frame.
         log.warn("ResizeBuffers of a hidden window's chain failed hwnd={x} hr=0x{x}", .{
             @intFromPtr(hwnd), @as(u32, @bitCast(hr)),
         });
