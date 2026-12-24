@@ -7251,10 +7251,7 @@ fn clientRect(hwnd: win32.HWND) !win32.RECT {
 
 /// For tests: whether a window is shown itself, whatever its parent is
 /// (IsWindowVisible is false for every child of a hidden frame).
-fn shown(hwnd: win32.HWND) bool {
-    const visible: isize = win32.WS_VISIBLE;
-    return win32.GetWindowLongPtrW(hwnd, win32.GWL_STYLE) & visible != 0;
-}
+const shown = SearchBar.visibleStyle;
 
 /// For tests: whether a frame has its caption.
 fn captioned(hwnd: win32.HWND) bool {
