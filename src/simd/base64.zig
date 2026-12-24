@@ -281,9 +281,13 @@ test "base64 decode with whitespace writes inside maxLen" {
     // Encoded bytes cut in three by two runs of whitespace, with and
     // without padding, and with one character too many. The lengths sit
     // on and around the 64-character block the SIMD decoders work in,
-    // where they hand over to their tail code. Every caller allocates
-    // maxLen(input) bytes and no more, so a decoder must leave what
-    // follows them alone, whether it gives the bytes back or an error.
+    // where they hand over to their tail code. Callers give the decoder
+    // exactly maxLen(input) bytes: most allocate that much, and the kitty
+    // graphics parser decodes in place into the first maxLen bytes of its
+    // own input, where what follows is input not yet read. So a decoder
+    // must not write past maxLen, whether it gives the bytes back or an
+    // error. The buffers here never overlap: decoding in place is not
+    // what this test covers.
     const parts = [_]usize{ 0, 1, 2, 3, 4, 15, 16, 17, 47, 48, 60, 63, 64, 65, 127, 128, 129 };
     const gaps = [_]usize{ 0, 1, 2, 3, 15, 16, 17, 63, 64, 65, 128 };
     const second_gaps = [_]usize{ 0, 1, 64 };
