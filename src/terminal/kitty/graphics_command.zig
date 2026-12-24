@@ -1312,6 +1312,44 @@ test "feedSlice respects max_bytes" {
     try testing.expectError(error.OutOfMemory, p.feedSlice("cde"));
 }
 
+test "payload decoded on top of itself" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // decodeData decodes the payload into the front of the buffer that
+    // holds it. That gives the right bytes only while the decoder has
+    // read every character before it writes over it, which a decoder
+    // working a block at a time is free not to do. So every payload
+    // length from nothing to many blocks, with and without padding, has
+    // to come back as the bytes that were encoded.
+    var bytes: [1024]u8 = undefined;
+    for (&bytes, 0..) |*b, i| b.* = @truncate(i *% 167 +% 13);
+
+    const padded = std.base64.standard.Encoder;
+    const unpadded = std.base64.standard_no_pad.Encoder;
+    var text: [padded.calcSize(bytes.len)]u8 = undefined;
+
+    for (0..bytes.len + 1) |n| {
+        const want = bytes[0..n];
+        for ([_]std.base64.Base64Encoder{ padded, unpadded }) |encoder| {
+            errdefer std.debug.print(
+                "{d} bytes, padding {?c}\n",
+                .{ n, encoder.pad_char },
+            );
+
+            var p = Parser.init(alloc, 1024 * 1024);
+            defer p.deinit();
+            try p.feedSlice("f=24,s=10,v=20;");
+            try p.feedSlice(encoder.encode(&text, want));
+            const command = try p.complete(alloc);
+            defer command.deinit(alloc);
+
+            try testing.expect(command.control == .transmit);
+            try testing.expectEqualSlices(u8, want, command.data);
+        }
+    }
+}
+
 test "transmission ignores 'm' if medium is not direct" {
     const testing = std.testing;
     const alloc = testing.allocator;
