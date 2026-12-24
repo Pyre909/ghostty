@@ -24,7 +24,7 @@
     {
       "name": "simdutf",
       "kind": "vendored",
-      "version": "9.0.0",
+      "version": "9.6.0",
       "commit": null,
       "url": "https://github.com/simdutf/simdutf",
       "path": "pkg/simdutf/vendor",
