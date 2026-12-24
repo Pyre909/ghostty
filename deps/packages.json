@@ -14,10 +14,10 @@
     "url": "https://deps.files.ghostty.org/breakpad-b99f444ba5f6b98cac261cbb391d8766b34a5918.tar.gz",
     "hash": "sha256-bMqYlD0amQdmzvYQd8Ca/1k4Bj/heh7+EijlQSttatk="
   },
-  "N-V-__8AAJ0BOADACTmMHO-NUReZ9f6jk97_sQz27yQqiNu_": {
+  "N-V-__8AAI7vNwBwdCpbEKNVbdP3ckbEzI6IPp85LjWxFZSf": {
     "name": "conpty",
-    "url": "https://github.com/Pyre909/ghostty/releases/download/conpty-1.25.260930003/microsoft.windows.console.conpty.1.25.260930003.zip",
-    "hash": "sha256-ArB7NJr2bYARWb355EDUoc54u5UfN/yGCXMWZa/a5+4="
+    "url": "https://github.com/Pyre909/ghostty/releases/download/conpty-1.25.261221001/microsoft.windows.console.conpty.1.25.261221001.zip",
+    "hash": "sha256-lv7TT7i8i0jsqLCSyloR6jkjWTitkoJ0kKEIh33P8jc="
   },
   "N-V-__8AAOgqbADacob-q2_DMQlmgaG4xKHRuW-6PJ4oJzMZ": {
     "name": "fontconfig",

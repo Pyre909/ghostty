@@ -37,6 +37,6 @@ https://deps.files.ghostty.org/zig_wayland-27dda01712ddf3cb46ebd93380d88b01a7c82
 https://deps.files.ghostty.org/zigimg-734fa919fb15b7917d4eb124f53600348f4ffa30.tar.gz
 https://deps.files.ghostty.org/zigimg-c701c9f99779d7ddf594dcc6da8f858fd277d61f.tar.gz
 https://deps.files.ghostty.org/zlib-1220fed0c74e1019b3ee29edae2051788b080cd96e90d56836eea857b0b966742efb.tar.gz
-https://github.com/Pyre909/ghostty/releases/download/conpty-1.25.260930003/microsoft.windows.console.conpty.1.25.260930003.zip
+https://github.com/Pyre909/ghostty/releases/download/conpty-1.25.261221001/microsoft.windows.console.conpty.1.25.261221001.zip
 https://github.com/Pyre909/libxev/archive/685ac7e1a4860594e0cb358bbd3d1f8d4aa44be2.tar.gz
 https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz
