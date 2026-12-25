@@ -239,10 +239,10 @@
       url = "https://deps.files.ghostty.org/zigimg-734fa919fb15b7917d4eb124f53600348f4ffa30.tar.gz";
       hash = "sha256-BT1kLSbTwTMEZ2C9cirNzodfPUoeWzUWnELW/LpI0w4=";
     };
-    "N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o" = fetchzip {
+    "N-V-__8AAH8jNwDPTrkJ1_Rx__jQMDeVEmuPIIHps-wt3xza" = fetchzip {
       name = "zlib";
-      url = "https://deps.files.ghostty.org/zlib-1220fed0c74e1019b3ee29edae2051788b080cd96e90d56836eea857b0b966742efb.tar.gz";
-      hash = "sha256-TkPLWSN5QcPlL9D0kc/yhH0/puE9bFND24aj5NVDKYs=";
+      url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz";
+      hash = "sha256-m60GWAMQwB3D0O2G+XUaf6XxRSo+a9iUNv8vTaz4u+s=";
     };
   };
 
