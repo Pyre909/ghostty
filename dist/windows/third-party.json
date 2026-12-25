@@ -99,6 +99,13 @@
         }
       ]
     },
+    "libpng": {
+      "texts": [
+        {
+          "package_file": "LICENSE"
+        }
+      ]
+    },
     "uucode": {
       "add": [
         {

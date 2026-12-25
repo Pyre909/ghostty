@@ -587,6 +587,13 @@ class TestCollect(Fixture):
             ],
         )
 
+    def test_override_texts_replace_a_licenses_folder(self) -> None:
+        # A package may keep licenses there for files the app does not
+        # link, as libpng does for its CI scripts.
+        write(self.repo / "zig-pkg/N-V-zlib/LICENSES/MIT.txt", "MIT text\n")
+        self.overrides["packages"]["zlib"] = {"texts": [{"package_file": "LICENSE"}]}
+        self.assertEqual(self.by_name()["zlib"].texts, [("LICENSE", "zlib license")])
+
     def test_added_texts(self) -> None:
         write(self.repo / "zig-pkg/N-V-zlib/docs/FTL.TXT", "intro\nFTL\nbody\nend\n")
         write(self.repo / "dist/windows/licenses/extra.txt", "extra\n")

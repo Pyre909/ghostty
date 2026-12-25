@@ -46,7 +46,9 @@ dist/windows/third-party.json adds what the report cannot know:
                 license texts; a font's copyright notice is read from the
                 font itself;
     packages    the texts, by package name, for a fetched package that has
-                no license file at its root;
+                no license file at its root, or whose license files there
+                also cover files the app does not link (libpng keeps the
+                licenses of its own CI scripts in its LICENSES folder);
     installed   files the build installs rather than links (the ConPTY
                 host, the themes, bash-preexec), by installed path, each
                 naming the package or vendored entry it comes from. Each
