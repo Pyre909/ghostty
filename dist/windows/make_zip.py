@@ -56,7 +56,8 @@ dist/windows/third-party.json adds what the report cannot know:
 
 A fetched package's license texts are the files at its root named LICENSE,
 LICENCE, COPYING, NOTICE, UNLICENSE or OFL, optionally with a -SUFFIX and a
-.txt, .md or .rst extension. A path in this repository is Ghostty's own
+.txt, .md or .rst extension, and every file in a LICENSES folder there
+(REUSE's layout). A path in this repository is Ghostty's own
 unless it is vendored, and a path with a "vendor" component must be
 vendored, so that new vendored code cannot slip in unnoticed.
 
