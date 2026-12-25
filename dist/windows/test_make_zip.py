@@ -927,6 +927,16 @@ class TestRepository(unittest.TestCase):
         listed = {p for e in overrides.get("embedded", []) for p in e["paths"]}
         self.assertEqual(embeds - listed, set())
 
+    def test_libpng_lists_only_its_own_license(self) -> None:
+        # libpng's LICENSES folder holds the licenses of its CI scripts,
+        # which the app does not link. Without this entry the notices
+        # would carry them.
+        overrides = json.loads(mz.OVERRIDES.read_text("utf-8"))
+        self.assertEqual(
+            overrides["packages"].get("libpng"),
+            {"texts": [{"package_file": "LICENSE"}]},
+        )
+
 
 class TestTree(unittest.TestCase):
     def make_tree(self, top: Path) -> None:
