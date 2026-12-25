@@ -115,10 +115,10 @@
       url = "https://deps.files.ghostty.org/JetBrainsMono-2.304.tar.gz";
       hash = "sha256-xXppHouCrQmLWWPzlZAy5AOPORCHr3cViFulkEYQXMQ=";
     };
-    "N-V-__8AAJrvXQCqAT8Mg9o_tk6m0yf5Fz-gCNEOKLyTSerD" = fetchzip {
+    "N-V-__8AALklYQB8O4neIy7xVIGTKkDqkIwe5uoN9ExqSXov" = fetchzip {
       name = "libpng";
-      url = "https://deps.files.ghostty.org/libpng-1220aa013f0c83da3fb64ea6d327f9173fa008d10e28bc9349eac3463457723b1c66.tar.gz";
-      hash = "sha256-Mo1M8TuVaoSIb7Hy2u6zgjZ1DKgpmgNmGRP6dGg/aTs=";
+      url = "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz";
+      hash = "sha256-3+wFnGvQxPbK5DepBu0EWqnjEy1UBOUtEsq6+jphHKk=";
     };
     "libxev-0.0.0-86vtc2sfFABv926D9QzPWmlwpcLoSDVExeCgTjhzj60o" = fetchzip {
       name = "libxev";
