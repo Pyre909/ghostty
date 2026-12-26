@@ -3793,7 +3793,9 @@ pub fn refreshCallback(self: *Surface) !void {
     crash.sentry.thread_state = self.crashThreadState();
     defer crash.sentry.thread_state = null;
 
-    // The point of this callback is to schedule a render, so do that.
+    // The point of this callback is to schedule a render, so do that. The
+    // apprt wants the frame again even if nothing in it changed.
+    self.renderer.drawAgain();
     try self.queueRender();
 }
 

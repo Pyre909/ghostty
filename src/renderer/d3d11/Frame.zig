@@ -60,14 +60,18 @@ pub inline fn renderPass(
 /// Presentation is synchronous on this thread either way; `sync` only
 /// tells `present` whose frame this is. The frame is unhealthy only
 /// when the device was lost; a present that failed for any other reason,
-/// or a frame dropped for a stale size, leaves the renderer healthy.
+/// or a frame dropped for a stale size, leaves the renderer healthy, but
+/// the screen shows an older frame, so this one is wanted again.
 pub fn complete(self: *Self, sync: bool) void {
     // The colour this frame cleared to: the terminal's background as the
     // generic renderer last took it, under the draw mutex this runs in.
     const bg = self.renderer.uniforms.bg_color;
     const health: Health = if (self.renderer.api.present(self.target.*, .{ bg[0], bg[1], bg[2] }, sync)) .healthy else |err| switch (err) {
         error.DeviceLost => .unhealthy,
-        error.PresentFailed => .healthy,
+        error.PresentFailed, error.StaleSize => healthy: {
+            self.renderer.drawAgain();
+            break :healthy .healthy;
+        },
     };
 
     self.renderer.frameCompleted(health);

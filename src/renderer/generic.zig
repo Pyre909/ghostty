@@ -164,6 +164,149 @@ const CellsAtlas = struct {
     }
 };
 
+/// What tells a frame update whether the frame on the screen already
+/// shows what it built. The render thread is woken for more than changes:
+/// the cursor timer wakes it whether or not the cursor blinks. An update
+/// that builds the same as the last one has nothing to draw, unless the
+/// frame is wanted again for another reason.
+///
+/// All of it but `again` is guarded by the renderer's draw mutex.
+const ShownFrame = struct {
+    /// A hash of what the last frame update built, or null when the screen
+    /// is not known to show it.
+    fingerprint: ?u64 = null,
+
+    /// Set when the frame must be drawn again whatever the next update
+    /// builds: the apprt asked for it, or a frame did not reach the screen.
+    /// Any thread may set it. A frame update takes it, not a draw, so that
+    /// frames that keep failing are tried again at the pace of the updates
+    /// and do not keep a display link running.
+    again: std.atomic.Value(bool) = .init(false),
+
+    /// A frame update has built its cells. Returns whether `isNew` decides
+    /// if they are drawn. `quiet` says that nothing the update read asks
+    /// for a draw by itself; an update that is not quiet is always drawn.
+    fn compares(self: *ShownFrame, quiet: bool) bool {
+        // Taken whatever `quiet` says: this update's frame is the answer
+        // to it either way.
+        const again = self.again.swap(false, .acq_rel);
+        if (!quiet or again) self.fingerprint = null;
+        return quiet;
+    }
+
+    /// Whether what was built differs from what the screen shows.
+    fn isNew(self: *ShownFrame, fingerprint: u64) bool {
+        if (self.fingerprint) |shown| if (shown == fingerprint) return false;
+        self.fingerprint = fingerprint;
+        return true;
+    }
+
+    /// A hash of what a frame update builds for the draw: the uniforms, the
+    /// background cells and the text cells (the cursor and the preedit text
+    /// are cells), and the focus, which is a custom shader's input as well.
+    fn hash(
+        uniforms: []const u8,
+        bg_cells: []const u8,
+        fg_rows: anytype,
+        focused: bool,
+    ) u64 {
+        var hasher: std.hash.Wyhash = .init(0);
+        hasher.update(uniforms);
+        hasher.update(bg_cells);
+        for (fg_rows) |row| {
+            // The length too: the same cells split over two rows another
+            // way are another picture.
+            hasher.update(std.mem.asBytes(&row.items.len));
+            hasher.update(std.mem.sliceAsBytes(row.items));
+        }
+        hasher.update(&[1]u8{@intFromBool(focused)});
+        return hasher.final();
+    }
+
+    /// A draw did not reach its end.
+    fn notDrawn(self: *ShownFrame) void {
+        self.fingerprint = null;
+    }
+
+    /// See `again`.
+    fn drawAgain(self: *ShownFrame) void {
+        self.again.store(true, .release);
+    }
+};
+
+test "shown frame: an update that builds the same again is not new" {
+    const testing = std.testing;
+    var shown: ShownFrame = .{};
+
+    // Nothing was shown yet.
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+
+    // The same again, however often.
+    for (0..3) |_| {
+        try testing.expect(shown.compares(true));
+        try testing.expect(!shown.isNew(1));
+    }
+
+    // Something else, and back.
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(2));
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+
+    // An update that read a change is new without a comparison, and the
+    // one after it has nothing to compare with.
+    try testing.expect(!shown.compares(false));
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+}
+
+test "shown frame: each thing a draw reads changes the hash" {
+    const testing = std.testing;
+    const Row = struct { items: []const u8 };
+    const rows: []const Row = &.{ .{ .items = "ab" }, .{ .items = "c" } };
+    const base = ShownFrame.hash("u", "bg", rows, true);
+    try testing.expectEqual(base, ShownFrame.hash("u", "bg", rows, true));
+
+    const others = [_]u64{
+        ShownFrame.hash("v", "bg", rows, true),
+        ShownFrame.hash("u", "bh", rows, true),
+        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "ab" }, .{ .items = "d" } }), true),
+        // The same cells, one of them in the other row.
+        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "a" }, .{ .items = "bc" } }), true),
+        ShownFrame.hash("u", "bg", rows, false),
+    };
+    for (others) |other| try testing.expect(other != base);
+}
+
+test "shown frame: a frame that was not drawn or is asked for is drawn again" {
+    const testing = std.testing;
+    var shown: ShownFrame = .{};
+    _ = shown.isNew(1);
+    try testing.expect(!shown.isNew(1));
+
+    shown.notDrawn();
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+
+    // Asked for, however often, before one update: drawn once.
+    shown.drawAgain();
+    shown.drawAgain();
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+    try testing.expect(shown.compares(true));
+    try testing.expect(!shown.isNew(1));
+
+    // An update that is new by itself answers the request too: after the
+    // one with nothing to compare with, nothing is drawn.
+    shown.drawAgain();
+    try testing.expect(!shown.compares(false));
+    try testing.expect(shown.compares(true));
+    try testing.expect(shown.isNew(1));
+    try testing.expect(shown.compares(true));
+    try testing.expect(!shown.isNew(1));
+}
+
 test "cells atlas: cells are stale after another grid or an emptying" {
     const testing = std.testing;
     var c: CellsAtlas = .{ .grid = 7, .generation = 0 };
@@ -394,10 +537,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// cells goes into a separate shader.
         cells: cellpkg.Contents,
 
-        /// Set to true after rebuildCells is called. This can be used
-        /// to determine if any possible changes have been made to the
-        /// cells for the draw call.
+        /// Set to true by a frame update that built something the last
+        /// one did not (see `frameIsNew`). This can be used to determine
+        /// if any possible changes have been made to the cells for the
+        /// draw call.
         cells_rebuilt: bool = false,
+
+        /// Whether the screen shows what the last frame update built. An
+        /// update that reads no change in the terminal and builds the same
+        /// again has nothing new to draw.
+        shown_frame: ShownFrame = .{},
 
         /// Set to true after the Kitty image placements are rebuilt. Like
         /// `cells_rebuilt`, this means the next frame must be drawn. This
@@ -1587,6 +1736,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// frames can be presented.
         pub fn setPresentationHealth(self: *Self, health: Health) void {
             self.presentation_health.store(health, .seq_cst);
+
+            // The frame on the screen, if there is one, was presented the
+            // old way.
+            self.drawAgain();
         }
 
         /// Returns how well frames can be presented.
@@ -2034,6 +2187,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Reset our dirty state after updating.
             defer self.terminal_state.dirty = .false;
 
+            // An overlay is an image drawn anew on every update, whatever
+            // the terminal reports, so with one every update is drawn.
+            const had_overlay = self.overlay != null;
+
             // Rebuild the overlay image if we have one. We can do this
             // outside of any critical areas.
             self.rebuildOverlay(
@@ -2049,6 +2206,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
+
+                // Whether an earlier update still waits for its draw.
+                // Building the cells below sets the flag whatever they
+                // hold, so it is decided again at the end.
+                const draw_pending = self.cells_rebuilt;
 
                 // Build our GPU cells. The font grid empties its atlases
                 // when one is full and cannot grow, and that can happen
@@ -2127,10 +2289,50 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Update custom shader uniforms that depend on terminal state.
                 self.updateCustomShaderUniformsFromState();
+
+                // Not every update has something to draw. The cursor
+                // timer wakes this thread whether or not the cursor
+                // blinks, and the terminal then reports no change (which
+                // its `Dirty.false` documents as safe to skip once the
+                // prior state was rendered). What decides is what was
+                // built: the same uniforms and cells as last time draw
+                // the frame that is on the screen.
+                const quiet = self.terminal_state.dirty == .false and
+                    !failed and
+                    !self.cellsStale() and
+                    !had_overlay and
+                    self.overlay == null;
+                const new = self.frameIsNew(quiet);
+                self.cells_rebuilt = new or draw_pending;
             }
 
             // Start the display link now that the rebuilt frame is ready.
             self.syncDisplayLink(null, null);
+        }
+
+        /// Whether a frame update built something new to draw. It also
+        /// records what the update built, for the next one to compare
+        /// with, so every update calls it. `quiet` says that nothing the
+        /// update read asks for a draw by itself: the terminal reported
+        /// no change, the cells were built and are current, and there is
+        /// no overlay. An update that is not quiet is always new.
+        ///
+        /// This requires the draw mutex.
+        fn frameIsNew(self: *Self, quiet: bool) bool {
+            if (!self.shown_frame.compares(quiet)) return true;
+            return self.shown_frame.isNew(ShownFrame.hash(
+                std.mem.asBytes(&self.uniforms),
+                std.mem.sliceAsBytes(self.cells.bg_cells),
+                self.cells.fg_rows,
+                self.focused,
+            ));
+        }
+
+        /// Draw the frame again at the next frame update even if it builds
+        /// nothing new. This wakes nobody: whoever calls it does that, or
+        /// leaves it to the next wake. Safe to call from any thread.
+        pub fn drawAgain(self: *Self) void {
+            self.shown_frame.drawAgain();
         }
 
         /// Draw the frame to the screen.
@@ -2316,6 +2518,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             self.custom_shader_redraw = false;
             if (terminal_changed) self.terminal_generation += 1;
 
+            // A draw that does not reach its end leaves the screen behind
+            // what the last frame update built. The next update must not
+            // take that for drawn, however little it finds changed.
+            var drawn = false;
+            defer if (!drawn) self.shown_frame.notDrawn();
+
             // Wait for a frame to be available.
             const frame = swap_chain.nextFrame();
             errdefer swap_chain.releaseFrame();
@@ -2390,8 +2598,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 frame.target_config_modified = self.target_config_modified;
             }
 
-            // Upload images to the GPU as necessary.
-            _ = self.images.upload(self.alloc, &self.api);
+            // Upload images to the GPU as necessary. One that fails is
+            // missing from this frame, so there must be another.
+            if (!self.images.upload(self.alloc, &self.api)) self.drawAgain();
 
             // Upload the background image to the GPU as necessary.
             try self.uploadBackgroundImage();
@@ -2628,6 +2837,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     self.terminal_generation;
             }
 
+            drawn = true;
             return false;
         }
 
@@ -2647,6 +2857,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .renderer_health = health,
                 }, .{ .forever = {} });
             }
+
+            // The screen shows an older frame.
+            if (health == .unhealthy) self.drawAgain();
 
             // Always release our semaphore. The swap chain is
             // guaranteed to exist here: it is only torn down after
@@ -3250,6 +3463,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // running draws that end here.
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
+
+            // This draw was asked for and did not happen, so the update
+            // that builds the cells again is new whatever it builds.
+            self.shown_frame.notDrawn();
 
             // The cells may have been good when the last frame update
             // ended, in which case nothing else is going to build them

@@ -70,6 +70,7 @@ pub fn complete(self: *const Self, sync: bool) void {
             presentation_health,
         ) catch |err| {
             log.warn("failed to present render target: err={}", .{err});
+            self.renderer.drawAgain();
             break :frame null;
         };
 

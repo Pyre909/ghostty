@@ -1725,6 +1725,8 @@ pub const PresentError = error{
     DeviceLost,
     /// Any other failure. The frame itself was fine.
     PresentFailed,
+    /// The client area has another size than the frame, which was dropped.
+    StaleSize,
 };
 
 /// Copy a finished target to the back buffer and present it, from
@@ -1770,13 +1772,13 @@ pub fn present(self: *D3D11, target: Target, background: [3]u8, sync: bool) Pres
         .{ tw, th };
     switch (self.stale.frame(cw, ch, tw, th)) {
         .present => {},
-        .drop => return,
+        .drop => return error.StaleSize,
         .drop_warn => {
             log.warn(
                 "present hwnd={x}: {d} frames in a row rendered at {d}x{d} for a {d}x{d} client area were dropped; an embedding host must report the client size with ghostty_surface_set_size",
                 .{ @intFromPtr(self.hwnd), stale_warn_after, target.width, target.height, cw, ch },
             );
-            return;
+            return error.StaleSize;
         },
     }
 
@@ -2206,6 +2208,25 @@ test "d3d11: a hidden window's chain gives up its buffers until the next frame" 
         // Neither the shown window's chain nor the lost device's was
         // asked to resize.
         try testing.expectEqual(2, test_hidden_resizes);
+    }
+}
+
+test "d3d11: a frame of another size than the window is not taken for shown" {
+    const testing = std.testing;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    var r = try initWindow(hwnd, try loadCompiler(), true, .native, .hwnd);
+    defer r.deinit();
+
+    // Narrower and wider than the window, as in a drag. The run is long
+    // enough for the frame that is warned about, which is dropped too.
+    for ([_]usize{ 32, 96 }) |width| {
+        var target = try r.initTarget(width, 48);
+        defer target.deinit();
+        for (0..stale_warn_after) |_| {
+            try testing.expectError(error.StaleSize, r.present(target, .{ 0, 0, 0 }, false));
+        }
+        try expectPresents(&r, .IGNORE);
     }
 }
 

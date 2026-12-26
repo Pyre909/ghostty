@@ -84,6 +84,7 @@ fn bufferCompleted(
             block.sync,
         ) catch |err| {
             log.err("Failed to present render target: err={}", .{err});
+            block.renderer.drawAgain();
         };
     }
 
