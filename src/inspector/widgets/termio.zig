@@ -330,9 +330,12 @@ pub const Stream = struct {
             cimgui.c.ImGui_Separator();
 
             cimgui.c.ImGui_Text(
-                "Filter by string. Empty displays all, \"abc\" finds lines\n" ++
-                    "containing \"abc\", \"abc,xyz\" finds lines containing \"abc\"\n" ++
-                    "or \"xyz\", \"-abc\" excludes lines containing \"abc\".",
+                \\Filter by string. Empty displays all.
+                \\  abc        finds lines containing abc
+                \\  abc xyz    finds lines containing both abc and xyz
+                \\  abc,xyz    finds lines containing abc or xyz
+                \\  "abc xyz"  finds lines containing exactly abc xyz
+                \\  -abc       excludes lines containing abc
             );
             _ = cimgui.c.ImGuiTextFilter_Draw(
                 &handler.filter_text,
