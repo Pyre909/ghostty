@@ -204,11 +204,16 @@ const ShownFrame = struct {
     /// A hash of what a frame update builds for the draw: the uniforms, the
     /// background cells and the text cells (the cursor and the preedit text
     /// are cells), and the focus, which is a custom shader's input as well.
+    ///
+    /// Also the caret, the cursor's place in the viewport whether or not it
+    /// is shown. A hidden one is not in the picture, but the GTK apprt looks
+    /// for a moved caret to tell screen readers of when it gets a frame.
     fn hash(
         uniforms: []const u8,
         bg_cells: []const u8,
         fg_rows: anytype,
         focused: bool,
+        caret: ?terminal.RenderState.Cursor.Viewport,
     ) u64 {
         var hasher: std.hash.Wyhash = .init(0);
         hasher.update(uniforms);
@@ -220,6 +225,8 @@ const ShownFrame = struct {
             hasher.update(std.mem.sliceAsBytes(row.items));
         }
         hasher.update(&[1]u8{@intFromBool(focused)});
+        const place: [3]u32 = if (caret) |at| .{ 1, at.x, at.y } else @splat(0);
+        hasher.update(std.mem.asBytes(&place));
         return hasher.final();
     }
 
@@ -271,16 +278,22 @@ test "shown frame: each thing a draw reads changes the hash" {
     const testing = std.testing;
     const Row = struct { items: []const u8 };
     const rows: []const Row = &.{ .{ .items = "ab" }, .{ .items = "c" } };
-    const base = ShownFrame.hash("u", "bg", rows, true);
-    try testing.expectEqual(base, ShownFrame.hash("u", "bg", rows, true));
+    const Caret = terminal.RenderState.Cursor.Viewport;
+    const caret: Caret = .{ .x = 0, .y = 0, .wide_tail = false };
+    const base = ShownFrame.hash("u", "bg", rows, true, caret);
+    try testing.expectEqual(base, ShownFrame.hash("u", "bg", rows, true, caret));
 
     const others = [_]u64{
-        ShownFrame.hash("v", "bg", rows, true),
-        ShownFrame.hash("u", "bh", rows, true),
-        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "ab" }, .{ .items = "d" } }), true),
+        ShownFrame.hash("v", "bg", rows, true, caret),
+        ShownFrame.hash("u", "bh", rows, true, caret),
+        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "ab" }, .{ .items = "d" } }), true, caret),
         // The same cells, one of them in the other row.
-        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "a" }, .{ .items = "bc" } }), true),
-        ShownFrame.hash("u", "bg", rows, false),
+        ShownFrame.hash("u", "bg", @as([]const Row, &.{ .{ .items = "a" }, .{ .items = "bc" } }), true, caret),
+        ShownFrame.hash("u", "bg", rows, false, caret),
+        // The caret alone, and one outside the viewport.
+        ShownFrame.hash("u", "bg", rows, true, .{ .x = 1, .y = 0, .wide_tail = false }),
+        ShownFrame.hash("u", "bg", rows, true, .{ .x = 0, .y = 1, .wide_tail = false }),
+        ShownFrame.hash("u", "bg", rows, true, null),
     };
     for (others) |other| try testing.expect(other != base);
 }
@@ -2329,6 +2342,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 std.mem.sliceAsBytes(self.cells.bg_cells),
                 self.cells.fg_rows,
                 self.focused,
+                self.terminal_state.cursor.viewport,
             ));
         }
 
