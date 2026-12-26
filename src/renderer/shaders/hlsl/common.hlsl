@@ -112,11 +112,13 @@ float4 contrasted_color(float min_ratio, float4 fg, float4 bg) {
 
 // Converts a color from sRGB gamma encoding to linear.
 float4 linearize(float4 srgb) {
-    float3 cutoff = (float3)(srgb.rgb <= float3(0.04045, 0.04045, 0.04045));
+    // A choice for each channel, as GLSL's mix is with a boolean vector,
+    // not a blend of the two by a weight of 0 or 1.
+    bool3 cutoff = srgb.rgb <= float3(0.04045, 0.04045, 0.04045);
     float3 higher = pow((srgb.rgb + float3(0.055, 0.055, 0.055)) / float3(1.055, 1.055, 1.055), float3(2.4, 2.4, 2.4));
     float3 lower = srgb.rgb / float3(12.92, 12.92, 12.92);
 
-    return float4(lerp(higher, lower, cutoff), srgb.a);
+    return float4(cutoff ? lower : higher, srgb.a);
 }
 float linearize_scalar(float v) {
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
@@ -124,11 +126,11 @@ float linearize_scalar(float v) {
 
 // Converts a color from linear to sRGB gamma encoding.
 float4 unlinearize(float4 linear_color) {
-    float3 cutoff = (float3)(linear_color.rgb <= float3(0.0031308, 0.0031308, 0.0031308));
+    bool3 cutoff = linear_color.rgb <= float3(0.0031308, 0.0031308, 0.0031308);
     float3 higher = pow(linear_color.rgb, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) * float3(1.055, 1.055, 1.055) - float3(0.055, 0.055, 0.055);
     float3 lower = linear_color.rgb * float3(12.92, 12.92, 12.92);
 
-    return float4(lerp(higher, lower, cutoff), linear_color.a);
+    return float4(cutoff ? lower : higher, linear_color.a);
 }
 float unlinearize_scalar(float v) {
     return v <= 0.0031308 ? v * 12.92 : pow(v, 1.0 / 2.4) * 1.055 - 0.055;
