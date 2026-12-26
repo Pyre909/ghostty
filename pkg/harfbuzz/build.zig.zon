@@ -1,13 +1,13 @@
 .{
     .name = .harfbuzz,
-    .version = "11.0.0",
+    .version = "15.2.0",
     .fingerprint = 0xbd60917cd18865d8,
     .paths = .{""},
     .dependencies = .{
         // harfbuzz/harfbuzz
         .harfbuzz = .{
-            .url = "https://deps.files.ghostty.org/harfbuzz-11.0.0.tar.xz",
-            .hash = "N-V-__8AAG02ugUcWec-Ndp-i7JTsJ0dgF8nnJRUInkGLG7G",
+            .url = "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
+            .hash = "N-V-__8AANisaQY0zU3ZylNKXQ9tQH9GPWeJfF6INwFvGiPX",
             .lazy = true,
         },
 

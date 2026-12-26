@@ -12,7 +12,6 @@ https://deps.files.ghostty.org/ghostty-themes-release-20261214-150734-5783bad.tg
 https://deps.files.ghostty.org/glslang-12201278a1a05c0ce0b6eb6026c65cd3e9247aa041b1c260324bf29cee559dd23ba1.tar.gz
 https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst
 https://deps.files.ghostty.org/gtk4-layer-shell-1.1.0.tar.gz
-https://deps.files.ghostty.org/harfbuzz-11.0.0.tar.xz
 https://deps.files.ghostty.org/highway-66486a10623fa0d72fe91260f96c892e41aceb06.tar.gz
 https://deps.files.ghostty.org/libxml2-2.11.5.tar.gz
 https://deps.files.ghostty.org/oniguruma-1220c15e72eadd0d9085a8af134904d9a0f5dfcbed5f606ad60edc60ebeccd9706bb.tar.gz
@@ -38,5 +37,6 @@ https://deps.files.ghostty.org/zigimg-c701c9f99779d7ddf594dcc6da8f858fd277d61f.t
 https://github.com/Pyre909/ghostty/releases/download/conpty-1.25.261221001/microsoft.windows.console.conpty.1.25.261221001.zip
 https://github.com/Pyre909/libxev/archive/685ac7e1a4860594e0cb358bbd3d1f8d4aa44be2.tar.gz
 https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz
+https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
 https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
 https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz

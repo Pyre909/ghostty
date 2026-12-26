@@ -49,10 +49,10 @@
     "url": "https://deps.files.ghostty.org/gtk4-layer-shell-1.1.0.tar.gz",
     "hash": "sha256-mChCgSYKXu9bT2OlXxbEv2p4ihAgptsDfssPcfozaYg="
   },
-  "N-V-__8AAG02ugUcWec-Ndp-i7JTsJ0dgF8nnJRUInkGLG7G": {
+  "N-V-__8AANisaQY0zU3ZylNKXQ9tQH9GPWeJfF6INwFvGiPX": {
     "name": "harfbuzz",
-    "url": "https://deps.files.ghostty.org/harfbuzz-11.0.0.tar.xz",
-    "hash": "sha256-8WNRuv4hRyX+LB1bWfDZPkmQWkskeJn7kNcM/5U6K5s="
+    "url": "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
+    "hash": "sha256-4uxJCQdEODzb59+AjBztqvugape+jcQhH+VGulhfEss="
   },
   "N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE": {
     "name": "highway",

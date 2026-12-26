@@ -86,10 +86,10 @@
       url = "https://deps.files.ghostty.org/gtk4-layer-shell-1.1.0.tar.gz";
       hash = "sha256-UGhFeaBBIfC4ToWdyoX+oUzLlqJsjF++9U7mtszE0y0=";
     };
-    "N-V-__8AAG02ugUcWec-Ndp-i7JTsJ0dgF8nnJRUInkGLG7G" = fetchzip {
+    "N-V-__8AANisaQY0zU3ZylNKXQ9tQH9GPWeJfF6INwFvGiPX" = fetchzip {
       name = "harfbuzz";
-      url = "https://deps.files.ghostty.org/harfbuzz-11.0.0.tar.xz";
-      hash = "sha256-g9jRP85C9XGOKrnjtOgCa+u1WqJsEYC4W3IQjdMkbJ0=";
+      url = "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz";
+      hash = "sha256-8RuQW0tdklI++gdsCp4HHiZcBQ6fIAukHiti5udjdZc=";
     };
     "N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE" = fetchzip {
       name = "highway";
