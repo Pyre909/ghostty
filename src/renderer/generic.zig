@@ -183,15 +183,14 @@ const ShownFrame = struct {
     /// and do not keep a display link running.
     again: std.atomic.Value(bool) = .init(false),
 
-    /// A frame update has built its cells. Returns whether `isNew` decides
-    /// if they are drawn. `quiet` says that nothing the update read asks
-    /// for a draw by itself; an update that is not quiet is always drawn.
-    fn compares(self: *ShownFrame, quiet: bool) bool {
-        // Taken whatever `quiet` says: this update's frame is the answer
-        // to it either way.
+    /// A frame update has built its cells: take `again`, which this
+    /// update's frame is the answer to. Every update calls this, and a
+    /// `quiet` one then asks `isNew` whether to draw. `quiet` says that
+    /// nothing the update read asks for a draw by itself; an update that
+    /// is not quiet is always drawn.
+    fn takeAgain(self: *ShownFrame, quiet: bool) void {
         const again = self.again.swap(false, .acq_rel);
         if (!quiet or again) self.fingerprint = null;
-        return quiet;
     }
 
     /// Whether what was built differs from what the screen shows.
@@ -252,25 +251,25 @@ test "shown frame: an update that builds the same again is not new" {
     var shown: ShownFrame = .{};
 
     // Nothing was shown yet.
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(1));
 
     // The same again, however often.
     for (0..3) |_| {
-        try testing.expect(shown.compares(true));
+        shown.takeAgain(true);
         try testing.expect(!shown.isNew(1));
     }
 
     // Something else, and back.
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(2));
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(1));
 
     // An update that read a change is new without a comparison, and the
     // one after it has nothing to compare with.
-    try testing.expect(!shown.compares(false));
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(false);
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(1));
 }
 
@@ -305,7 +304,7 @@ test "shown frame: a frame that was not drawn or is asked for is drawn again" {
     try testing.expect(!shown.isNew(1));
 
     shown.notDrawn();
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(1));
 
     // Asked for, however often, before one update: drawn once. Draws
@@ -314,19 +313,19 @@ test "shown frame: a frame that was not drawn or is asked for is drawn again" {
     shown.drawAgain();
     shown.drawAgain();
     for (0..3) |_| try testing.expect(shown.wanted());
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(!shown.wanted());
     try testing.expect(shown.isNew(1));
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(!shown.isNew(1));
 
     // An update that is new by itself answers the request too: after the
     // one with nothing to compare with, nothing is drawn.
     shown.drawAgain();
-    try testing.expect(!shown.compares(false));
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(false);
+    shown.takeAgain(true);
     try testing.expect(shown.isNew(1));
-    try testing.expect(shown.compares(true));
+    shown.takeAgain(true);
     try testing.expect(!shown.isNew(1));
 }
 
@@ -1388,9 +1387,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             self.shaders = shaders;
             self.has_custom_shaders = shaders.post_pipelines.len > 0;
 
-            // Of the shaders loaded, which a backend that left one out
-            // may not all run: that can only say "reads the clock" of a
-            // set that does not, which animates as before.
+            // Taken from every source loaded, with any the backend left
+            // out. A wrong answer can then only be "reads the clock",
+            // which draws more often than the shaders need.
             self.custom_shaders_read_clock = reads_clock;
         }
 
@@ -2224,11 +2223,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
 
-                // Whether an earlier update still waits for its draw.
-                // Building the cells below sets the flag whatever they
-                // hold, so it is decided again at the end.
-                const draw_pending = self.cells_rebuilt;
-
                 // Build our GPU cells. The font grid empties its atlases
                 // when one is full and cannot grow, and that can happen
                 // in the middle of a rebuild, for a glyph of ours or of
@@ -2319,8 +2313,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     !self.cellsStale() and
                     !had_overlay and
                     self.overlay == null;
+                //
+                // The flag may still be set, by an earlier update that
+                // waits for its draw.
                 const new = self.frameIsNew(quiet);
-                self.cells_rebuilt = new or draw_pending;
+                self.cells_rebuilt = self.cells_rebuilt or new;
             }
 
             // Start the display link now that the rebuilt frame is ready.
@@ -2336,7 +2333,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// This requires the draw mutex.
         fn frameIsNew(self: *Self, quiet: bool) bool {
-            if (!self.shown_frame.compares(quiet)) return true;
+            self.shown_frame.takeAgain(quiet);
+            if (!quiet) return true;
             return self.shown_frame.isNew(ShownFrame.hash(
                 std.mem.asBytes(&self.uniforms),
                 std.mem.sliceAsBytes(self.cells.bg_cells),
@@ -3806,8 +3804,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 }
             }
 
-            // Update that our cells rebuilt
-            self.cells_rebuilt = true;
             self.cells_atlas.built(atlas_grid, atlas_generation);
 
             // Log some things
