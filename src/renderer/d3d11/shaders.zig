@@ -1084,6 +1084,9 @@ test "d3d11 shaders: the minimum contrast is of the text as it is drawn" {
     // does it: in linear light when blending is linear, and on the gamma
     // encoded values when it is not.
     //
+    // Text with an alpha of zero is seen as its background, so its contrast
+    // is one and it is drawn white or black on every background.
+    //
     // The cursor's glyph has an alpha under one where cursor-opacity asks
     // for it. What shows through it is not held against it: it is judged
     // on its premultiplied color alone.
@@ -1109,7 +1112,7 @@ test "d3d11 shaders: the minimum contrast is of the text as it is drawn" {
         .{ 255, 255, 255 }, .{ 0, 96, 0 },   .{ 255, 0, 0 },     .{ 0, 0, 255 },
         .{ 255, 255, 0 },   .{ 40, 44, 52 },
     };
-    const alphas = [_]u8{ 255, 200, 128, 64 };
+    const alphas = [_]u8{ 255, 200, 128, 64, 1, 0 };
     const cols = levels.len * levels.len * alphas.len;
     const rows = 2;
     var cells: [cols * rows]CellBg = undefined;
