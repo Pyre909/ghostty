@@ -3442,6 +3442,10 @@ keybind: Keybinds = .{},
 /// less than 10%) but allows the shader to animate. This only runs if there
 /// are custom shaders and the terminal is focused.
 ///
+/// The loop also only runs if a custom shader uses `iTime`, `iTimeDelta` or
+/// `iFrame`. A shader that uses none of them looks the same until the terminal
+/// changes, so it is only drawn then.
+///
 /// If this is set to `false`, the terminal and custom shader will only render
 /// when the terminal is updated. This is more efficient but the shader will
 /// not animate.
