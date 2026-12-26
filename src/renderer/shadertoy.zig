@@ -47,14 +47,20 @@ pub const Target = enum { glsl, msl, hlsl };
 
 /// Load a set of shaders from files and convert them to the target
 /// format. The shader order is preserved.
+///
+/// `reads_clock` is set to whether any of them reads a uniform that
+/// changes from one frame to the next by itself (see `readsClock`).
 pub fn loadFromFiles(
     alloc_gpa: Allocator,
     paths: configpkg.RepeatablePath,
     target: Target,
+    reads_clock: *bool,
 ) ![]const [:0]const u8 {
     var list: std.ArrayList([:0]const u8) = .empty;
     defer list.deinit(alloc_gpa);
     errdefer for (list.items) |shader| alloc_gpa.free(shader);
+
+    reads_clock.* = false;
 
     for (paths.value.items) |item| {
         const path, const optional = switch (item) {
@@ -62,13 +68,20 @@ pub fn loadFromFiles(
             .required => |path| .{ path, false },
         };
 
-        const shader = loadFromFile(alloc_gpa, path, target) catch |err| {
+        var shader_reads_clock: bool = undefined;
+        const shader = loadFromFile(
+            alloc_gpa,
+            path,
+            target,
+            &shader_reads_clock,
+        ) catch |err| {
             if (err == error.FileNotFound and optional) {
                 continue;
             }
 
             return err;
         };
+        if (shader_reads_clock) reads_clock.* = true;
         log.info("loaded custom shader path={s}", .{path});
         try list.append(alloc_gpa, shader);
     }
@@ -77,11 +90,13 @@ pub fn loadFromFiles(
 }
 
 /// Load a single shader from a file and convert it to the target language
-/// ready to be used with renderers.
+/// ready to be used with renderers. `reads_clock` is set as `readsClock`
+/// says.
 pub fn loadFromFile(
     alloc_gpa: Allocator,
     path: []const u8,
     target: Target,
+    reads_clock: *bool,
 ) ![:0]const u8 {
     var arena = ArenaAllocator.init(alloc_gpa);
     defer arena.deinit();
@@ -131,6 +146,8 @@ pub fn loadFromFile(
         try list.appendSlice(alloc, stream.written());
         break :spirv list.items;
     };
+
+    reads_clock.* = readsClock(spirv);
 
     // Convert to the target language
     return switch (target) {
@@ -367,6 +384,93 @@ fn spvCross(
     return try alloc.dupeSentinel(u8, std.mem.sliceTo(result, 0), 0);
 }
 
+/// The uniforms the renderer changes for every frame it draws, whatever
+/// the terminal does. Every other uniform changes only with something
+/// that draws a frame anyway: the terminal's cells, its colors, its
+/// size, the focus.
+const clock_uniforms: []const []const u8 = &.{ "time", "time_delta", "frame" };
+
+/// Whether a shader, as SPIR-V, reads one of `clock_uniforms`. A shader
+/// that reads none draws the same picture from the same terminal: its
+/// only other input is the terminal's own image, and no pass reads what
+/// an earlier frame drew. The renderer then has nothing to animate.
+///
+/// This is what the shader's code reaches from its entry point, not
+/// what it reads at run time, so a read behind a condition that is never
+/// true counts. If the shader cannot be inspected the answer is true,
+/// which is what the renderer assumed of every shader before.
+pub fn readsClock(spv: []const u8) bool {
+    return readsClockInner(spv) catch |err| {
+        log.warn("custom shader could not be inspected, assuming it animates err={}", .{err});
+        return true;
+    };
+}
+
+fn readsClockInner(spv: []const u8) error{ SpirvInvalid, SpvcFailed }!bool {
+    if (@mod(spv.len, 4) != 0) return error.SpirvInvalid;
+
+    const c = spvcross.c;
+    var ctx: c.spvc_context = undefined;
+    if (c.spvc_context_create(&ctx) != c.SPVC_SUCCESS) return error.SpvcFailed;
+    defer c.spvc_context_destroy(ctx);
+
+    var ir: c.spvc_parsed_ir = undefined;
+    if (c.spvc_context_parse_spirv(
+        ctx,
+        @ptrCast(@alignCast(spv.ptr)),
+        spv.len / 4,
+        &ir,
+    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+
+    // No target language: this compiler only answers questions.
+    var compiler: c.spvc_compiler = undefined;
+    if (c.spvc_context_create_compiler(
+        ctx,
+        c.SPVC_BACKEND_NONE,
+        ir,
+        c.SPVC_CAPTURE_MODE_TAKE_OWNERSHIP,
+        &compiler,
+    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+
+    var resources: c.spvc_resources = undefined;
+    if (c.spvc_compiler_create_shader_resources(
+        compiler,
+        &resources,
+    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+
+    // The prefix declares one uniform block. A shader that reads none of
+    // it may be left without the block, which is no clock either.
+    var blocks: [*c]const c.spvc_reflected_resource = undefined;
+    var block_count: usize = 0;
+    if (c.spvc_resources_get_resource_list_for_type(
+        resources,
+        c.SPVC_RESOURCE_TYPE_UNIFORM_BUFFER,
+        &blocks,
+        &block_count,
+    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+
+    for (0..block_count) |i| {
+        // One range for each member of the block that code reachable
+        // from the entry point reads.
+        var ranges: [*c]const c.spvc_buffer_range = undefined;
+        var range_count: usize = 0;
+        if (c.spvc_compiler_get_active_buffer_ranges(
+            compiler,
+            blocks[i].id,
+            &ranges,
+            &range_count,
+        ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+
+        for (0..range_count) |r| {
+            inline for (clock_uniforms) |name| {
+                if (ranges[r].offset == @offsetOf(Uniforms, name)) return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 /// Convert ShaderToy shader to null-terminated glsl for testing.
 fn testGlslZ(alloc: Allocator, src: []const u8) ![:0]const u8 {
     var buf: std.Io.Writer.Allocating = .init(alloc);
@@ -533,6 +637,86 @@ test "shadertoy to hlsl" {
     try testing.expect(std.mem.indexOf(u8, hlsl, "register(b1)") != null);
     try testing.expect(std.mem.indexOf(u8, hlsl, "register(t0)") != null);
     try testing.expect(std.mem.indexOf(u8, hlsl, "register(s0)") != null);
+}
+
+/// Whether a ShaderToy shader reads the clock, for testing.
+fn testReadsClock(src_shader: []const u8) !bool {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const src = try testGlslZ(alloc, src_shader);
+    defer alloc.free(src);
+
+    var buf: std.Io.Writer.Allocating = .init(alloc);
+    defer buf.deinit();
+    try spirvFromGlsl(&buf.writer, null, src);
+
+    var spvlist: std.array_list.Aligned(u8, .of(u32)) = .empty;
+    defer spvlist.deinit(alloc);
+    try spvlist.appendSlice(alloc, buf.written());
+
+    return try readsClockInner(spvlist.items);
+}
+
+test "shadertoy: a shader that reads no clock uniform does not read the clock" {
+    const testing = std.testing;
+
+    // Only its input and the size.
+    try testing.expect(!try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = texture(iChannel0, pixel / iResolution.xy);
+        \\}
+    ));
+
+    // Uniforms that change only with the terminal or the focus.
+    try testing.expect(!try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = texture(iChannel0, pixel / iResolution.xy);
+        \\    color.rgb *= iFocus > 0 ? 1.0 : 0.5;
+        \\    color.rgb += iTimeFocus + iTimeCursorChange + iCurrentCursor.x;
+        \\    color.rgb += iPalette[3] + iBackgroundColor;
+        \\}
+    ));
+
+    // The clock in a function nothing calls.
+    try testing.expect(!try testReadsClock(
+        \\float unused() { return iTime; }
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = texture(iChannel0, pixel / iResolution.xy);
+        \\}
+    ));
+}
+
+test "shadertoy: a shader that reads iTime, iTimeDelta or iFrame reads the clock" {
+    const testing = std.testing;
+
+    try testing.expect(try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = vec4(sin(iTime));
+        \\}
+    ));
+    try testing.expect(try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = vec4(iTimeDelta);
+        \\}
+    ));
+    try testing.expect(try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = vec4(float(iFrame % 2));
+        \\}
+    ));
+
+    // In a function called from the entry point.
+    try testing.expect(try testReadsClock(
+        \\float wave() { return sin(iTime); }
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = vec4(wave());
+        \\}
+    ));
+
+    // The shaders these tests convert.
+    try testing.expect(try testReadsClock(test_crt));
+    try testing.expect(try testReadsClock(test_focus));
 }
 
 const test_crt = @embedFile("shaders/test_shadertoy_crt.glsl");

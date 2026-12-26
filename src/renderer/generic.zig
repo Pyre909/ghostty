@@ -507,6 +507,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Whether or not we have custom shaders.
         has_custom_shaders: bool = false,
 
+        /// Whether any custom shader reads a uniform that changes from
+        /// one frame to the next by itself (`shadertoy.readsClock`). If
+        /// none does, the shaders draw the same picture until the
+        /// terminal changes and there is nothing to animate. True until
+        /// the shaders are loaded, as if every shader read it.
+        custom_shaders_read_clock: bool = true,
+
+        /// Set when a uniform the custom shaders may read has changed
+        /// with nothing else to draw for: the focus. The next draw then
+        /// draws, as it does for rebuilt cells.
+        custom_shader_redraw: bool = false,
+
         /// Our shader pipelines.
         shaders: Shaders,
 
@@ -1161,10 +1173,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             const arena_alloc = arena.allocator();
 
             // Load our custom shaders
+            var reads_clock: bool = false;
             const custom_shaders: []const [:0]const u8 = shadertoy.loadFromFiles(
                 arena_alloc,
                 self.config.custom_shaders,
                 GraphicsAPI.custom_shader_target,
+                &reads_clock,
             ) catch |err| err: {
                 log.warn("error loading custom shaders err={}", .{err});
                 break :err &.{};
@@ -1182,6 +1196,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // target rather than into a texture no pass reads.
             self.shaders = shaders;
             self.has_custom_shaders = shaders.post_pipelines.len > 0;
+
+            // Of the shaders loaded, which a backend that left one out
+            // may not all run: that can only say "reads the clock" of a
+            // set that does not, which animates as before.
+            self.custom_shaders_read_clock = reads_clock;
         }
 
         /// Callback called by renderer.Thread when it begins.
@@ -1467,6 +1486,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // gated by configuration and focus.
             const shader_delay: ?u64 = shader: {
                 if (!self.has_custom_shaders) break :shader null;
+
+                // Shaders that read no clock draw the same picture from
+                // the same terminal: a redraw would change nothing.
+                if (!self.custom_shaders_read_clock) break :shader null;
                 break :shader switch (self.config.custom_shader_animation) {
                     .false => null,
                     .always => draw_interval_ms,
@@ -1528,6 +1551,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             // Flag that we need to update our custom shaders
             self.custom_shader_focused_changed = true;
+
+            // The shaders can read the focus, and it changes no cell by
+            // itself: have the next draw show it.
+            if (self.has_custom_shaders) self.custom_shader_redraw = true;
 
             self.syncDisplayLink(null, null);
         }
@@ -1657,6 +1684,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // Only vsync if we have cell or image changes or animation
                 (self.cells_rebuilt or
                     self.images_rebuilt or
+                    self.custom_shader_redraw or
                     self.animationWake() != null);
 
             display_link.setRunning(should_run);
@@ -2241,6 +2269,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 swap_chain_rebuilt or
                 self.cells_rebuilt or
                 self.images_rebuilt or
+                self.custom_shader_redraw or
                 self.animationWake() != null or
                 sync;
 
@@ -2258,6 +2287,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
+            self.custom_shader_redraw = false;
 
             // Wait for a frame to be available.
             const frame = swap_chain.nextFrame();
