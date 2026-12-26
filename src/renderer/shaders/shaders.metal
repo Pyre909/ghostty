@@ -102,14 +102,34 @@ float contrast_ratio(float3 color1, float3 color2) {
   return (max(l1, l2) + 0.05f) / (min(l1, l2) + 0.05f);
 }
 
+// The color a premultiplied linear fg has once it is drawn over bg, in
+// linear space. With an alpha of one that is the fg itself. A fg with
+// a lower alpha (faint text) is blended over the bg, and what is seen
+// then depends on where the blend happens: on linear values when
+// `linear_blending` is set, on gamma encoded ones otherwise.
+//
+// The bg is taken as opaque, as `contrast_ratio` takes it.
+float3 blended_over(float4 fg, float4 bg, bool linear_blending) {
+  if (fg.a >= 1.0f) return fg.rgb;
+  if (linear_blending || fg.a <= 0.0f) return fg.rgb + bg.rgb * (1.0f - fg.a);
+
+  float3 fg_encoded = unlinearize(float4(fg.rgb / fg.a, 1.0f)).rgb;
+  float3 bg_encoded = unlinearize(float4(bg.rgb, 1.0f)).rgb;
+  return linearize(float4(mix(bg_encoded, fg_encoded, fg.a), 1.0f)).rgb;
+}
+
 // Return the fg if the contrast ratio is greater than min, otherwise
 // return a color that satisfies the contrast ratio. Currently, the color
 // is always white or black, whichever has the highest contrast ratio.
 //
+// The ratio is taken of `seen`, the color the fg has once it is drawn
+// over the bg (`blended_over`): for a fg with an alpha of one that is
+// the fg itself.
+//
 // Takes colors in linear RGB space. If your colors are gamma
 // encoded, linearize them before using them with this function.
-float4 contrasted_color(float min, float4 fg, float4 bg) {
-  float ratio = contrast_ratio(fg.rgb, bg.rgb);
+float4 contrasted_color(float min, float4 fg, float3 seen, float4 bg) {
+  float ratio = contrast_ratio(seen, bg.rgb);
   if (ratio < min) {
     float white_ratio = contrast_ratio(float3(1.0f), bg.rgb);
     float black_ratio = contrast_ratio(float3(0.0f), bg.rgb);
@@ -651,8 +671,14 @@ vertex CellTextVertexOut cell_text_vertex(
   // change the color of the text to ensure it has enough contrast
   // with the background.
   if (uniforms.min_contrast > 1.0f && (in.bools & NO_MIN_CONTRAST) == 0) {
-    // Ensure our minimum contrast
-    out.color = contrasted_color(uniforms.min_contrast, out.color, out.bg_color);
+    // Ensure our minimum contrast, of the color as it will be seen.
+    // Not so for the cursor: it is see-through only where cursor-opacity
+    // asks for it, and what shows through it is no contrast to repair.
+    float3 seen = out.color.rgb;
+    if ((in.bools & IS_CURSOR_GLYPH) == 0) {
+      seen = blended_over(out.color, out.bg_color, uniforms.use_linear_blending);
+    }
+    out.color = contrasted_color(uniforms.min_contrast, out.color, seen, out.bg_color);
   }
 
   // Check if current position is under cursor (including wide cursor)

@@ -137,8 +137,14 @@ VertexOut main(VertexIn in_data) {
     // change the color of the text to ensure it has enough contrast
     // with the background.
     if (min_contrast > 1.0f && (glyph_bools & NO_MIN_CONTRAST) == 0) {
-        // Ensure our minimum contrast
-        out_data.color = contrasted_color(min_contrast, out_data.color, out_data.bg_color);
+        // Ensure our minimum contrast, of the color as it will be seen.
+        // Not so for the cursor: it is see-through only where cursor-opacity
+        // asks for it, and what shows through it is no contrast to repair.
+        float3 seen = out_data.color.rgb;
+        if ((glyph_bools & IS_CURSOR_GLYPH) == 0) {
+            seen = blended_over(out_data.color, out_data.bg_color, (bools & USE_LINEAR_BLENDING) != 0);
+        }
+        out_data.color = contrasted_color(min_contrast, out_data.color, seen, out_data.bg_color);
     }
 
     // Check if current position is under cursor (including wide cursor)

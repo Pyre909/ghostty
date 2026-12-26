@@ -91,13 +91,17 @@ float contrast_ratio(float3 color1, float3 color2) {
 // return a color that satisfies the contrast ratio. Currently, the color
 // is always white or black, whichever has the highest contrast ratio.
 //
+// The ratio is taken of `seen`, the color the fg has once it is drawn
+// over the bg (`blended_over`): for a fg with an alpha of one that is
+// the fg itself.
+//
 // Takes colors in linear RGB space. If your colors are gamma
 // encoded, linearize them before using them with this function.
 //
 // One return rather than the GLSL's early returns: fxc warns about a
 // possibly uninitialized result for those.
-float4 contrasted_color(float min_ratio, float4 fg, float4 bg) {
-    float ratio = contrast_ratio(fg.rgb, bg.rgb);
+float4 contrasted_color(float min_ratio, float4 fg, float3 seen, float4 bg) {
+    float ratio = contrast_ratio(seen, bg.rgb);
     float4 result = fg;
     if (ratio < min_ratio) {
         float white_ratio = contrast_ratio(float3(1.0, 1.0, 1.0), bg.rgb);
@@ -134,6 +138,29 @@ float4 unlinearize(float4 linear_color) {
 }
 float unlinearize_scalar(float v) {
     return v <= 0.0031308 ? v * 12.92 : pow(v, 1.0 / 2.4) * 1.055 - 0.055;
+}
+
+// The color a premultiplied linear fg has once it is drawn over bg, in
+// linear space. With an alpha of one that is the fg itself. A fg with
+// a lower alpha (faint text) is blended over the bg, and what is seen
+// then depends on where the blend happens: on linear values when
+// `linear_blending` is set, on gamma encoded ones otherwise.
+//
+// The bg is taken as opaque, as `contrast_ratio` takes it. One return,
+// as `contrasted_color` has.
+float3 blended_over(float4 fg, float4 bg, bool linear_blending) {
+    float3 result = fg.rgb;
+    if (fg.a < 1.0) {
+        if (linear_blending || fg.a <= 0.0) {
+            result = fg.rgb + bg.rgb * (1.0 - fg.a);
+        } else {
+            float3 fg_encoded = unlinearize(float4(fg.rgb / fg.a, 1.0)).rgb;
+            float3 bg_encoded = unlinearize(float4(bg.rgb, 1.0)).rgb;
+            result = linearize(float4(lerp(bg_encoded, fg_encoded, fg.a), 1.0)).rgb;
+        }
+    }
+
+    return result;
 }
 
 // Load a 4 byte RGBA non-premultiplied color and linearize

@@ -1044,33 +1044,7 @@ test "d3d11 shaders: cell_text decodes a color glyph as premultiplied sRGB" {
         });
         pass.complete();
 
-        const staging_desc: api.D3D11_TEXTURE2D_DESC = .{
-            .Width = width,
-            .Height = height,
-            .MipLevels = 1,
-            .ArraySize = 1,
-            .Format = format,
-            .SampleDesc = .{ .Count = 1, .Quality = 0 },
-            .Usage = .STAGING,
-            .BindFlags = 0,
-            .CPUAccessFlags = api.D3D11_CPU_ACCESS_READ,
-            .MiscFlags = 0,
-        };
-        var staging_ptr: ?*api.ID3D11Texture2D = null;
-        if (api.failed(d.device.vtable.CreateTexture2D(d.device, &staging_desc, null, &staging_ptr)))
-            return error.D3D11Failed;
-        const staging = staging_ptr orelse return error.D3D11Failed;
-        defer api.release(staging);
-        d.context.vtable.CopyResource(d.context, staging.resource(), target.texture.resource());
-        var mapped: api.D3D11_MAPPED_SUBRESOURCE = undefined;
-        if (api.failed(d.context.vtable.Map(d.context, staging.resource(), 0, .READ, 0, &mapped)))
-            return error.D3D11Failed;
-        defer d.context.vtable.Unmap(d.context, staging.resource(), 0);
-        const data: [*]const u8 = @ptrCast(mapped.pData orelse return error.D3D11Failed);
-        for (0..height) |y| @memcpy(
-            picture[y * width * 4 ..][0 .. width * 4],
-            data[y * mapped.RowPitch ..][0 .. width * 4],
-        );
+        try testReadBack(d, target, format, width, height, picture);
 
         for (0..width * height) |i| {
             const texel = texels[i * 4 ..][0..4];
@@ -1102,6 +1076,180 @@ test "d3d11 shaders: cell_text decodes a color glyph as premultiplied sRGB" {
     try testing.expect(!std.mem.eql(u8, &pictures[0], &pictures[1]));
 }
 
+test "d3d11 shaders: the minimum contrast is of the text as it is drawn" {
+    // Faint text is drawn over its background at an alpha under one, so
+    // what is seen is between the two. The minimum contrast must hold for
+    // that color, and text that has it must be drawn as it is. The
+    // reference is the rule done here in f64, with the blend where the app
+    // does it: in linear light when blending is linear, and on the gamma
+    // encoded values when it is not.
+    //
+    // The cursor's glyph has an alpha under one where cursor-opacity asks
+    // for it. What shows through it is not held against it: it is judged
+    // on its premultiplied color alone.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const D3D11 = @import("../D3D11.zig");
+    const bufferpkg = @import("buffer.zig");
+    const Sampler = @import("Sampler.zig");
+    const Target = @import("Target.zig");
+    const Texture = @import("Texture.zig");
+
+    const d = try D3D11.TestDevice.init();
+    defer d.deinit();
+    const compile = try D3D11.loadCompiler();
+    var cache: ShaderCache = .init(testing.allocator);
+    defer cache.deinit();
+
+    // A cell for every text color at every alpha on every background,
+    // with channels of zero in all of them (RGBA). The first row is text,
+    // the second the same glyphs as the cursor's.
+    const levels = [_][3]u8{
+        .{ 0, 0, 0 },       .{ 64, 64, 64 }, .{ 128, 128, 128 }, .{ 229, 229, 229 },
+        .{ 255, 255, 255 }, .{ 0, 96, 0 },   .{ 255, 0, 0 },     .{ 0, 0, 255 },
+        .{ 255, 255, 0 },   .{ 40, 44, 52 },
+    };
+    const alphas = [_]u8{ 255, 200, 128, 64 };
+    const cols = levels.len * levels.len * alphas.len;
+    const rows = 2;
+    var cells: [cols * rows]CellBg = undefined;
+    var glyphs: [cols * rows]CellText = undefined;
+    for (&cells, &glyphs, 0..) |*cell, *glyph, n| {
+        const i = n % cols;
+        const row = n / cols;
+        const bg = levels[i % levels.len];
+        const fg = levels[i / levels.len % levels.len];
+        cell.* = bg ++ .{255};
+        glyph.* = .{
+            .glyph_size = .{ 1, 1 },
+            .bearings = .{ 0, 1 },
+            .grid_pos = .{ @intCast(i), @intCast(row) },
+            .color = fg ++ .{alphas[i / (levels.len * levels.len)]},
+            .atlas = .grayscale,
+            .bools = .{ .is_cursor_glyph = row == 1 },
+        };
+    }
+
+    // Every glyph is one covered pixel, and fills its cell.
+    const atlas = try Texture.init(
+        .{ .device = d.device, .context = d.context, .format = D3D11.atlasFormat(.grayscale) },
+        1,
+        1,
+        &.{255},
+    );
+    defer atlas.deinit();
+    var glyph_buffer = try bufferpkg.Buffer(CellText).initFill(
+        .{ .device = d.device, .context = d.context, .kind = .vertex },
+        &glyphs,
+    );
+    defer glyph_buffer.deinit();
+    var cells_buffer = try bufferpkg.Buffer(CellBg).initFill(
+        .{ .device = d.device, .context = d.context, .kind = .structured },
+        &cells,
+    );
+    defer cells_buffer.deinit();
+    var uniforms_buffer = try bufferpkg.Buffer(Uniforms).init(
+        .{ .device = d.device, .context = d.context, .kind = .constant },
+        1,
+    );
+    defer uniforms_buffer.deinit();
+    const sampler = try Sampler.init(.{ .device = d.device, .filter = .MIN_MAG_MIP_POINT, .address = .CLAMP });
+    defer sampler.deinit();
+
+    const min_contrast = 4.5;
+    for ([_]bool{ false, true }) |linear| {
+        const format: api.DXGI_FORMAT = if (linear) .B8G8R8A8_UNORM_SRGB else .B8G8R8A8_UNORM;
+        var s = try Shaders.init(testing.allocator, d.device, compile, &cache, &.{}, format);
+        defer s.deinit(testing.allocator);
+        var target = try Target.init(.{ .device = d.device, .format = format, .width = cols, .height = rows });
+        defer target.deinit();
+
+        var uniforms = std.mem.zeroes(Uniforms);
+        uniforms.projection_matrix = @bitCast(math.ortho2d(0, cols, rows, 0));
+        uniforms.screen_size = .{ cols, rows };
+        uniforms.cell_size = .{ 1, 1 };
+        uniforms.grid_size = .{ cols, rows };
+        uniforms.min_contrast = min_contrast;
+        // No cell is the cursor's, whose text has a color of its own.
+        uniforms.cursor_pos = @splat(std.math.maxInt(u16));
+        uniforms.bools.use_linear_blending = linear;
+        try uniforms_buffer.sync(&.{uniforms});
+
+        const pass: RenderPass = .begin(.{
+            .context = d.context,
+            .attachments = &.{.{
+                .target = .{ .target = target },
+                .clear_color = .{ 0, 0, 0, 0 },
+            }},
+            .default_sampler = sampler.sampler,
+        });
+        pass.step(.{
+            .pipeline = s.pipelines.cell_bg,
+            .uniforms = uniforms_buffer.buffer,
+            .buffers = &.{ null, cells_buffer.buffer },
+            .draw = D3D11.cellBgDraw(.{ .columns = cols, .rows = rows }),
+        });
+        pass.step(.{
+            .pipeline = s.pipelines.cell_text,
+            .uniforms = uniforms_buffer.buffer,
+            .buffers = &.{ glyph_buffer.buffer, cells_buffer.buffer },
+            .textures = &.{ atlas, null },
+            .draw = .{ .type = .triangle_strip, .vertex_count = 4, .instance_count = cols * rows },
+        });
+        pass.complete();
+
+        var picture: [cols * rows * 4]u8 = undefined;
+        try testReadBack(d, target, format, cols, rows, &picture);
+
+        // How many see-through cells of each row the rule changed, and how
+        // many it left: both must be there for the picture to say anything.
+        var changed: [rows]usize = @splat(0);
+        var left: [rows]usize = @splat(0);
+        for (cells, glyphs, 0..) |cell, glyph, i| {
+            const alpha = @as(f64, @floatFromInt(glyph.color[3])) / 255.0;
+            const cursor = glyph.bools.is_cursor_glyph;
+            var bg: [3]f64 = undefined;
+            var seen: [3]f64 = undefined;
+            var judged: [3]f64 = undefined;
+            for (&bg, &seen, &judged, cell[0..3], glyph.color[0..3]) |*b, *out, *j, bg_code, fg_code| {
+                const under = @as(f64, @floatFromInt(bg_code)) / 255.0;
+                const over = @as(f64, @floatFromInt(fg_code)) / 255.0;
+                b.* = testSrgbDecode(under);
+                out.* = if (linear)
+                    testSrgbDecode(over) * alpha + b.* * (1.0 - alpha)
+                else
+                    testSrgbDecode(over * alpha + under * (1.0 - alpha));
+                j.* = if (cursor) testSrgbDecode(over) * alpha else out.*;
+            }
+            const ratio = testContrast(judged, bg);
+            // Not a case for either answer to be right by its rounding.
+            try testing.expect(@abs(ratio - min_contrast) > 0.01);
+            const want: [3]f64 = if (ratio >= min_contrast)
+                seen
+            else if (testContrast(@splat(1), bg) > testContrast(@splat(0), bg))
+                @splat(1)
+            else
+                @splat(0);
+            if (alpha < 1.0) {
+                const count = if (ratio < min_contrast) &changed else &left;
+                count[i / cols] += 1;
+            }
+
+            const got = picture[i * 4 ..][0..4];
+            errdefer std.debug.print(
+                "linear={} cursor={} glyph {any} on {any} has {d:.2} and drew (BGRA) {any}\n",
+                .{ linear, cursor, glyph.color, cell, ratio, got.* },
+            );
+            for (want, 0..) |w, c| try testing.expectApproxEqAbs(
+                testSrgbEncode(w) * 255.0,
+                @as(f64, @floatFromInt(got[2 - c])),
+                test_color_tolerance,
+            );
+        }
+        for (changed, left) |c, l| try testing.expect(c > 0 and l > 0);
+    }
+}
+
 /// For tests: how far a drawn channel may be from the arithmetic done
 /// in f64, in levels of 255.
 const test_color_tolerance = 1.0;
@@ -1112,6 +1260,51 @@ fn testSrgbDecode(v: f64) f64 {
 
 fn testSrgbEncode(v: f64) f64 {
     return if (v <= 0.0031308) v * 12.92 else 1.055 * std.math.pow(f64, v, 1.0 / 2.4) - 0.055;
+}
+
+/// For tests: the contrast ratio of WCAG 2.0 between two linear colors.
+fn testContrast(a: [3]f64, b: [3]f64) f64 {
+    const la = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+    const lb = 0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2];
+    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
+}
+
+/// For tests: the bytes of a target, row after row with nothing between.
+fn testReadBack(
+    d: @import("../D3D11.zig").TestDevice,
+    target: @import("Target.zig"),
+    format: api.DXGI_FORMAT,
+    width: u32,
+    height: u32,
+    out: []u8,
+) !void {
+    const staging_desc: api.D3D11_TEXTURE2D_DESC = .{
+        .Width = width,
+        .Height = height,
+        .MipLevels = 1,
+        .ArraySize = 1,
+        .Format = format,
+        .SampleDesc = .{ .Count = 1, .Quality = 0 },
+        .Usage = .STAGING,
+        .BindFlags = 0,
+        .CPUAccessFlags = api.D3D11_CPU_ACCESS_READ,
+        .MiscFlags = 0,
+    };
+    var staging_ptr: ?*api.ID3D11Texture2D = null;
+    if (api.failed(d.device.vtable.CreateTexture2D(d.device, &staging_desc, null, &staging_ptr)))
+        return error.D3D11Failed;
+    const staging = staging_ptr orelse return error.D3D11Failed;
+    defer api.release(staging);
+    d.context.vtable.CopyResource(d.context, staging.resource(), target.texture.resource());
+    var mapped: api.D3D11_MAPPED_SUBRESOURCE = undefined;
+    if (api.failed(d.context.vtable.Map(d.context, staging.resource(), 0, .READ, 0, &mapped)))
+        return error.D3D11Failed;
+    defer d.context.vtable.Unmap(d.context, staging.resource(), 0);
+    const data: [*]const u8 = @ptrCast(mapped.pData orelse return error.D3D11Failed);
+    for (0..height) |y| @memcpy(
+        out[y * width * 4 ..][0 .. width * 4],
+        data[y * mapped.RowPitch ..][0 .. width * 4],
+    );
 }
 
 /// For tests: the real D3DCompile, counting its calls.

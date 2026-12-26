@@ -92,10 +92,14 @@ float contrast_ratio(vec3 color1, vec3 color2) {
 // return a color that satisfies the contrast ratio. Currently, the color
 // is always white or black, whichever has the highest contrast ratio.
 //
+// The ratio is taken of `seen`, the color the fg has once it is drawn
+// over the bg (`blended_over`): for a fg with an alpha of one that is
+// the fg itself.
+//
 // Takes colors in linear RGB space. If your colors are gamma
 // encoded, linearize them before using them with this function.
-vec4 contrasted_color(float min_ratio, vec4 fg, vec4 bg) {
-    float ratio = contrast_ratio(fg.rgb, bg.rgb);
+vec4 contrasted_color(float min_ratio, vec4 fg, vec3 seen, vec4 bg) {
+    float ratio = contrast_ratio(seen, bg.rgb);
     if (ratio < min_ratio) {
         float white_ratio = contrast_ratio(vec3(1.0, 1.0, 1.0), bg.rgb);
         float black_ratio = contrast_ratio(vec3(0.0, 0.0, 0.0), bg.rgb);
@@ -131,6 +135,22 @@ vec4 unlinearize(vec4 linear) {
 }
 float unlinearize(float v) {
     return v <= 0.0031308 ? v * 12.92 : pow(v, 1.0 / 2.4) * 1.055 - 0.055;
+}
+
+// The color a premultiplied linear fg has once it is drawn over bg, in
+// linear space. With an alpha of one that is the fg itself. A fg with
+// a lower alpha (faint text) is blended over the bg, and what is seen
+// then depends on where the blend happens: on linear values when
+// `linear_blending` is set, on gamma encoded ones otherwise.
+//
+// The bg is taken as opaque, as `contrast_ratio` takes it.
+vec3 blended_over(vec4 fg, vec4 bg, bool linear_blending) {
+    if (fg.a >= 1.0) return fg.rgb;
+    if (linear_blending || fg.a <= 0.0) return fg.rgb + bg.rgb * (1.0 - fg.a);
+
+    vec3 fg_encoded = unlinearize(vec4(fg.rgb / fg.a, 1.0)).rgb;
+    vec3 bg_encoded = unlinearize(vec4(bg.rgb, 1.0)).rgb;
+    return linearize(vec4(mix(bg_encoded, fg_encoded, fg.a), 1.0)).rgb;
 }
 
 // Load a 4 byte RGBA non-premultiplied color and linearize
