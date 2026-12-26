@@ -519,6 +519,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// draws, as it does for rebuilt cells.
         custom_shader_redraw: bool = false,
 
+        /// Counts the frames for which the built-in passes had something
+        /// new to draw. With custom shaders each frame state keeps the
+        /// terminal's picture in a texture and the count it was drawn
+        /// at, so a frame that is drawn only for the shaders (their
+        /// clock moved) can leave that picture as it is. Starts at 1: a
+        /// frame state's 0 is "no picture yet".
+        terminal_generation: u64 = 1,
+
         /// Our shader pipelines.
         shaders: Shaders,
 
@@ -753,6 +761,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             /// custom shader.
             chained: bool = false,
 
+            /// The renderer's `terminal_generation` at which the back
+            /// texture's picture of the terminal was drawn, or 0 if it
+            /// holds none.
+            terminal_generation: u64 = 0,
+
             /// Shadertoy uses a sampler for accessing the various channel
             /// textures. In Metal, we need to explicitly create these since
             /// the glslang-to-msl compiler doesn't do it for us (as we
@@ -769,11 +782,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             uniforms: UniformBuffer,
 
             const UniformBuffer = Buffer(shadertoy.Uniforms);
-
-            /// Swap the front and back textures.
-            pub fn swap(self: *CustomShaderState) void {
-                std.mem.swap(Texture, &self.front_texture, &self.back_texture);
-            }
 
             pub fn init(api: GraphicsAPI) !CustomShaderState {
                 // Create a GPU buffer to hold our uniforms.
@@ -845,6 +853,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.front_texture = front_texture;
                 self.back_texture = back_texture;
                 self.chained = chained;
+                self.terminal_generation = 0;
             }
         };
 
@@ -2279,14 +2288,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             //
             // While any animation is in progress (a pending animation wake)
             // every draw must actually render.
-            const needs_redraw =
+            const terminal_changed =
                 size_changed or
                 swap_chain_rebuilt or
                 self.cells_rebuilt or
                 self.images_rebuilt or
-                self.custom_shader_redraw or
-                self.animationWake() != null or
                 sync;
+            const needs_redraw =
+                terminal_changed or
+                self.custom_shader_redraw or
+                self.animationWake() != null;
 
             if (!needs_redraw) {
                 // Ask our caller to resync the display link once the draw
@@ -2303,6 +2314,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
             self.custom_shader_redraw = false;
+            if (terminal_changed) self.terminal_generation += 1;
 
             // Wait for a frame to be available.
             const frame = swap_chain.nextFrame();
@@ -2317,6 +2329,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.shaders.deinit(self.alloc);
                 try self.initShaders();
                 self.reinitialize_shaders = false;
+
+                // Other pipelines may draw the same terminal differently.
+                self.terminal_generation += 1;
             }
 
             // Our shaders should not be defunct at this point.
@@ -2384,72 +2399,84 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Update per-frame custom shader uniforms.
             try self.updateCustomShaderUniformsForFrame();
 
-            // Setup our frame data
-            try frame.uniforms.sync(&.{self.uniforms});
-            try frame.cells_bg.sync(self.cells.bg_cells);
-            const fg_count = try frame.cells.syncFromArrayLists(self.cells.fg_rows);
+            // With custom shaders the terminal is drawn to a texture of
+            // this frame's own, which keeps its picture. While that is
+            // the current one, a frame has only the shaders to run: the
+            // built-in passes and what is uploaded for them are skipped.
+            const draw_terminal = if (frame.custom_shader_state) |state|
+                state.terminal_generation != self.terminal_generation
+            else
+                true;
 
-            // If our background image buffer has changed, sync it.
-            if (frame.bg_image_buffer_modified != self.bg_image_buffer_modified) {
-                try frame.bg_image_buffer.sync(&.{self.bg_image_buffer});
+            var fg_count: usize = 0;
+            if (draw_terminal) {
+                // Setup our frame data
+                try frame.uniforms.sync(&.{self.uniforms});
+                try frame.cells_bg.sync(self.cells.bg_cells);
+                fg_count = try frame.cells.syncFromArrayLists(self.cells.fg_rows);
 
-                frame.bg_image_buffer_modified = self.bg_image_buffer_modified;
-            }
+                // If our background image buffer has changed, sync it.
+                if (frame.bg_image_buffer_modified != self.bg_image_buffer_modified) {
+                    try frame.bg_image_buffer.sync(&.{self.bg_image_buffer});
 
-            // If our font atlas changed, sync the texture data. The frame
-            // takes the atlas's count only once the sync succeeded, so
-            // that a failed one is tried again on this frame's next turn
-            // rather than taken as done.
-            //
-            // The grid's lock is held across both atlases and the check
-            // before them: the textures we draw with are then of the
-            // same atlas generation as the cells. If the cells are of an
-            // older one, or of another grid, the glyphs they point at
-            // are gone and drawing them would show other glyphs in their
-            // place, so this frame is not drawn (`drawStale`).
-            //
-            // Nothing to sync and nothing stale needs no lock: the frame's
-            // textures are its own copies, so if the atlases are emptied
-            // right after this check we still draw cells and textures
-            // that match each other.
-            const stale = stale: {
-                if (!self.cellsStale() and
-                    self.font_grid.atlas_grayscale.modified.load(.monotonic) <= frame.grayscale_modified and
-                    self.font_grid.atlas_color.modified.load(.monotonic) <= frame.color_modified)
-                {
+                    frame.bg_image_buffer_modified = self.bg_image_buffer_modified;
+                }
+
+                // If our font atlas changed, sync the texture data. The frame
+                // takes the atlas's count only once the sync succeeded, so
+                // that a failed one is tried again on this frame's next turn
+                // rather than taken as done.
+                //
+                // The grid's lock is held across both atlases and the check
+                // before them: the textures we draw with are then of the
+                // same atlas generation as the cells. If the cells are of an
+                // older one, or of another grid, the glyphs they point at
+                // are gone and drawing them would show other glyphs in their
+                // place, so this frame is not drawn (`drawStale`).
+                //
+                // Nothing to sync and nothing stale needs no lock: the frame's
+                // textures are its own copies, so if the atlases are emptied
+                // right after this check we still draw cells and textures
+                // that match each other.
+                const stale = stale: {
+                    if (!self.cellsStale() and
+                        self.font_grid.atlas_grayscale.modified.load(.monotonic) <= frame.grayscale_modified and
+                        self.font_grid.atlas_color.modified.load(.monotonic) <= frame.color_modified)
+                    {
+                        break :stale false;
+                    }
+
+                    self.font_grid.lock.lockSharedUncancelable(global.io());
+                    defer self.font_grid.lock.unlockShared(global.io());
+
+                    if (self.cellsStale()) break :stale true;
+
+                    texture: {
+                        const modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
+                        if (modified <= frame.grayscale_modified) break :texture;
+                        try self.syncAtlasTexture(&self.font_grid.atlas_grayscale, &frame.grayscale);
+                        frame.grayscale_modified = modified;
+                    }
+                    texture: {
+                        const modified = self.font_grid.atlas_color.modified.load(.monotonic);
+                        if (modified <= frame.color_modified) break :texture;
+                        try self.syncAtlasTexture(&self.font_grid.atlas_color, &frame.color);
+                        frame.color_modified = modified;
+                    }
+
                     break :stale false;
+                };
+                if (stale) {
+                    swap_chain.releaseFrame();
+                    return self.drawStale(sync);
                 }
-
-                self.font_grid.lock.lockSharedUncancelable(global.io());
-                defer self.font_grid.lock.unlockShared(global.io());
-
-                if (self.cellsStale()) break :stale true;
-
-                texture: {
-                    const modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
-                    if (modified <= frame.grayscale_modified) break :texture;
-                    try self.syncAtlasTexture(&self.font_grid.atlas_grayscale, &frame.grayscale);
-                    frame.grayscale_modified = modified;
-                }
-                texture: {
-                    const modified = self.font_grid.atlas_color.modified.load(.monotonic);
-                    if (modified <= frame.color_modified) break :texture;
-                    try self.syncAtlasTexture(&self.font_grid.atlas_color, &frame.color);
-                    frame.color_modified = modified;
-                }
-
-                break :stale false;
-            };
-            if (stale) {
-                swap_chain.releaseFrame();
-                return self.drawStale(sync);
             }
 
             // Get a frame context from the graphics API.
             var frame_ctx = try self.api.beginFrame(self, &frame.target);
             defer frame_ctx.complete(sync);
 
-            {
+            if (draw_terminal) {
                 var pass = frame_ctx.renderPass(&.{.{
                     .target = if (frame.custom_shader_state) |state|
                         .{ .texture = state.back_texture }
@@ -2562,16 +2589,21 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // Sync our uniforms.
                 try state.uniforms.sync(&.{self.custom_shader_uniforms});
 
+                // The first pass reads the terminal's picture in the back
+                // texture, and each later one what the pass before it
+                // wrote, the two textures taking turns. With one or two
+                // shaders nothing is written to the back texture, so its
+                // picture stays good for the next frame; a third shader
+                // reads the front texture and writes over it.
+                const count = self.shaders.post_pipelines.len;
                 for (self.shaders.post_pipelines, 0..) |pipeline, i| {
-                    // What this pass wrote is what the next one reads.
-                    // After the last pass the back texture stays the
-                    // one the terminal is drawn to: with one shader the
-                    // front texture is never a target.
-                    defer if (i < self.shaders.post_pipelines.len - 1) state.swap();
+                    const even = i % 2 == 0;
+                    const source = if (even) state.back_texture else state.front_texture;
+                    const dest = if (even) state.front_texture else state.back_texture;
 
                     var pass = frame_ctx.renderPass(&.{.{
-                        .target = if (i < self.shaders.post_pipelines.len - 1)
-                            .{ .texture = state.front_texture }
+                        .target = if (i < count - 1)
+                            .{ .texture = dest }
                         else
                             .{ .target = frame.target },
                         .clear_color = .{ 0.0, 0.0, 0.0, 0.0 },
@@ -2581,7 +2613,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     pass.step(.{
                         .pipeline = pipeline,
                         .uniforms = state.uniforms.buffer,
-                        .textures = &.{state.back_texture},
+                        .textures = &.{source},
                         .samplers = &.{state.sampler},
                         .draw = .{
                             .type = .triangle,
@@ -2589,6 +2621,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                         },
                     });
                 }
+
+                state.terminal_generation = if (count > 2)
+                    0
+                else
+                    self.terminal_generation;
             }
 
             return false;
