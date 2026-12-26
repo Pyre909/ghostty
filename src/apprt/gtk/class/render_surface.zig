@@ -198,7 +198,15 @@ pub const RenderSurface = extern struct {
                         core.reportPresentationHealth(.unhealthy);
                     },
 
-                    else => log.warn("error building texture from frame err={}", .{err}),
+                    // Out of memory, and the frame is gone. Nothing asks
+                    // for another until the terminal changes, so have the
+                    // next frame update draw it again. This does not wake
+                    // the renderer: a failure that lasts would then be
+                    // retried in a loop.
+                    else => {
+                        log.warn("error building texture from frame err={}", .{err});
+                        core.renderer.drawAgain();
+                    },
                 };
 
                 signals.present.impl.emit(self, null, .{}, null);
