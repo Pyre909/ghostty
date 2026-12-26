@@ -1363,20 +1363,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             const arena_alloc = arena.allocator();
 
             // Load our custom shaders
-            var reads_clock: bool = false;
-            const custom_shaders: []const [:0]const u8 = shadertoy.loadFromFiles(
+            const loaded: shadertoy.Loaded = shadertoy.loadFromFiles(
                 arena_alloc,
                 self.config.custom_shaders,
                 GraphicsAPI.custom_shader_target,
-                &reads_clock,
             ) catch |err| err: {
                 log.warn("error loading custom shaders err={}", .{err});
-                break :err &.{};
+                break :err .{ .shaders = &.{}, .reads_clock = false };
             };
 
             var shaders = try self.api.initShaders(
                 self.alloc,
-                custom_shaders,
+                loaded.shaders,
             );
             errdefer shaders.deinit(self.alloc);
 
@@ -1390,7 +1388,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Taken from every source loaded, with any the backend left
             // out. A wrong answer can then only be "reads the clock",
             // which draws more often than the shaders need.
-            self.custom_shaders_read_clock = reads_clock;
+            self.custom_shaders_read_clock = loaded.reads_clock;
         }
 
         /// Callback called by renderer.Thread when it begins.
@@ -3271,6 +3269,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Update per-frame custom shader uniforms.
         ///
         /// This should be called exactly once per frame, inside `drawFrame`.
+        ///
+        /// What this changes whether or not the terminal did belongs in
+        /// `shadertoy.clock_uniforms`, or a shader that reads it is not
+        /// drawn when it changes.
         fn updateCustomShaderUniformsForFrame(self: *Self) !void {
             // We only need to do this if we have custom shaders.
             if (!self.has_custom_shaders) return;

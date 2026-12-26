@@ -45,35 +45,38 @@ pub const Uniforms = extern struct {
 /// The target to load shaders for.
 pub const Target = enum { glsl, msl, hlsl };
 
+/// The shaders of `loadFromFiles`.
+pub const Loaded = struct {
+    /// Each in the target language, in the order of the paths.
+    shaders: []const [:0]const u8,
+
+    /// Whether any of them reads a uniform that changes from one frame
+    /// to the next by itself (see `readsClock`).
+    reads_clock: bool,
+};
+
 /// Load a set of shaders from files and convert them to the target
 /// format. The shader order is preserved.
-///
-/// `reads_clock` is set to whether any of them reads a uniform that
-/// changes from one frame to the next by itself (see `readsClock`).
 pub fn loadFromFiles(
     alloc_gpa: Allocator,
     paths: configpkg.RepeatablePath,
     target: Target,
-    reads_clock: *bool,
-) ![]const [:0]const u8 {
+) !Loaded {
     var list: std.ArrayList([:0]const u8) = .empty;
     defer list.deinit(alloc_gpa);
     errdefer for (list.items) |shader| alloc_gpa.free(shader);
 
-    reads_clock.* = false;
-
+    var reads_clock: bool = false;
     for (paths.value.items) |item| {
         const path, const optional = switch (item) {
             .optional => |path| .{ path, true },
             .required => |path| .{ path, false },
         };
 
-        var shader_reads_clock: bool = undefined;
-        const shader = loadFromFile(
+        const shader, const shader_reads_clock = loadFromFile(
             alloc_gpa,
             path,
             target,
-            &shader_reads_clock,
         ) catch |err| {
             if (err == error.FileNotFound and optional) {
                 continue;
@@ -81,23 +84,25 @@ pub fn loadFromFiles(
 
             return err;
         };
-        if (shader_reads_clock) reads_clock.* = true;
         log.info("loaded custom shader path={s}", .{path});
         try list.append(alloc_gpa, shader);
+        reads_clock = reads_clock or shader_reads_clock;
     }
 
-    return try list.toOwnedSlice(alloc_gpa);
+    return .{
+        .shaders = try list.toOwnedSlice(alloc_gpa),
+        .reads_clock = reads_clock,
+    };
 }
 
 /// Load a single shader from a file and convert it to the target language
-/// ready to be used with renderers. `reads_clock` is set as `readsClock`
-/// says.
+/// ready to be used with renderers. The bool is whether it reads the clock
+/// (see `readsClock`).
 pub fn loadFromFile(
     alloc_gpa: Allocator,
     path: []const u8,
     target: Target,
-    reads_clock: *bool,
-) ![:0]const u8 {
+) !struct { [:0]const u8, bool } {
     var arena = ArenaAllocator.init(alloc_gpa);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -147,16 +152,15 @@ pub fn loadFromFile(
         break :spirv list.items;
     };
 
-    reads_clock.* = readsClock(spirv);
-
     // Convert to the target language
-    return switch (target) {
+    const shader = switch (target) {
         // Important: using the alloc_gpa here on purpose because this
         // is the final result that will be returned to the caller.
         .glsl => try glslFromSpv(alloc_gpa, spirv),
         .msl => try mslFromSpv(alloc_gpa, spirv),
         .hlsl => try hlslFromSpv(alloc_gpa, spirv),
     };
+    return .{ shader, readsClock(path, spirv) };
 }
 
 /// Convert a ShaderToy shader into valid GLSL.
@@ -319,17 +323,50 @@ fn spvCross(
     spv: []const u8,
     comptime optionsFn_: ?*const fn (c: spvcross.c.spvc_compiler_options) error{SpvcFailed}!void,
 ) ![:0]const u8 {
-    // Spir-V is always a multiple of 4 because it is written as a series of words
-    if (@mod(spv.len, 4) != 0) return error.SpirvInvalid;
-
     // Compiler context
     const c = spvcross.c;
     var ctx: c.spvc_context = undefined;
     if (c.spvc_context_create(&ctx) != c.SPVC_SUCCESS) return error.SpvcFailed;
     defer c.spvc_context_destroy(ctx);
 
+    const compiler = try spvcCompiler(ctx, backend, spv);
+
+    // Setup our options if we have any
+    if (optionsFn_) |optionsFn| {
+        var options: c.spvc_compiler_options = undefined;
+        if (c.spvc_compiler_create_compiler_options(compiler, &options) != c.SPVC_SUCCESS) {
+            return error.SpvcFailed;
+        }
+
+        try optionsFn(options);
+
+        if (c.spvc_compiler_install_compiler_options(compiler, options) != c.SPVC_SUCCESS) {
+            return error.SpvcFailed;
+        }
+    }
+
+    // Compile the resulting string. This string pointer is owned by the
+    // context so we don't need to free it.
+    var result: [*:0]const u8 = undefined;
+    if (c.spvc_compiler_compile(compiler, @ptrCast(&result)) != c.SPVC_SUCCESS) {
+        return error.SpvcFailed;
+    }
+
+    return try alloc.dupeSentinel(u8, std.mem.sliceTo(result, 0), 0);
+}
+
+/// A compiler for `spv`, owned by `ctx`.
+fn spvcCompiler(
+    ctx: spvcross.c.spvc_context,
+    backend: spvcross.c.spvc_backend,
+    spv: []const u8,
+) error{ SpirvInvalid, SpvcFailed }!spvcross.c.spvc_compiler {
+    // Spir-V is always a multiple of 4 because it is written as a series of words
+    if (@mod(spv.len, 4) != 0) return error.SpirvInvalid;
+
     // It would be better to get this out into an output parameter to
     // show users but for now we can just log it.
+    const c = spvcross.c;
     c.spvc_context_set_error_callback(ctx, @ptrCast(&(struct {
         fn callback(_: ?*anyopaque, msg_ptr: [*c]const u8) callconv(.c) void {
             const msg = std.mem.sliceTo(msg_ptr, 0);
@@ -360,28 +397,7 @@ fn spvCross(
         return error.SpvcFailed;
     }
 
-    // Setup our options if we have any
-    if (optionsFn_) |optionsFn| {
-        var options: c.spvc_compiler_options = undefined;
-        if (c.spvc_compiler_create_compiler_options(compiler, &options) != c.SPVC_SUCCESS) {
-            return error.SpvcFailed;
-        }
-
-        try optionsFn(options);
-
-        if (c.spvc_compiler_install_compiler_options(compiler, options) != c.SPVC_SUCCESS) {
-            return error.SpvcFailed;
-        }
-    }
-
-    // Compile the resulting string. This string pointer is owned by the
-    // context so we don't need to free it.
-    var result: [*:0]const u8 = undefined;
-    if (c.spvc_compiler_compile(compiler, @ptrCast(&result)) != c.SPVC_SUCCESS) {
-        return error.SpvcFailed;
-    }
-
-    return try alloc.dupeSentinel(u8, std.mem.sliceTo(result, 0), 0);
+    return compiler;
 }
 
 /// The uniforms the renderer changes for every frame it draws, whatever
@@ -397,40 +413,27 @@ const clock_uniforms: []const []const u8 = &.{ "time", "time_delta", "frame" };
 ///
 /// This is what the shader's code reaches from its entry point, not
 /// what it reads at run time, so a read behind a condition that is never
-/// true counts. If the shader cannot be inspected the answer is true,
-/// which is what the renderer assumed of every shader before.
-pub fn readsClock(spv: []const u8) bool {
+/// true counts. If the shader cannot be inspected the answer is true:
+/// the renderer then draws it all the time, and no shader that animates
+/// is left standing still. `path` is for the log.
+fn readsClock(path: []const u8, spv: []const u8) bool {
     return readsClockInner(spv) catch |err| {
-        log.warn("custom shader could not be inspected, assuming it animates err={}", .{err});
+        log.warn(
+            "custom shader could not be inspected, assuming it animates path={s} err={}",
+            .{ path, err },
+        );
         return true;
     };
 }
 
 fn readsClockInner(spv: []const u8) error{ SpirvInvalid, SpvcFailed }!bool {
-    if (@mod(spv.len, 4) != 0) return error.SpirvInvalid;
-
     const c = spvcross.c;
     var ctx: c.spvc_context = undefined;
     if (c.spvc_context_create(&ctx) != c.SPVC_SUCCESS) return error.SpvcFailed;
     defer c.spvc_context_destroy(ctx);
 
-    var ir: c.spvc_parsed_ir = undefined;
-    if (c.spvc_context_parse_spirv(
-        ctx,
-        @ptrCast(@alignCast(spv.ptr)),
-        spv.len / 4,
-        &ir,
-    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
-
     // No target language: this compiler only answers questions.
-    var compiler: c.spvc_compiler = undefined;
-    if (c.spvc_context_create_compiler(
-        ctx,
-        c.SPVC_BACKEND_NONE,
-        ir,
-        c.SPVC_CAPTURE_MODE_TAKE_OWNERSHIP,
-        &compiler,
-    ) != c.SPVC_SUCCESS) return error.SpvcFailed;
+    const compiler = try spvcCompiler(ctx, c.SPVC_BACKEND_NONE, spv);
 
     var resources: c.spvc_resources = undefined;
     if (c.spvc_compiler_create_shader_resources(
@@ -678,7 +681,8 @@ test "shadertoy: a shader that reads no clock uniform does not read the clock" {
         \\}
     ));
 
-    // The clock in a function nothing calls.
+    // The clock in a function nothing calls. The conversion to SPIR-V
+    // already leaves such a function out.
     try testing.expect(!try testReadsClock(
         \\float unused() { return iTime; }
         \\void mainImage(out vec4 color, in vec2 pixel) {
@@ -714,9 +718,74 @@ test "shadertoy: a shader that reads iTime, iTimeDelta or iFrame reads the clock
         \\}
     ));
 
+    // Behind a condition, whether or not it is ever true.
+    try testing.expect(try testReadsClock(
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = texture(iChannel0, pixel / iResolution.xy);
+        \\    if (iFocus > 1) color = vec4(iTime);
+        \\}
+    ));
+
     // The shaders these tests convert.
     try testing.expect(try testReadsClock(test_crt));
     try testing.expect(try testReadsClock(test_focus));
+}
+
+test "shadertoy: a shader that cannot be inspected reads the clock" {
+    const testing = std.testing;
+    // Not a whole number of words, and a word that is not SPIR-V.
+    const word: [4]u8 align(@alignOf(u32)) = @splat(0);
+    try testing.expect(readsClock("test", word[0..3]));
+    try testing.expect(readsClock("test", &word));
+}
+
+test "shadertoy: a set reads the clock if any of its shaders does" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = "clock.glsl", .data =
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = vec4(iTime);
+        \\}
+    });
+    try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = "still.glsl", .data =
+        \\void mainImage(out vec4 color, in vec2 pixel) {
+        \\    color = texture(iChannel0, pixel / iResolution.xy);
+        \\}
+    });
+
+    const dir = try tmp_dir.dir.realPathFileAlloc(testing.io, ".", alloc);
+    defer alloc.free(dir);
+    var arena = ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const join = std.fs.path.joinZ;
+    const clock: configpkg.Path = .{ .required = try join(arena.allocator(), &.{ dir, "clock.glsl" }) };
+    const still: configpkg.Path = .{ .required = try join(arena.allocator(), &.{ dir, "still.glsl" }) };
+    const missing: configpkg.Path = .{ .optional = try join(arena.allocator(), &.{ dir, "missing.glsl" }) };
+
+    const cases = [_]struct { paths: []const configpkg.Path, shaders: usize, reads_clock: bool }{
+        .{ .paths = &.{}, .shaders = 0, .reads_clock = false },
+        .{ .paths = &.{still}, .shaders = 1, .reads_clock = false },
+        // Whichever comes last.
+        .{ .paths = &.{ clock, still }, .shaders = 2, .reads_clock = true },
+        .{ .paths = &.{ still, clock }, .shaders = 2, .reads_clock = true },
+        // A file that is left out changes nothing.
+        .{ .paths = &.{ still, missing }, .shaders = 1, .reads_clock = false },
+        .{ .paths = &.{ clock, missing }, .shaders = 1, .reads_clock = true },
+    };
+    for (cases) |case| {
+        var paths: configpkg.RepeatablePath = .{};
+        try paths.value.appendSlice(arena.allocator(), case.paths);
+        const loaded = try loadFromFiles(alloc, paths, .glsl);
+        defer {
+            for (loaded.shaders) |shader| alloc.free(shader);
+            alloc.free(loaded.shaders);
+        }
+        try testing.expectEqual(case.shaders, loaded.shaders.len);
+        try testing.expectEqual(case.reads_clock, loaded.reads_clock);
+    }
 }
 
 const test_crt = @embedFile("shaders/test_shadertoy_crt.glsl");
