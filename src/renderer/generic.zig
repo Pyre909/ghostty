@@ -232,6 +232,12 @@ const ShownFrame = struct {
     fn drawAgain(self: *ShownFrame) void {
         self.again.store(true, .release);
     }
+
+    /// Whether the frame is still wanted again. For a draw, which leaves
+    /// the request for the next update to take.
+    fn wanted(self: *const ShownFrame) bool {
+        return self.again.load(.acquire);
+    }
 };
 
 test "shown frame: an update that builds the same again is not new" {
@@ -289,10 +295,14 @@ test "shown frame: a frame that was not drawn or is asked for is drawn again" {
     try testing.expect(shown.compares(true));
     try testing.expect(shown.isNew(1));
 
-    // Asked for, however often, before one update: drawn once.
+    // Asked for, however often, before one update: drawn once. Draws
+    // before that update see the request and leave it.
+    try testing.expect(!shown.wanted());
     shown.drawAgain();
     shown.drawAgain();
+    for (0..3) |_| try testing.expect(shown.wanted());
     try testing.expect(shown.compares(true));
+    try testing.expect(!shown.wanted());
     try testing.expect(shown.isNew(1));
     try testing.expect(shown.compares(true));
     try testing.expect(!shown.isNew(1));
@@ -2604,8 +2614,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // this frame's own, which keeps its picture. While that is
             // the current one, a frame has only the shaders to run: the
             // built-in passes and what is uploaded for them are skipped.
+            //
+            // A picture may also be a bad one: its frame failed on the
+            // GPU, or an image did not upload and is missing. Both ask
+            // for the frame again, so none is used until an update takes
+            // that request. The failure is known here, since `nextFrame`
+            // waits until the last frame of this state is complete.
             const draw_terminal = if (frame.custom_shader_state) |state|
-                state.terminal_generation != self.terminal_generation
+                state.terminal_generation != self.terminal_generation or
+                    self.shown_frame.wanted()
             else
                 true;
 
