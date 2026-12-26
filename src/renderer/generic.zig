@@ -663,11 +663,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// the shaders are loaded, as if every shader read it.
         custom_shaders_read_clock: bool = true,
 
-        /// Set when a uniform the custom shaders may read has changed
-        /// with nothing else to draw for: the focus. The next draw then
-        /// draws, as it does for rebuilt cells.
-        custom_shader_redraw: bool = false,
-
         /// Counts the frames for which the built-in passes had something
         /// new to draw. With custom shaders each frame state keeps the
         /// terminal's picture in a texture and the count it was drawn
@@ -1725,9 +1720,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Flag that we need to update our custom shaders
             self.custom_shader_focused_changed = true;
 
-            // The shaders can read the focus, and it changes no cell by
-            // itself: have the next draw show it.
-            if (self.has_custom_shaders) self.custom_shader_redraw = true;
+            // The shaders can read the focus, which may change no cell. The
+            // frame update after this compares it too (see `frameIsNew`),
+            // so there is a draw that shows it.
 
             self.syncDisplayLink(null, null);
         }
@@ -1861,7 +1856,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // Only vsync if we have cell or image changes or animation
                 (self.cells_rebuilt or
                     self.images_rebuilt or
-                    self.custom_shader_redraw or
                     self.animationWake() != null);
 
             display_link.setRunning(should_run);
@@ -2498,7 +2492,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 sync;
             const needs_redraw =
                 terminal_changed or
-                self.custom_shader_redraw or
                 self.animationWake() != null;
 
             if (!needs_redraw) {
@@ -2515,7 +2508,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
-            self.custom_shader_redraw = false;
             if (terminal_changed) self.terminal_generation += 1;
 
             // A draw that does not reach its end leaves the screen behind
