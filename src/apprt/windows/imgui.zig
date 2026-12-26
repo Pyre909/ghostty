@@ -276,28 +276,11 @@ pub const View = struct {
     /// The Win32 backend's Shutdown, with the context current. It sets the
     /// window's context property to null rather than removing it, and a
     /// window must have its properties removed before it is destroyed
-    /// (the RemovePropA docs). It also clears the context's clipboard,
-    /// shell and IME handlers, which only the context's creation installs
-    /// and the backend's Init does not, so they are put back: without
-    /// them, a view that made another device copies nothing.
+    /// (the RemovePropA docs).
     fn shutdownWin32(hwnd: win32.HWND) void {
-        const platform: *cimgui.c.ImGuiPlatformIO = cimgui.c.ImGui_GetPlatformIO();
-        const kept = platform.*;
         cimgui.ImGui_ImplWin32_Shutdown();
-        inline for (platform_handlers) |name| @field(platform, name) = @field(kept, name);
         _ = win32.RemovePropA(hwnd, context_prop);
     }
-
-    /// The handlers `shutdownWin32` keeps, with their data.
-    const platform_handlers = .{
-        "Platform_GetClipboardTextFn",
-        "Platform_SetClipboardTextFn",
-        "Platform_ClipboardUserData",
-        "Platform_OpenInShellFn",
-        "Platform_OpenInShellUserData",
-        "Platform_SetImeDataFn",
-        "Platform_ImeUserData",
-    };
 
     /// Draw and present one frame, unless the window is minimized, the
     /// owner is not ready or there is no device.
@@ -570,13 +553,17 @@ pub const View = struct {
         // ImGui's input, by the Win32 backend's handler for the view's own
         // context, whichever is current. It ignores input while there is
         // no device, as the backend ends with it (`makeGpu`); no frame is
-        // drawn then either. Nonzero is a message ImGui answered, which
-        // only its WM_SETCURSOR can be, and `init`'s flags turn that off.
-        // Every message still reaches the cases below and DefWindowProcW,
-        // so the window's frame keeps its keys and clicks: Alt+F4,
-        // Alt+Space, the title bar and the borders.
+        // drawn then either. Nonzero is a message ImGui answered:
+        // WM_SETCURSOR, which `init`'s flags turn off, or
+        // WM_IME_COMPOSITION. Every other message still reaches the cases
+        // below and DefWindowProcW, so the window's frame keeps its keys
+        // and clicks: Alt+F4, Alt+Space, the title bar and the borders.
         const answer = cimgui.ImGui_ImplWin32_WndProcHandlerEx(hwnd, msg, wparam, lparam, self.io);
         if (answer != 0) return answer;
+        // The handler passed this one to DefWindowProcW itself, whatever
+        // it answers, unless its backend has ended. Passed on again, the
+        // IME's window would get each composition twice.
+        if (msg == win32.WM_IME_COMPOSITION and self.io.BackendPlatformUserData != null) return answer;
         if (isInput(msg)) self.inputFrame();
 
         switch (msg) {
@@ -1217,6 +1204,62 @@ test "win32: an ImGui view gives ImGui its keys, and its focus" {
     _ = win32.SendMessageW(view.hwnd, win32.WM_KILLFOCUS, 0, 0);
     testTick(&view);
     try testing.expect(!owner.a_down);
+}
+
+/// For tests: counts the compositions a thread's IME window is handed,
+/// and keeps them from it.
+const TestImeWindow = struct {
+    extern "imm32" fn ImmGetDefaultIMEWnd(hwnd: win32.HWND) callconv(.winapi) ?win32.HWND;
+
+    var compositions: u32 = 0;
+    var next: win32.WNDPROC = undefined;
+
+    hwnd: win32.HWND,
+
+    /// The IME window of the thread that `hwnd` belongs to.
+    fn init(hwnd: win32.HWND) !TestImeWindow {
+        const ime = ImmGetDefaultIMEWnd(hwnd) orelse return error.NoImeWindow;
+        compositions = 0;
+        const was = win32.SetWindowLongPtrW(ime, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&proc)));
+        if (was == 0) return error.SubclassFailed;
+        next = @ptrFromInt(@as(usize, @bitCast(was)));
+        return .{ .hwnd = ime };
+    }
+
+    fn deinit(self: TestImeWindow) void {
+        _ = win32.SetWindowLongPtrW(self.hwnd, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(next)));
+    }
+
+    fn proc(hwnd: win32.HWND, msg: win32.UINT, wparam: win32.WPARAM, lparam: win32.LPARAM) callconv(.winapi) win32.LRESULT {
+        if (msg == win32.WM_IME_COMPOSITION) {
+            compositions += 1;
+            return 0;
+        }
+        return win32.CallWindowProcW(next, hwnd, msg, wparam, lparam);
+    }
+};
+
+test "win32: an ImGui view hands the IME's window each composition once" {
+    const testing = std.testing;
+    const class = try TestClass.init();
+    defer class.deinit();
+    var owner: TestOwner = .{};
+    var depth: u32 = 0;
+    var view: View = undefined;
+    try view.init(class.hinstance, L("test"), test_rect, &depth, owner.owner());
+    defer view.deinit();
+    const ime: TestImeWindow = try .init(view.hwnd);
+    defer ime.deinit();
+
+    // DefWindowProcW is what hands it over: ImGui's handler calls it while
+    // its backend lives, and the view itself after the device is lost.
+    _ = win32.SendMessageW(view.hwnd, win32.WM_IME_COMPOSITION, 0, win32.GCS_COMPSTR);
+    try testing.expectEqual(1, TestImeWindow.compositions);
+
+    view.failed("Present", api.DXGI_ERROR_DEVICE_REMOVED);
+    try testing.expect(view.gpu == null);
+    _ = win32.SendMessageW(view.hwnd, win32.WM_IME_COMPOSITION, 0, win32.GCS_COMPSTR);
+    try testing.expectEqual(2, TestImeWindow.compositions);
 }
 
 test "win32: input to an ImGui view asks for a frame, unless one just began" {

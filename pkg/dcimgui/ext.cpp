@@ -4,11 +4,15 @@
 // properly supported by Dear Bindings yet. Namely:
 // https://github.com/dearimgui/dear_bindings/issues/55
 
-// Wrap this in a namespace to keep it separate from the C++ API
+// Wrap this in a namespace to keep it separate from the C++ API. The
+// define is the one the bindings' own sources set around the same include:
+// both APIs are in this file, as in those.
+#define DEAR_BINDINGS_INTERNAL_GLUE_CODE
 namespace cimgui
 {
 #include "dcimgui.h"
 }
+#undef DEAR_BINDINGS_INTERNAL_GLUE_CODE
 
 extern "C"
 {

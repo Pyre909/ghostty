@@ -42,9 +42,9 @@
       url = "https://deps.files.ghostty.org/aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b.tar.gz";
       hash = "sha256-hGxCOwFcqc+1V55j/4rmvMlwvISRHFwA5eK5CHrLaA8=";
     };
-    "N-V-__8AANT61wB--nJ95Gj_ctmzAtcjloZ__hRqNw5lC1Kr" = fetchurl {
-      url = "https://deps.files.ghostty.org/DearBindings_v0.17_ImGui_v1.92.5-docking.tar.gz";
-      hash = "sha256-i/7FAOAJJvZ5hT7iPWfMOS08MYFzPKRwRzhlHT9wuqM=";
+    "N-V-__8AABfEfAQWhQwmpwTTuGCyyFyCBhO0frIuM2kVpF3l" = fetchurl {
+      url = "https://github.com/dearimgui/dear_bindings/releases/download/DearBindings_v0.29_ImGui_v1.93.1-docking/DearBindings_v0.29_ImGui_v1.93.1-docking.zip";
+      hash = "sha256-Da7YaqL3zt2pDgNGgqjhqcFXhXFH27pSreE65mARhAk=";
     };
     "N-V-__8AALw2uwF_03u4JRkZwRLc3Y9hakkYV7NKRR9-RIZJ" = fetchzip {
       name = "breakpad";
@@ -96,10 +96,10 @@
       url = "https://deps.files.ghostty.org/highway-66486a10623fa0d72fe91260f96c892e41aceb06.tar.gz";
       hash = "sha256-1xn+WAxeQyrz9KA3y4EOCr5Z94mom7J5TNdippPe2Sw=";
     };
-    "N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI" = fetchzip {
+    "N-V-__8AAMzliQDSpPwPtRkvhHZc8Xr45FKo-26m29zWVbkO" = fetchzip {
       name = "imgui";
-      url = "https://deps.files.ghostty.org/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz";
-      hash = "sha256-/jVT7+874LCeSF/pdNVTFoSOfRisSqxCJnt5/SGCXPQ=";
+      url = "https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1-docking.tar.gz";
+      hash = "sha256-+/inTKzb/8y8sEYEuVIU/6o9GtT706WvkADn/TLOfrE=";
     };
     "N-V-__8AAC0RCQAM8v1K05VqPRxyISHQqDYTdNm6xO3zP5mu" = fetchzip {
       name = "iterm2_themes";

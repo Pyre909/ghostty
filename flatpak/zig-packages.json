@@ -7,9 +7,9 @@
   },
   {
     "type": "archive",
-    "url": "https://deps.files.ghostty.org/DearBindings_v0.17_ImGui_v1.92.5-docking.tar.gz",
-    "dest": "vendor/p/N-V-__8AANT61wB--nJ95Gj_ctmzAtcjloZ__hRqNw5lC1Kr",
-    "sha256": "8bfec500e00926f679853ee23d67cc392d3c3181733ca4704738651d3f70baa3"
+    "url": "https://github.com/dearimgui/dear_bindings/releases/download/DearBindings_v0.29_ImGui_v1.93.1-docking/DearBindings_v0.29_ImGui_v1.93.1-docking.zip",
+    "dest": "vendor/p/N-V-__8AABfEfAQWhQwmpwTTuGCyyFyCBhO0frIuM2kVpF3l",
+    "sha256": "0daed86aa2f7cedda90e034682a8e1a9c157857147dbba52ade13ae660118409"
   },
   {
     "type": "archive",
@@ -73,9 +73,9 @@
   },
   {
     "type": "archive",
-    "url": "https://deps.files.ghostty.org/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz",
-    "dest": "vendor/p/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI",
-    "sha256": "c816c20e8c75f3e15ae867350e79925502d1a6a85938bb1a73b8927e5f31f9cb"
+    "url": "https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1-docking.tar.gz",
+    "dest": "vendor/p/N-V-__8AAMzliQDSpPwPtRkvhHZc8Xr45FKo-26m29zWVbkO",
+    "sha256": "055a0b9023905e7ad9c0852706a7b19ca4cc8a34e56f4b25732edb9d8efda961"
   },
   {
     "type": "archive",
