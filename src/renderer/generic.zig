@@ -683,7 +683,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// none does, the shaders draw the same picture until the
         /// terminal changes and there is nothing to animate. True until
         /// the shaders are loaded, as if every shader read it.
-        custom_shaders_read_clock: bool = true,
+        ///
+        /// Atomic since a sync draw may load the shaders on the main
+        /// thread, while the render thread asks for its next wake.
+        custom_shaders_read_clock: std.atomic.Value(bool) = .init(true),
 
         /// Counts the frames for which the built-in passes had something
         /// new to draw. With custom shaders each frame state keeps the
@@ -1388,7 +1391,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Taken from every source loaded, with any the backend left
             // out. A wrong answer can then only be "reads the clock",
             // which draws more often than the shaders need.
-            self.custom_shaders_read_clock = loaded.reads_clock;
+            self.custom_shaders_read_clock.store(loaded.reads_clock, .monotonic);
         }
 
         /// Callback called by renderer.Thread when it begins.
@@ -1677,7 +1680,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Shaders that read no clock draw the same picture from
                 // the same terminal: a redraw would change nothing.
-                if (!self.custom_shaders_read_clock) break :shader null;
+                if (!self.custom_shaders_read_clock.load(.monotonic)) break :shader null;
                 break :shader switch (self.config.custom_shader_animation) {
                     .false => null,
                     .always => draw_interval_ms,
@@ -2552,6 +2555,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Other pipelines may draw the same terminal differently.
                 self.terminal_generation += 1;
+
+                // Whether there is an animation to wake for depends on
+                // the shaders, and the render thread may have asked before
+                // a sync draw loaded these. Have it ask again.
+                if (sync) {
+                    if (self.render_wakeup) |wakeup| wakeup.notify() catch |err| {
+                        log.warn("error waking the render thread err={}", .{err});
+                    };
+                }
             }
 
             // Our shaders should not be defunct at this point.
