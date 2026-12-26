@@ -51,6 +51,7 @@ VertexOut main(VertexIn in_data) {
     uint2 grid_size = unpack2u16(grid_size_packed_2u16);
     uint2 cursor_pos = unpack2u16(cursor_pos_packed_2u16);
     bool cursor_wide = (bools & CURSOR_WIDE) != 0;
+    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0;
 
     // Convert the grid x, y into world space x, y by accounting for cell size
     float2 cell_pos = cell_size * float2(in_data.grid_pos);
@@ -142,7 +143,7 @@ VertexOut main(VertexIn in_data) {
         // asks for it, and what shows through it is no contrast to repair.
         float3 seen = out_data.color.rgb;
         if ((glyph_bools & IS_CURSOR_GLYPH) == 0) {
-            seen = blended_over(out_data.color, out_data.bg_color, (bools & USE_LINEAR_BLENDING) != 0);
+            seen = blended_over(out_data.color, out_data.bg_color, use_linear_blending);
         }
         out_data.color = contrasted_color(min_contrast, out_data.color, seen, out_data.bg_color);
     }
