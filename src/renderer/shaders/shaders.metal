@@ -63,7 +63,7 @@ float4 linearize(float4 srgb) {
   bool3 cutoff = srgb.rgb <= 0.04045;
   float3 lower = srgb.rgb / 12.92;
   float3 higher = pow((srgb.rgb + 0.055) / 1.055, 2.4);
-  srgb.rgb = mix(higher, lower, float3(cutoff));
+  srgb.rgb = select(higher, lower, cutoff);
 
   return srgb;
 }
@@ -75,8 +75,11 @@ float linearize(float v) {
 float4 unlinearize(float4 linear) {
   bool3 cutoff = linear.rgb <= 0.0031308;
   float3 lower = linear.rgb * 12.92;
+  // A color converted to Display P3 can have a channel just below zero,
+  // which pow is not defined for. So this is a choice for each channel,
+  // not a blend of the two by a weight of 0 or 1.
   float3 higher = pow(linear.rgb, 1.0 / 2.4) * 1.055 - 0.055;
-  linear.rgb = mix(higher, lower, float3(cutoff));
+  linear.rgb = select(higher, lower, cutoff);
 
   return linear;
 }
