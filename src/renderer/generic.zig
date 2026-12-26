@@ -724,9 +724,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 api: GraphicsAPI,
                 width: usize,
                 height: usize,
+                chained: bool,
             ) !void {
                 if (self.custom_shader_state) |*state| {
-                    try state.resize(api, width, height);
+                    try state.resize(api, width, height, chained);
                 }
                 const target = try api.initTarget(width, height);
                 self.target.deinit();
@@ -739,8 +740,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             /// When we have a custom shader state, we maintain a front
             /// and back texture which we use as a swap chain to render
             /// between when multiple custom shaders are defined.
+            ///
+            /// The back texture is what the terminal is drawn to and
+            /// what the first shader reads. The front texture is written
+            /// and read only between two shaders, so it has the size of
+            /// the screen only while `chained`, and is 1x1 otherwise.
             front_texture: Texture,
             back_texture: Texture,
+
+            /// Whether the front texture has the size of the screen:
+            /// whether these textures were last sized for more than one
+            /// custom shader.
+            chained: bool = false,
 
             /// Shadertoy uses a sampler for accessing the various channel
             /// textures. In Metal, we need to explicitly create these since
@@ -804,16 +815,19 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.uniforms.deinit();
             }
 
+            /// Size the textures for a screen of `width` by `height`.
+            /// `chained` is whether more than one custom shader runs.
             pub fn resize(
                 self: *CustomShaderState,
                 api: GraphicsAPI,
                 width: usize,
                 height: usize,
+                chained: bool,
             ) !void {
                 const front_texture = try Texture.init(
                     api.textureOptions(),
-                    @intCast(width),
-                    @intCast(height),
+                    if (chained) @intCast(width) else 1,
+                    if (chained) @intCast(height) else 1,
                     null,
                 );
                 errdefer front_texture.deinit();
@@ -830,6 +844,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 self.front_texture = front_texture;
                 self.back_texture = back_texture;
+                self.chained = chained;
             }
         };
 
@@ -2310,13 +2325,23 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // If we have custom shaders, make sure we have the
             // custom shader state in our frame state, otherwise
             // if we have a state but don't need it we remove it.
+            const chained = self.shaders.post_pipelines.len > 1;
             if (self.has_custom_shaders) {
+                // New, or sized for another number of shaders than the
+                // configuration has now.
+                const stale = if (frame.custom_shader_state) |state|
+                    state.chained != chained
+                else
+                    true;
                 if (frame.custom_shader_state == null) {
                     frame.custom_shader_state = try .init(self.api);
+                }
+                if (stale) {
                     try frame.custom_shader_state.?.resize(
                         self.api,
                         surface_size.width,
                         surface_size.height,
+                        chained,
                     );
                 }
             } else if (frame.custom_shader_state) |*state| {
@@ -2345,6 +2370,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     self.api,
                     self.size.screen.width,
                     self.size.screen.height,
+                    chained,
                 );
                 frame.target_config_modified = self.target_config_modified;
             }
@@ -2537,7 +2563,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 try state.uniforms.sync(&.{self.custom_shader_uniforms});
 
                 for (self.shaders.post_pipelines, 0..) |pipeline, i| {
-                    defer state.swap();
+                    // What this pass wrote is what the next one reads.
+                    // After the last pass the back texture stays the
+                    // one the terminal is drawn to: with one shader the
+                    // front texture is never a target.
+                    defer if (i < self.shaders.post_pipelines.len - 1) state.swap();
 
                     var pass = frame_ctx.renderPass(&.{.{
                         .target = if (i < self.shaders.post_pipelines.len - 1)
