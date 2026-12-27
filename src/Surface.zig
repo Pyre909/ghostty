@@ -3160,7 +3160,12 @@ pub fn keyCallback(
     // If our event is any keypress that isn't a modifier and we generated
     // some data to send to the pty, then we move the viewport down to the
     // bottom. We also clear the selection for any key other then modifiers.
-    if (!event.key.modifier()) {
+    //
+    // A release is not a keypress, though it generates data as well when the
+    // program asked for it (the Kitty protocol's event reports) and always in
+    // win32-input-mode. Since its press, the user may have scrolled up or
+    // selected something.
+    if (event.action != .release and !event.key.modifier()) {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
@@ -6988,6 +6993,77 @@ test "encodeKeyOpts: which events are sent as key records" {
     // release or a modifier encodes.
     surface.child_exited = true;
     try testing.expect(!surface.encodeKeyOpts(event).win32_input);
+}
+
+test "keyCallback: a press clears the selection and scrolls to the bottom, its release does neither" {
+    // On Windows because only its runtime can be made without a window,
+    // and there every release encodes.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var config = try configpkg.Config.default(alloc);
+    defer config.deinit();
+
+    const surface = try alloc.create(Surface);
+    defer alloc.destroy(surface);
+    surface.alloc = alloc;
+    surface.config = try .init(alloc, &config);
+    defer surface.config.deinit();
+    surface.inspector = null;
+    surface.keyboard = .{};
+    surface.mouse = .{};
+    surface.pressed_key = null;
+    surface.child_exited = false;
+
+    // What is sent is dropped, so that no IO thread is needed.
+    surface.readonly = true;
+
+    // `selection_changed` is not carried out by the runtime, which only
+    // says so, after a look at the closed terminals kept for `undo`.
+    const rt_app = try alloc.create(apprt.runtime.App);
+    defer alloc.destroy(rt_app);
+    rt_app.undo = .{};
+    surface.rt_app = rt_app;
+
+    surface.renderer_thread.wakeup = try .init();
+    defer surface.renderer_thread.wakeup.deinit();
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state.mutex = &mutex;
+
+    const t = &surface.io.terminal;
+    t.* = try .init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(alloc);
+    t.modes.set(.win32_input, true);
+    for (0..6) |_| {
+        t.carriageReturn();
+        try t.linefeed();
+        try t.printString("text");
+    }
+    const screen = t.screens.active;
+
+    // Scrolled up, with a selection.
+    t.scrollViewport(.{ .delta = -2 });
+    const start = screen.pages.pin(.{ .viewport = .{} }).?;
+    const end = screen.pages.pin(.{ .viewport = .{ .x = 3 } }).?;
+    try screen.select(.init(start, end, false));
+    try testing.expect(!screen.viewportIsBottom());
+
+    var event: input.KeyEvent = .{
+        .action = .release,
+        .key = .key_a,
+        .win32_records = .one(.{ .virtual_key = 'A', .scan_code = 0x1E, .unit = 'a' }),
+    };
+
+    // Written, but nothing was typed.
+    try testing.expectEqual(.consumed, try surface.keyCallback(event));
+    try testing.expect(screen.selection != null);
+    try testing.expect(!screen.viewportIsBottom());
+
+    event.action = .press;
+    try testing.expectEqual(.consumed, try surface.keyCallback(event));
+    try testing.expect(screen.selection == null);
+    try testing.expect(screen.viewportIsBottom());
 }
 
 test "Keyboard: the release of a press that was not written is not written" {
