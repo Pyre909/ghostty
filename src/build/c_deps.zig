@@ -18,6 +18,7 @@ const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "dxgi1_5.h" },
     .{ .path = "d3d11sdklayers.h" },
     .{ .path = "dwrite_3.h" },
+    .{ .path = "d2d1_1.h" },
     .{ .path = "mfmediaengine.h" },
     .{ .path = "shobjidl.h" },
     .{ .path = "commctrl.h" },

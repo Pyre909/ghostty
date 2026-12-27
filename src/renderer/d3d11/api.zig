@@ -73,6 +73,7 @@ pub const DXGI_STATUS_OCCLUDED: HRESULT = @bitCast(@as(u32, 0x087A0001));
 // the rest come from the DEFINE_GUID lines of the headers named above.
 pub const IID_IUnknown = com.IID_IUnknown;
 pub const IID_IDXGIObject: GUID = GUID.parse("{aec22fb8-76f3-4639-9be0-28eb43a67a2e}");
+pub const IID_IDXGISurface: GUID = GUID.parse("{cafcb56c-6ac3-4889-bf47-9e23bbd260ec}");
 pub const IID_IDXGIDevice: GUID = GUID.parse("{54ec77fa-1377-44e6-8c32-88fd5f44c84c}");
 pub const IID_IDXGIDevice1: GUID = GUID.parse("{77db970f-6276-48ba-ba28-070143b4392c}");
 pub const IID_IDXGIAdapter: GUID = GUID.parse("{2411e7e1-12ac-4ccf-bd14-9798e8534dc0}");
@@ -700,6 +701,20 @@ pub const IDXGIFactory5 = extern struct {
     };
 };
 
+/// A swap chain's buffer as Direct2D takes it.
+pub const IDXGISurface = extern struct {
+    vtable: *const VTable,
+
+    pub const IID = IID_IDXGISurface;
+
+    pub const VTable = extern struct {
+        base: IDXGIDeviceSubObject.VTable,
+        GetDesc: Slot,
+        Map: Slot,
+        Unmap: Slot,
+    };
+};
+
 pub const IDXGISwapChain = extern struct {
     vtable: *const VTable,
 
@@ -1283,6 +1298,7 @@ test "d3d11 api: vtable slot counts" {
     try testing.expectEqual(26 * p, @sizeOf(IDXGIFactory3.VTable));
     try testing.expectEqual(28 * p, @sizeOf(IDXGIFactory4.VTable));
     try testing.expectEqual(29 * p, @sizeOf(IDXGIFactory5.VTable));
+    try testing.expectEqual(11 * p, @sizeOf(IDXGISurface.VTable));
     try testing.expectEqual(18 * p, @sizeOf(IDXGISwapChain.VTable));
     try testing.expectEqual(29 * p, @sizeOf(IDXGISwapChain1.VTable));
     try testing.expectEqual(36 * p, @sizeOf(IDXGISwapChain2.VTable));

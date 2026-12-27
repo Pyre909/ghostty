@@ -24,6 +24,7 @@ test "win32: COM declarations match the Windows headers" {
         com_abi.entriesOf(@import("jumplist.zig"), &.{}) ++
         com_abi.entriesOf(@import("About.zig"), &.{}) ++
         com_abi.entriesOf(@import("DropTarget.zig"), &.{"Target"}) ++
+        com_abi.entriesOf(@import("d2d1.zig"), &.{}) ++
         &[_]com_abi.Entry{
             // The bell's own implementation of the engine's callback.
             .{ .zig = media.Notify, .c = "IMFMediaEngineNotify" },

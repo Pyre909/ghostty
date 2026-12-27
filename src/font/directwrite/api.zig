@@ -27,6 +27,8 @@
 //! This mirrors src/renderer/d3d11/api.zig. Both take HRESULT, IUnknown
 //! and the release and queryInterface helpers from src/os/com.zig, so the
 //! font package does not depend on the renderer.
+//!
+//! The last section is the Windows app's: the text of its window controls.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -200,12 +202,28 @@ pub const IDWriteFactory = extern struct {
         CreateCustomRenderingParams: Slot,
         RegisterFontFileLoader: *const fn (*IDWriteFactory, *IDWriteFontFileLoader) callconv(cc) HRESULT,
         UnregisterFontFileLoader: *const fn (*IDWriteFactory, *IDWriteFontFileLoader) callconv(cc) HRESULT,
-        CreateTextFormat: Slot,
+        /// The family's name, in the collection (null: the system's), and
+        /// after the size the locale's, both null-terminated.
+        CreateTextFormat: *const fn (
+            *IDWriteFactory,
+            [*:0]const WCHAR,
+            ?*IDWriteFontCollection,
+            DWRITE_FONT_WEIGHT,
+            DWRITE_FONT_STYLE,
+            DWRITE_FONT_STRETCH,
+            FLOAT,
+            [*:0]const WCHAR,
+            *?*IDWriteTextFormat,
+        ) callconv(cc) HRESULT,
         CreateTypography: Slot,
-        GetGdiInterop: Slot,
+        GetGdiInterop: *const fn (*IDWriteFactory, *?*IDWriteGdiInterop) callconv(cc) HRESULT,
         CreateTextLayout: Slot,
         CreateGdiCompatibleTextLayout: Slot,
-        CreateEllipsisTrimmingSign: Slot,
+        CreateEllipsisTrimmingSign: *const fn (
+            *IDWriteFactory,
+            *IDWriteTextFormat,
+            *?*IDWriteInlineObject,
+        ) callconv(cc) HRESULT,
         CreateTextAnalyzer: Slot,
         CreateNumberSubstitution: Slot,
         CreateGlyphRunAnalysis: Slot,
@@ -259,6 +277,54 @@ pub const IDWriteFactory = extern struct {
             files.ptr,
             index,
             simulations,
+            &out,
+        ));
+        return out orelse error.DirectWriteFailed;
+    }
+
+    /// A font as text is laid out in it, `size` units high, of the
+    /// system's collection. A reference the caller owns.
+    pub fn createTextFormat(
+        self: *IDWriteFactory,
+        family: [:0]const WCHAR,
+        weight: DWRITE_FONT_WEIGHT,
+        style: DWRITE_FONT_STYLE,
+        stretch: DWRITE_FONT_STRETCH,
+        size: FLOAT,
+        locale: [:0]const WCHAR,
+    ) Error!*IDWriteTextFormat {
+        var out: ?*IDWriteTextFormat = null;
+        try check("IDWriteFactory.CreateTextFormat", self.vtable.CreateTextFormat(
+            self,
+            family.ptr,
+            null,
+            weight,
+            style,
+            stretch,
+            size,
+            locale.ptr,
+            &out,
+        ));
+        return out orelse error.DirectWriteFailed;
+    }
+
+    /// A reference the caller owns.
+    pub fn getGdiInterop(self: *IDWriteFactory) Error!*IDWriteGdiInterop {
+        var out: ?*IDWriteGdiInterop = null;
+        try check("IDWriteFactory.GetGdiInterop", self.vtable.GetGdiInterop(self, &out));
+        return out orelse error.DirectWriteFailed;
+    }
+
+    /// The three dots that stand for text cut off, in `format`'s font. A
+    /// reference the caller owns.
+    pub fn createEllipsisTrimmingSign(
+        self: *IDWriteFactory,
+        format: *IDWriteTextFormat,
+    ) Error!*IDWriteInlineObject {
+        var out: ?*IDWriteInlineObject = null;
+        try check("IDWriteFactory.CreateEllipsisTrimmingSign", self.vtable.CreateEllipsisTrimmingSign(
+            self,
+            format,
             &out,
         ));
         return out orelse error.DirectWriteFailed;
@@ -428,6 +494,9 @@ test "directwrite api: factory typed slot indices" {
     try testing.expectEqual(9 * p, @offsetOf(IDWriteFactory.VTable, "CreateFontFace"));
     try testing.expectEqual(13 * p, @offsetOf(IDWriteFactory.VTable, "RegisterFontFileLoader"));
     try testing.expectEqual(14 * p, @offsetOf(IDWriteFactory.VTable, "UnregisterFontFileLoader"));
+    try testing.expectEqual(15 * p, @offsetOf(IDWriteFactory.VTable, "CreateTextFormat"));
+    try testing.expectEqual(17 * p, @offsetOf(IDWriteFactory.VTable, "GetGdiInterop"));
+    try testing.expectEqual(20 * p, @offsetOf(IDWriteFactory.VTable, "CreateEllipsisTrimmingSign"));
     try testing.expectEqual(24 * p, @offsetOf(IDWriteFactory1.VTable, "GetEudcFontCollection"));
     try testing.expectEqual(23 * p, @offsetOf(IDWriteFactory.VTable, "CreateGlyphRunAnalysis"));
     try testing.expectEqual(26 * p, @offsetOf(IDWriteFactory2.VTable, "GetSystemFontFallback"));
@@ -673,7 +742,7 @@ pub const IDWriteFont = extern struct {
         base: IUnknown.VTable,
         GetFontFamily: *const fn (*IDWriteFont, *?*IDWriteFontFamily) callconv(cc) HRESULT,
         GetWeight: *const fn (*IDWriteFont) callconv(cc) DWRITE_FONT_WEIGHT,
-        GetStretch: Slot,
+        GetStretch: *const fn (*IDWriteFont) callconv(cc) DWRITE_FONT_STRETCH,
         GetStyle: *const fn (*IDWriteFont) callconv(cc) DWRITE_FONT_STYLE,
         IsSymbolFont: Slot,
         GetFaceNames: *const fn (*IDWriteFont, *?*IDWriteLocalizedStrings) callconv(cc) HRESULT,
@@ -699,6 +768,10 @@ pub const IDWriteFont = extern struct {
 
     pub fn getWeight(self: *IDWriteFont) DWRITE_FONT_WEIGHT {
         return self.vtable.GetWeight(self);
+    }
+
+    pub fn getStretch(self: *IDWriteFont) DWRITE_FONT_STRETCH {
+        return self.vtable.GetStretch(self);
     }
 
     pub fn getStyle(self: *IDWriteFont) DWRITE_FONT_STYLE {
@@ -874,6 +947,7 @@ test "directwrite api: fonts typed slot indices" {
     try testing.expectEqual(8 * p, @offsetOf(IDWriteFontFamily.VTable, "GetMatchingFonts"));
     try testing.expectEqual(3 * p, @offsetOf(IDWriteFont.VTable, "GetFontFamily"));
     try testing.expectEqual(4 * p, @offsetOf(IDWriteFont.VTable, "GetWeight"));
+    try testing.expectEqual(5 * p, @offsetOf(IDWriteFont.VTable, "GetStretch"));
     try testing.expectEqual(6 * p, @offsetOf(IDWriteFont.VTable, "GetStyle"));
     try testing.expectEqual(8 * p, @offsetOf(IDWriteFont.VTable, "GetFaceNames"));
     try testing.expectEqual(9 * p, @offsetOf(IDWriteFont.VTable, "GetInformationalStrings"));
@@ -2474,6 +2548,162 @@ test "directwrite api: rasterization iids" {
         &.{ 0x81, 0xe3, 0x6a, 0x88, 0x3b, 0xde, 0xd1, 0x18 },
         &IID_IDWriteGlyphRunAnalysis.Data4,
     );
+}
+
+// ---------------------------------------------------------------------------
+// Text for the window's own controls (apprt/windows/Chrome.zig), which
+// Direct2D lays out and draws: a format, and what finds the format of a
+// GDI font.
+
+pub const DWRITE_TEXT_ALIGNMENT = enum(c_int) {
+    LEADING = 0,
+    TRAILING = 1,
+    CENTER = 2,
+    JUSTIFIED = 3,
+    _,
+};
+
+pub const DWRITE_PARAGRAPH_ALIGNMENT = enum(c_int) {
+    NEAR = 0,
+    FAR = 1,
+    CENTER = 2,
+    _,
+};
+
+pub const DWRITE_WORD_WRAPPING = enum(c_int) {
+    WRAP = 0,
+    NO_WRAP = 1,
+    EMERGENCY_BREAK = 2,
+    WHOLE_WORD = 3,
+    CHARACTER = 4,
+    _,
+};
+
+pub const DWRITE_TRIMMING_GRANULARITY = enum(c_int) {
+    NONE = 0,
+    CHARACTER = 1,
+    WORD = 2,
+    _,
+};
+
+pub const DWRITE_TRIMMING = extern struct {
+    granularity: DWRITE_TRIMMING_GRANULARITY,
+    /// Characters after which text cut off goes on, as a path's last
+    /// part does; 0 for none.
+    delimiter: UINT32 = 0,
+    delimiterCount: UINT32 = 0,
+};
+
+/// What stands for text cut off; only handed on.
+pub const IDWriteInlineObject = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: IUnknown.VTable,
+        Draw: Slot,
+        GetMetrics: Slot,
+        GetOverhangMetrics: Slot,
+        GetBreakConditions: Slot,
+    };
+};
+
+pub const IDWriteTextFormat = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: IUnknown.VTable,
+        SetTextAlignment: *const fn (*IDWriteTextFormat, DWRITE_TEXT_ALIGNMENT) callconv(cc) HRESULT,
+        SetParagraphAlignment: *const fn (*IDWriteTextFormat, DWRITE_PARAGRAPH_ALIGNMENT) callconv(cc) HRESULT,
+        SetWordWrapping: *const fn (*IDWriteTextFormat, DWRITE_WORD_WRAPPING) callconv(cc) HRESULT,
+        SetReadingDirection: Slot,
+        SetFlowDirection: Slot,
+        SetIncrementalTabStop: Slot,
+        SetTrimming: *const fn (*IDWriteTextFormat, *const DWRITE_TRIMMING, ?*IDWriteInlineObject) callconv(cc) HRESULT,
+        SetLineSpacing: Slot,
+        GetTextAlignment: Slot,
+        GetParagraphAlignment: Slot,
+        GetWordWrapping: Slot,
+        GetReadingDirection: Slot,
+        GetFlowDirection: Slot,
+        GetIncrementalTabStop: Slot,
+        GetTrimming: Slot,
+        GetLineSpacing: Slot,
+        GetFontCollection: Slot,
+        GetFontFamilyNameLength: Slot,
+        GetFontFamilyName: Slot,
+        GetFontWeight: Slot,
+        GetFontStyle: Slot,
+        GetFontStretch: Slot,
+        GetFontSize: Slot,
+        GetLocaleNameLength: Slot,
+        GetLocaleName: Slot,
+    };
+
+    pub fn setTextAlignment(self: *IDWriteTextFormat, to: DWRITE_TEXT_ALIGNMENT) Error!void {
+        try check("IDWriteTextFormat.SetTextAlignment", self.vtable.SetTextAlignment(self, to));
+    }
+
+    pub fn setParagraphAlignment(self: *IDWriteTextFormat, to: DWRITE_PARAGRAPH_ALIGNMENT) Error!void {
+        try check("IDWriteTextFormat.SetParagraphAlignment", self.vtable.SetParagraphAlignment(self, to));
+    }
+
+    pub fn setWordWrapping(self: *IDWriteTextFormat, to: DWRITE_WORD_WRAPPING) Error!void {
+        try check("IDWriteTextFormat.SetWordWrapping", self.vtable.SetWordWrapping(self, to));
+    }
+
+    /// The format holds a reference to `sign`.
+    pub fn setTrimming(
+        self: *IDWriteTextFormat,
+        trimming: DWRITE_TRIMMING,
+        sign: ?*IDWriteInlineObject,
+    ) Error!void {
+        try check("IDWriteTextFormat.SetTrimming", self.vtable.SetTrimming(self, &trimming, sign));
+    }
+};
+
+pub const IDWriteGdiInterop = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: IUnknown.VTable,
+        /// The first parameter is a LOGFONTW.
+        CreateFontFromLOGFONT: *const fn (*IDWriteGdiInterop, *const anyopaque, *?*IDWriteFont) callconv(cc) HRESULT,
+        ConvertFontToLOGFONT: Slot,
+        ConvertFontFaceToLOGFONT: Slot,
+        CreateFontFaceFromHdc: Slot,
+        CreateBitmapRenderTarget: Slot,
+    };
+
+    /// The font GDI's `logfont`, a LOGFONTW, names, or an error when no
+    /// font of the system has that name: GDI takes another in its place,
+    /// DirectWrite does not. A reference the caller owns.
+    pub fn createFontFromLogfont(
+        self: *IDWriteGdiInterop,
+        logfont: *const anyopaque,
+    ) Error!*IDWriteFont {
+        var out: ?*IDWriteFont = null;
+        try check("IDWriteGdiInterop.CreateFontFromLOGFONT", self.vtable.CreateFontFromLOGFONT(self, logfont, &out));
+        return out orelse error.DirectWriteFailed;
+    }
+};
+
+test "directwrite api: text format vtable slot counts" {
+    const testing = std.testing;
+    const p = @sizeOf(usize);
+    try testing.expectEqual(7 * p, @sizeOf(IDWriteInlineObject.VTable));
+    try testing.expectEqual(28 * p, @sizeOf(IDWriteTextFormat.VTable));
+    try testing.expectEqual(8 * p, @sizeOf(IDWriteGdiInterop.VTable));
+    try testing.expectEqual(12, @sizeOf(DWRITE_TRIMMING));
+}
+
+test "directwrite api: text format typed slot indices" {
+    const testing = std.testing;
+    const p = @sizeOf(usize);
+    try testing.expectEqual(3 * p, @offsetOf(IDWriteTextFormat.VTable, "SetTextAlignment"));
+    try testing.expectEqual(4 * p, @offsetOf(IDWriteTextFormat.VTable, "SetParagraphAlignment"));
+    try testing.expectEqual(5 * p, @offsetOf(IDWriteTextFormat.VTable, "SetWordWrapping"));
+    try testing.expectEqual(9 * p, @offsetOf(IDWriteTextFormat.VTable, "SetTrimming"));
+    try testing.expectEqual(3 * p, @offsetOf(IDWriteGdiInterop.VTable, "CreateFontFromLOGFONT"));
 }
 
 test "directwrite api: declarations match the Windows headers" {
