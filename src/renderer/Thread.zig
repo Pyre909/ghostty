@@ -884,6 +884,9 @@ fn testFocusCursorBlink() !void {
         var t: Thread = undefined;
         t.loop = try .init(.{});
         defer t.loop.deinit();
+        // The timer uses it if the test is held up until it fires.
+        t.wakeup = try .init();
+        defer t.wakeup.deinit();
         t.cursor_h = try .init();
         defer t.cursor_h.deinit();
         t.cursor_c = .{};
