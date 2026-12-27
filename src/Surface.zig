@@ -2103,33 +2103,41 @@ fn recomputeInitialSize(
 
     const scale = self.rt_surface.getContentScale() catch
         return error.ContentScaleUnavailable;
-    const height = @max(
-        self.config.window_height,
-        min_window_height_cells,
-    ) * self.size.cell.height;
-    const width = @max(
-        self.config.window_width,
-        min_window_width_cells,
-    ) * self.size.cell.width;
-    const width_f32: f32 = @floatFromInt(width);
-    const height_f32: f32 = @floatFromInt(height);
-
-    // The final values are affected by content scale and we need to
-    // account for the padding so we get the exact correct grid size.
-    const final_width: u32 =
-        @as(u32, @intFromFloat(@ceil(width_f32 / scale.x))) +
-        self.size.padding.left +
-        self.size.padding.right;
-    const final_height: u32 =
-        @as(u32, @intFromFloat(@ceil(height_f32 / scale.y))) +
-        self.size.padding.top +
-        self.size.padding.bottom;
 
     _ = self.rt_app.performAction(
         .{ .surface = self },
         .initial_size,
-        .{ .width = final_width, .height = final_height },
+        self.gridPoints(
+            scale,
+            @max(self.config.window_width, min_window_width_cells),
+            @max(self.config.window_height, min_window_height_cells),
+        ),
     ) catch return error.AppActionFailed;
+}
+
+/// The size in points of a surface whose grid is `columns` by `rows`.
+///
+/// Our cell size and padding are in pixels but the apprt expects points.
+/// We use the configured padding rather than the current padding since
+/// balanced padding depends on the size.
+fn gridPoints(
+    self: *const Surface,
+    scale: apprt.ContentScale,
+    columns: u32,
+    rows: u32,
+) apprt.action.InitialSize {
+    const padding = self.config.scaledPadding(
+        scale.x * font.face.default_dpi,
+        scale.y * font.face.default_dpi,
+    );
+    const width: f32 = @floatFromInt(columns * self.size.cell.width +
+        padding.left + padding.right);
+    const height: f32 = @floatFromInt(rows * self.size.cell.height +
+        padding.top + padding.bottom);
+    return .{
+        .width = @intFromFloat(@ceil(width / scale.x)),
+        .height = @intFromFloat(@ceil(height / scale.y)),
+    };
 }
 
 /// Handle a request from the running program (CSI 8 t or DECCOLM) to
@@ -2143,26 +2151,19 @@ fn resizeWindow(
         return;
     }
 
-    // Our cell size and padding are in pixels but the apprt expects
-    // points. We use the configured padding rather than the current
-    // padding since balanced padding depends on the size.
-    const scale = try self.rt_surface.getContentScale();
-    const padding = self.config.scaledPadding(
-        scale.x * font.face.default_dpi,
-        scale.y * font.face.default_dpi,
+    const points = self.gridPoints(
+        try self.rt_surface.getContentScale(),
+        @max(size.columns, min_resize_width_cells),
+        @max(size.rows, min_resize_height_cells),
     );
-    const width: f32 = @floatFromInt(@max(size.columns, min_resize_width_cells) *
-        self.size.cell.width + padding.left + padding.right);
-    const height: f32 = @floatFromInt(@max(size.rows, min_resize_height_cells) *
-        self.size.cell.height + padding.top + padding.bottom);
 
     // A zero dimension is passed through so the apprt keeps it as is.
     _ = try self.rt_app.performAction(
         .{ .surface = self },
         .resize_window,
         .{
-            .width = if (size.columns > 0) @intFromFloat(@ceil(width / scale.x)) else 0,
-            .height = if (size.rows > 0) @intFromFloat(@ceil(height / scale.y)) else 0,
+            .width = if (size.columns > 0) points.width else 0,
+            .height = if (size.rows > 0) points.height else 0,
         },
     );
 }
@@ -7183,6 +7184,33 @@ test "Mouse.click_state holds every button" {
     }
     for (mouse.click_state) |state| {
         try std.testing.expectEqual(.press, state);
+    }
+}
+
+test "gridPoints: the surface it sizes has exactly the grid asked for" {
+    const testing = std.testing;
+
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    surface.size.cell = .{ .width = 9, .height = 20 };
+    surface.config.window_padding_left = 30;
+    surface.config.window_padding_right = 10;
+    surface.config.window_padding_top = 25;
+    surface.config.window_padding_bottom = 15;
+
+    for ([_]f32{ 1, 1.25, 1.5, 1.75, 2, 3 }) |scale| {
+        const dpi = scale * font.face.default_dpi;
+        const points = surface.gridPoints(.{ .x = scale, .y = scale }, 80, 24);
+        const size: rendererpkg.Size = .{
+            .screen = .{
+                .width = @intFromFloat(@ceil(@as(f32, @floatFromInt(points.width)) * scale)),
+                .height = @intFromFloat(@ceil(@as(f32, @floatFromInt(points.height)) * scale)),
+            },
+            .cell = surface.size.cell,
+            .padding = surface.config.scaledPadding(dpi, dpi),
+        };
+        try testing.expectEqual(80, size.grid().columns);
+        try testing.expectEqual(24, size.grid().rows);
     }
 }
 

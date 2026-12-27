@@ -176,11 +176,9 @@ pub const Surface = struct {
     /// bring back (`Session`).
     ran_command: bool,
 
-    /// The client size the core asked for through `.initial_size`, or null
-    /// when `window-width`/`window-height` are unset. The core divides the
-    /// cell area by the content scale but adds the padding in device pixels
-    /// (`CoreSurface.recomputeInitialSize`), so the value is not purely in
-    /// 96-DPI units; see `Window.applyInitialSize`. `Window.show` applies it.
+    /// The client size the core asked for through `.initial_size`, in
+    /// 96-DPI units, or null when `window-width`/`window-height` are unset.
+    /// `Window.show` applies it.
     initial_size: ?apprt.action.InitialSize,
 
     /// The least client size the core asked for this terminal's window

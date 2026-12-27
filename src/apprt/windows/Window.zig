@@ -4475,11 +4475,9 @@ pub fn dpiOf(app: *const App, hwnd: win32.HWND) u32 {
 
 /// Resize the window so that its client area, less `surface`'s scroll
 /// bar, is `size` scaled by `surface`'s content scale: the client area of
-/// a terminal that fills the window. The whole value is scaled,
-/// as macOS and GTK also treat it, so the core's device-pixel padding
-/// comes out larger by the scale factor: the grid is never smaller than
-/// requested, at most a little larger, unless the window would not fit its
-/// monitor's work area (`resizeClient`).
+/// a terminal that fills the window. Its grid is the one asked for,
+/// unless the window would not fit its monitor's work area
+/// (`resizeClient`).
 pub fn applyInitialSize(self: *Window, surface: *const Surface, size: apprt.action.InitialSize) void {
     const scale = (surface.getContentScale() catch unreachable).x;
     // SetWindowPos sends WM_SIZE synchronously; the core is live, so it
