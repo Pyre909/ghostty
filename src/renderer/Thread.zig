@@ -357,35 +357,7 @@ fn drainMailbox(self: *Thread) !void {
                 // the animation timer for the new state.
                 self.armAnimationTimer();
 
-                if (!v) {
-                    // If we're not focused, then we stop the cursor blink
-                    if (self.cursor_c.state() == .active and
-                        self.cursor_c_cancel.state() == .dead)
-                    {
-                        self.cursor_h.cancel(
-                            &self.loop,
-                            &self.cursor_c,
-                            &self.cursor_c_cancel,
-                            void,
-                            null,
-                            cursorCancelCallback,
-                        );
-                    }
-                } else {
-                    // If we're focused, we immediately show the cursor again
-                    // and then restart the timer.
-                    if (self.cursor_c.state() != .active) {
-                        self.flags.cursor_blink_visible = true;
-                        self.cursor_h.run(
-                            &self.loop,
-                            &self.cursor_c,
-                            cursorBlinkInterval(),
-                            Thread,
-                            self,
-                            cursorTimerCallback,
-                        );
-                    }
-                }
+                self.focusCursorBlink();
             },
 
             .reset_cursor_blink => {
@@ -669,6 +641,26 @@ fn animationTimerCallback(
     }
 }
 
+/// The focus changed. With it we show the cursor and start the blink timer
+/// (over). Without it the timer stops the next time it fires.
+///
+/// Losing the focus doesn't cancel the timer. A cancel runs in a later step
+/// of the loop, and the focus can be back by then: it would end the timer
+/// that we need again.
+fn focusCursorBlink(self: *Thread) void {
+    if (!self.flags.focused) return;
+    self.flags.cursor_blink_visible = true;
+    self.cursor_h.reset(
+        &self.loop,
+        &self.cursor_c,
+        &self.cursor_c_cancel,
+        cursorBlinkInterval(),
+        Thread,
+        self,
+        cursorTimerCallback,
+    );
+}
+
 fn cursorTimerCallback(
     self_: ?*Thread,
     _: *xev.Loop,
@@ -691,8 +683,7 @@ fn cursorTimerCallback(
         return .disarm;
     };
 
-    // The timer expired before the cancel for the lost focus reached it.
-    // Gaining the focus starts it again.
+    // The first time after the focus is lost (`focusCursorBlink`).
     if (!t.flags.focused) return .disarm;
 
     t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
@@ -706,34 +697,6 @@ fn cursorTimerCallback(
         t,
         cursorTimerCallback,
     );
-    return .disarm;
-}
-
-fn cursorCancelCallback(
-    _: ?*void,
-    _: *xev.Loop,
-    _: *xev.Completion,
-    r: xev.Timer.CancelError!void,
-) xev.CallbackAction {
-    // This makes it easier to work across platforms where different platforms
-    // support different sets of errors, so we just unify it.
-    const CancelError = xev.Timer.CancelError || error{
-        Canceled,
-        NotFound,
-        Unexpected,
-    };
-
-    _ = r catch |err| switch (@as(CancelError, @errorCast(err))) {
-        error.Canceled => {}, // success
-        error.NotFound => {}, // completed before it could cancel
-
-        // The timer goes on, as after NotFound, and the kernel does refuse:
-        // io_uring's answers for a timer that is expiring at this moment
-        // are ExpirationInProgress and, for EALREADY, Unexpected.
-        // cursorTimerCallback stops it then.
-        else => log.warn("error in cursor cancel callback err={}", .{err}),
-    };
-
     return .disarm;
 }
 
@@ -880,17 +843,6 @@ const Compression = struct {
     }
 };
 
-test "cursorCancelCallback: a timer that cannot be canceled is left to run" {
-    const testing = std.testing;
-    const names = @typeInfo(xev.Timer.CancelError).error_set.error_names.?;
-    inline for (names) |name| {
-        try testing.expectEqual(
-            .disarm,
-            cursorCancelCallback(null, undefined, undefined, @field(xev.Timer.CancelError, name)),
-        );
-    }
-}
-
 test "cursorTimerCallback: the blink goes on only while focused" {
     const testing = std.testing;
     var t: Thread = undefined;
@@ -902,7 +854,6 @@ test "cursorTimerCallback: the blink goes on only while focused" {
     defer t.cursor_h.deinit();
     t.cursor_c = .{};
 
-    // It expired before the cancel for the lost focus reached it.
     t.flags = .{ .focused = false };
     try testing.expectEqual(.disarm, cursorTimerCallback(&t, &t.loop, &t.cursor_c, {}));
     try testing.expectEqual(.dead, t.cursor_c.state());
@@ -912,4 +863,49 @@ test "cursorTimerCallback: the blink goes on only while focused" {
     try testing.expectEqual(.disarm, cursorTimerCallback(&t, &t.loop, &t.cursor_c, {}));
     try testing.expectEqual(.active, t.cursor_c.state());
     try testing.expect(t.flags.cursor_blink_visible);
+}
+
+test "focusCursorBlink: the timer runs after the focus is lost and back" {
+    if (comptime !xev.dynamic) return testFocusCursorBlink();
+
+    // Each backend has its own order for what is queued on the loop.
+    const default = xev.backend;
+    defer xev.backend = default;
+    for (xev.candidates) |backend| {
+        if (xev.prefer(backend)) try testFocusCursorBlink();
+    }
+}
+
+fn testFocusCursorBlink() !void {
+    const testing = std.testing;
+
+    // The timer: running, about to be started, and about to start over.
+    for ([_]usize{ 1, 0, 0 }, [_]usize{ 0, 0, 1 }) |before, after| {
+        var t: Thread = undefined;
+        t.loop = try .init(.{});
+        defer t.loop.deinit();
+        t.cursor_h = try .init();
+        defer t.cursor_h.deinit();
+        t.cursor_c = .{};
+        t.cursor_c_cancel = .{};
+
+        t.flags = .{ .focused = true };
+        t.focusCursorBlink();
+        for (0..before) |_| try t.loop.run(.no_wait);
+
+        // Lost and back with nothing run between the two, twice.
+        for (0..2) |_| {
+            t.flags.focused = false;
+            t.focusCursorBlink();
+            t.flags.cursor_blink_visible = false;
+            t.flags.focused = true;
+            t.focusCursorBlink();
+            try testing.expect(t.flags.cursor_blink_visible);
+            for (0..after) |_| try t.loop.run(.no_wait);
+        }
+
+        for (0..10) |_| try t.loop.run(.no_wait);
+        try testing.expectEqual(.dead, t.cursor_c_cancel.state());
+        try testing.expectEqual(.active, t.cursor_c.state());
+    }
 }
