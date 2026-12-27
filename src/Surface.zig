@@ -7017,15 +7017,15 @@ test "encodeKeyOpts: no Kitty key reports once the process has exited" {
     surface.child_exited = false;
     try testing.expect(surface.encodeKeyOpts(event).kitty_flags.report_events);
 
-    // Whatever a key encodes to closes the surface now, and with them the
-    // release of a key does.
+    // Once the process has exited, any key that encodes closes the surface,
+    // so a release must not encode.
     surface.child_exited = true;
     try testing.expectEqual(0, surface.encodeKeyOpts(event).kitty_flags.int());
 }
 
 test "keyCallback: a press clears the selection and scrolls to the bottom, its release does neither" {
-    // With the Windows runtime, the only one an App of can be made without
-    // a window, and there every release encodes.
+    // Only the Windows runtime can make an App without a window, and there
+    // every key release encodes.
     if (comptime build_config.app_runtime != .windows) return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;

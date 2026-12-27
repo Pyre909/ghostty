@@ -641,8 +641,9 @@ fn animationTimerCallback(
     }
 }
 
-/// The focus changed. With it we show the cursor and start the blink timer
-/// (over). Without it the timer stops the next time it fires.
+/// The focus changed. When it is gained, the cursor is shown and the blink
+/// timer starts over. When it is lost, the timer is left running and
+/// disarms itself when it next fires.
 ///
 /// Losing the focus doesn't cancel the timer. A cancel runs in a later step
 /// of the loop, and the focus can be back by then: it would end the timer
