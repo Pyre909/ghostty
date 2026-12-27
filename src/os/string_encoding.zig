@@ -160,6 +160,44 @@ test "printf_q 10" {
     try std.testing.expectError(error.DecodeError, printfQDecode(&w.writer, s));
 }
 
+test "printf_q quotes and escapes in any order" {
+    const alloc = std.testing.allocator;
+    const alphabet = "$'\\na";
+
+    var w: std.Io.Writer.Allocating = .init(alloc);
+    defer w.deinit();
+
+    for (0..7) |len| {
+        // Allocated at its exact length so that a step out of it is caught.
+        const s = try alloc.alloc(u8, len);
+        defer alloc.free(s);
+        for (0..try std.math.powi(usize, alphabet.len, len)) |n| {
+            var rest = n;
+            for (s) |*c| {
+                c.* = alphabet[rest % alphabet.len];
+                rest /= alphabet.len;
+            }
+
+            w.clearRetainingCapacity();
+            printfQDecode(&w.writer, s) catch |err| switch (err) {
+                error.DecodeError => continue,
+                else => return err,
+            };
+
+            // Decoding only ever drops quotes and backslashes.
+            const quotes: usize = if (std.mem.startsWith(u8, s, "$'"))
+                3
+            else if (std.mem.startsWith(u8, s, "'"))
+                2
+            else
+                0;
+            const escapes = len - quotes - w.written().len;
+            try std.testing.expect(escapes <= (len - quotes) / 2);
+            try std.testing.expect(escapes <= std.mem.countScalar(u8, s, '\\'));
+        }
+    }
+}
+
 /// Decode data from the buffer that has been URL percent encoded and write
 /// it to the given buffer. If an error is returned the garbage may have been
 /// written to the writer.

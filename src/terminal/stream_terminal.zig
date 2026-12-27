@@ -3841,6 +3841,17 @@ test "kitty color protocol query responses" {
         "\x1b]21;foreground=rgb:12/34/56;background=;2=rgb:aa/bb/cc\x1b\\",
         S.last_response.?,
     );
+
+    // The reply is input to the running program, so it never repeats a key
+    // that we don't know.
+    s.nextSlice("\x1b]21;\nls\n=?;2=?;ls\r=?\x1b\\");
+    try testing.expectEqualStrings(
+        "\x1b]21;2=rgb:aa/bb/cc\x1b\\",
+        S.last_response.?,
+    );
+    S.reset();
+    s.nextSlice("\x1b]21;\nls\n=?\x1b\\");
+    try testing.expectEqual(null, S.last_response);
 }
 
 test "palette dirty flag set on color change" {

@@ -3951,6 +3951,23 @@ test "kittygfx animation: compose errors" {
             .input = "a=c,i=1,r=1,c=1,X=1",
             .message = "EINVAL: source rectangle out of bounds",
         },
+        // An offset that wraps to within the image in 32 bits.
+        .{
+            .input = "a=c,i=1,r=1,c=1,x=4294967295,w=2",
+            .message = "EINVAL: destination rectangle out of bounds",
+        },
+        .{
+            .input = "a=c,i=1,r=1,c=1,y=4294967295,h=2",
+            .message = "EINVAL: destination rectangle out of bounds",
+        },
+        .{
+            .input = "a=c,i=1,r=1,c=1,X=4294967295",
+            .message = "EINVAL: source rectangle out of bounds",
+        },
+        .{
+            .input = "a=c,i=1,r=1,c=1,Y=4294967295",
+            .message = "EINVAL: source rectangle out of bounds",
+        },
         // Same frame, same (whole-image) rect: overlap.
         .{
             .input = "a=c,i=1,r=1,c=1",
