@@ -341,9 +341,6 @@ const WindowsPty = struct {
 
     pub const Fd = windows.HANDLE;
 
-    // Process-wide counter for pipe names
-    var pipe_name_counter = std.atomic.Value(u32).init(1);
-
     /// The pseudoconsole functions a pty is made with, which also resize
     /// and close it: those of Microsoft's ConPTY package
     /// (Microsoft.Windows.Console.ConPTY) when its conpty.dll and
@@ -694,94 +691,93 @@ const WindowsPty = struct {
         _ = windows.exp.kernel32.CloseHandle(handoff.server);
     }
 
-    /// The server end of the input pipe, or INVALID_HANDLE_VALUE with the
-    /// reason in GetLastError.
+    /// The pipe the console reads its input from: our end, which does
+    /// overlapped I/O, and the console's, which does not.
     ///
-    /// The pipe has a name only because an anonymous pipe cannot do
-    /// overlapped I/O (see `openPipes`); its one client is this process.
-    /// A named pipe is otherwise also reachable from other machines as
-    /// `\\<this machine>\pipe\<name>`, so the mode refuses those clients.
-    fn createInPipe(
-        path: [:0]const u16,
-        security_attributes: *const windows.SECURITY_ATTRIBUTES,
-    ) windows.HANDLE {
-        return windows.exp.kernel32.CreateNamedPipeW(
-            path.ptr,
-            windows.PIPE_ACCESS_OUTBOUND |
-                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
-                windows.FILE_FLAG_OVERLAPPED,
-            windows.PIPE_TYPE_BYTE | windows.PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            4096,
-            4096,
-            0,
-            security_attributes,
+    /// Our end is written to through libxev, whose IOCP backend only does
+    /// overlapped I/O. The ends of a CreatePipe pipe cannot, and one made
+    /// with CreateNamedPipeW has a name every other program can see and,
+    /// by taking it first, keep this terminal from opening. So the pipe is
+    /// made below both, as Zig makes its own (`windowsCreatePipe` in
+    /// std.Io.Threaded): created under the pipe device with no name, and
+    /// its other end opened through the first.
+    fn openInPipe() OpenError![2]windows.HANDLE {
+        const ntdll = windows.exp.ntdll;
+        var io_status: windows.IO_STATUS_BLOCK = undefined;
+
+        var device_name: windows.UNICODE_STRING = .init(
+            std.unicode.utf8ToUtf16LeStringLiteral("\\Device\\NamedPipe\\"),
         );
+        var device_attrs: windows.OBJECT_ATTRIBUTES = .{ .ObjectName = &device_name };
+        var device: windows.HANDLE = undefined;
+        switch (ntdll.NtOpenFile(
+            &device,
+            .{ .STANDARD = .{ .SYNCHRONIZE = true } },
+            &device_attrs,
+            &io_status,
+            windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE,
+            windows.FILE_SYNCHRONOUS_IO_NONALERT,
+        )) {
+            .SUCCESS => {},
+            else => |status| return windows.unexpectedStatus(status),
+        }
+        defer _ = windows.exp.kernel32.CloseHandle(device);
+
+        // How long WaitNamedPipe waits, which takes a name; the call wants
+        // one all the same. In 100 ns, negative for a duration.
+        const timeout: windows.LARGE_INTEGER = -120 * std.time.ns_per_s / 100;
+
+        // The default attributes have an empty name.
+        var ours_attrs: windows.OBJECT_ATTRIBUTES = .{ .RootDirectory = device };
+        var ours: windows.HANDLE = undefined;
+        switch (ntdll.NtCreateNamedPipeFile(
+            &ours,
+            .{ .GENERIC = .{ .WRITE = true }, .STANDARD = .{ .SYNCHRONIZE = true } },
+            &ours_attrs,
+            &io_status,
+            // The other end may only read.
+            windows.FILE_SHARE_READ,
+            windows.FILE_CREATE,
+            // Not synchronous: overlapped.
+            0,
+            windows.FILE_PIPE_BYTE_STREAM_TYPE,
+            windows.FILE_PIPE_BYTE_STREAM_MODE,
+            windows.FILE_PIPE_QUEUE_OPERATION,
+            1,
+            0,
+            4096,
+            &timeout,
+        )) {
+            .SUCCESS => {},
+            else => |status| return windows.unexpectedStatus(status),
+        }
+        errdefer _ = windows.exp.kernel32.CloseHandle(ours);
+
+        var theirs_attrs: windows.OBJECT_ATTRIBUTES = .{ .RootDirectory = ours };
+        var theirs: windows.HANDLE = undefined;
+        switch (ntdll.NtOpenFile(
+            &theirs,
+            .{ .GENERIC = .{ .READ = true }, .STANDARD = .{ .SYNCHRONIZE = true } },
+            &theirs_attrs,
+            &io_status,
+            0,
+            windows.FILE_SYNCHRONOUS_IO_NONALERT | windows.FILE_NON_DIRECTORY_FILE,
+        )) {
+            .SUCCESS => {},
+            else => |status| return windows.unexpectedStatus(status),
+        }
+
+        return .{ ours, theirs };
     }
 
     fn openPipes() OpenError!Pipes {
         var pty: Pipes = undefined;
 
-        var pipe_path_buf: [128]u8 = undefined;
-        var pipe_path_buf_w: [128]u16 = undefined;
-        const pipe_path = std.mem.printSentinel(
-            &pipe_path_buf,
-            "\\\\.\\pipe\\LOCAL\\ghostty-pty-{d}-{d}",
-            .{
-                windows.GetCurrentProcessId(),
-                pipe_name_counter.fetchAdd(1, .monotonic),
-            },
-            0,
-        ) catch unreachable;
-
-        const pipe_path_w_len = std.unicode.utf8ToUtf16Le(
-            &pipe_path_buf_w,
-            pipe_path,
-        ) catch unreachable;
-        pipe_path_buf_w[pipe_path_w_len] = 0;
-        const pipe_path_w = pipe_path_buf_w[0..pipe_path_w_len :0];
-
-        const security_attributes = windows.SECURITY_ATTRIBUTES{
-            .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
-            .bInheritHandle = windows.FALSE,
-            .lpSecurityDescriptor = null,
-        };
-
-        pty.in_pipe = createInPipe(pipe_path_w, &security_attributes);
-        if (pty.in_pipe == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
+        pty.in_pipe, pty.in_pipe_pty = try openInPipe();
+        errdefer {
+            _ = windows.exp.kernel32.CloseHandle(pty.in_pipe);
+            _ = windows.exp.kernel32.CloseHandle(pty.in_pipe_pty);
         }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.in_pipe);
-
-        var security_attributes_read = security_attributes;
-        pty.in_pipe_pty = windows.exp.kernel32.CreateFileW(
-            pipe_path_w.ptr,
-            windows.GENERIC_READ,
-            0,
-            &security_attributes_read,
-            windows.OPEN_EXISTING,
-            windows.FILE_ATTRIBUTE_NORMAL,
-            null,
-        );
-        if (pty.in_pipe_pty == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
-        }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.in_pipe_pty);
-
-        // The in_pipe needs to be created as a named pipe, since anonymous
-        // pipes created with CreatePipe do not support overlapped operations,
-        // and the IOCP backend of libxev only uses overlapped operations on files.
-        //
-        // It would be ideal to use CreatePipe here, so that our pipe isn't
-        // visible to any other processes.
-
-        // if (windows.exp.kernel32.CreatePipe(&pty.in_pipe_pty, &pty.in_pipe, null, 0) == 0) {
-        //     return windows.unexpectedError(windows.kernel32.GetLastError());
-        // }
-        // errdefer {
-        //     _ = windows.CloseHandle(pty.in_pipe_pty);
-        //     _ = windows.CloseHandle(pty.in_pipe);
-        // }
 
         if (windows.exp.kernel32.CreatePipe(&pty.out_pipe, &pty.out_pipe_pty, null, 0) == windows.FALSE) {
             return windows.unexpectedError(windows.GetLastError());
@@ -1060,103 +1056,29 @@ fn testPipeClosed(read: windows.HANDLE) !void {
     try std.testing.expectEqual(std.os.windows.Win32Error.BROKEN_PIPE, windows.GetLastError());
 }
 
-test "WindowsPty: the input pipe refuses a client from the network" {
+test "WindowsPty: the input pipe has no name, and only our end is overlapped" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
-    const k32 = windows.exp.kernel32;
+    const testing = std.testing;
+    const ntdll = windows.exp.ntdll;
 
-    const sa: windows.SECURITY_ATTRIBUTES = .{
-        .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
-        .bInheritHandle = windows.FALSE,
-        .lpSecurityDescriptor = null,
-    };
+    const pipes = try WindowsPty.openPipes();
+    defer pipes.close();
 
-    const open = struct {
-        /// Opens the pipe as `openPipes` opens its own client end.
-        fn f(path: [:0]const u16) windows.HANDLE {
-            return windows.exp.kernel32.CreateFileW(
-                path.ptr,
-                windows.GENERIC_READ,
-                0,
-                null,
-                windows.OPEN_EXISTING,
-                windows.FILE_ATTRIBUTE_NORMAL,
-                null,
-            );
-        }
-    }.f;
-
-    // Names no other test run has, as `openPipes` names its own pipe:
-    // the pipes take one instance each, so a second run holding the same
-    // name would fail this one. Each pipe's local and network name come
-    // from one base.
-    const Name = struct {
-        buf: [128]u16 = undefined,
-
-        fn get(
-            self: *@This(),
-            comptime host: []const u8,
-            comptime kind: []const u8,
-            unique: [2]u32,
-        ) ![:0]const u16 {
-            var buf: [128]u8 = undefined;
-            const path = try std.fmt.bufPrint(
-                &buf,
-                "\\\\" ++ host ++ "\\pipe\\LOCAL\\ghostty-test-pty-" ++ kind ++ "-{d}-{d}",
-                .{ unique[0], unique[1] },
-            );
-            const len = try std.unicode.utf8ToUtf16Le(&self.buf, path);
-            self.buf[len] = 0;
-            return self.buf[0..len :0];
-        }
-    };
-    const unique: [2]u32 = .{
-        windows.GetCurrentProcessId(),
-        WindowsPty.pipe_name_counter.fetchAdd(1, .monotonic),
-    };
-    var local_name: Name = .{};
-    var remote_name: Name = .{};
-
-    // The control: the same pipe without the mode is opened through this
-    // machine's network name. Where that fails (no file sharing service),
-    // a refusal below would show nothing, so the test does not run.
-    {
-        const server = k32.CreateNamedPipeW(
-            (try local_name.get(".", "control", unique)).ptr,
-            windows.PIPE_ACCESS_OUTBOUND |
-                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
-                windows.FILE_FLAG_OVERLAPPED,
-            windows.PIPE_TYPE_BYTE,
-            1,
-            4096,
-            4096,
-            0,
-            &sa,
-        );
-        try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
-        defer _ = k32.CloseHandle(server);
-        const client = open(try remote_name.get("localhost", "control", unique));
-        if (client == windows.INVALID_HANDLE_VALUE) return error.SkipZigTest;
-        _ = k32.CloseHandle(client);
+    var io_status: windows.IO_STATUS_BLOCK = undefined;
+    for ([_]windows.HANDLE{ pipes.in_pipe, pipes.in_pipe_pty }) |end| {
+        // FILE_NAME_INFORMATION: the name's length, then the name.
+        var name: [64]windows.ULONG = undefined;
+        try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(end, &io_status, &name, @sizeOf(@TypeOf(name)), .Name));
+        try testing.expectEqual(0, name[0]);
     }
 
-    const local_path = try local_name.get(".", "remote", unique);
-    const remote_path = try remote_name.get("localhost", "remote", unique);
-    const server = WindowsPty.createInPipe(local_path, &sa);
-    try std.testing.expect(server != windows.INVALID_HANDLE_VALUE);
-    defer _ = k32.CloseHandle(server);
-
-    // Refused through the network name: the refusal leaves the one
-    // instance free, so the local open after it shows the pipe works.
-    const remote = open(remote_path);
-    if (remote != windows.INVALID_HANDLE_VALUE) {
-        _ = k32.CloseHandle(remote);
-        return error.TestUnexpectedResult;
-    }
-    try std.testing.expectEqual(std.os.windows.Win32Error.ACCESS_DENIED, windows.GetLastError());
-
-    const local = open(local_path);
-    try std.testing.expect(local != windows.INVALID_HANDLE_VALUE);
-    _ = k32.CloseHandle(local);
+    // FILE_MODE_INFORMATION: the options the end was opened with. The
+    // console host reads with plain ReadFile calls.
+    var mode: windows.ULONG = undefined;
+    try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(pipes.in_pipe, &io_status, &mode, @sizeOf(windows.ULONG), .Mode));
+    try testing.expectEqual(0, mode & windows.FILE_SYNCHRONOUS_IO_NONALERT);
+    try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(pipes.in_pipe_pty, &io_status, &mode, @sizeOf(windows.ULONG), .Mode));
+    try testing.expectEqual(windows.FILE_SYNCHRONOUS_IO_NONALERT, mode & windows.FILE_SYNCHRONOUS_IO_NONALERT);
 }
 
 test "WindowsPty: a handed-off console resizes and ends through its handles" {

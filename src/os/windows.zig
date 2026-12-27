@@ -118,6 +118,13 @@ pub const FILE_FLAG_OVERLAPPED = 0x40000000;
 /// letter (both are the zero flag values).
 pub const FILE_NAME_NORMALIZED = 0x0;
 pub const FILE_NON_DIRECTORY_FILE = 0x00000040;
+/// NtCreateNamedPipeFile NamedPipeType, ReadMode and CompletionMode.
+pub const FILE_PIPE_BYTE_STREAM_TYPE = 0;
+pub const FILE_PIPE_BYTE_STREAM_MODE = 0;
+pub const FILE_PIPE_QUEUE_OPERATION = 0;
+/// NtCreateNamedPipeFile CreateDisposition: a new pipe, never an instance
+/// of one there is.
+pub const FILE_CREATE = 0x00000002;
 /// NtCreateFile CreateDisposition: open an existing file, never create.
 /// Distinct from the Win32 CreateFileW value OPEN_EXISTING.
 pub const FILE_OPEN = 0x00000001;
@@ -162,7 +169,6 @@ pub const MEM_RELEASE = 0x8000;
 pub const MEM_RESERVE = 0x2000;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
-pub const PIPE_ACCESS_OUTBOUND = 0x00000002;
 /// CreateNamedPipeW dwPipeMode: refuse a client that comes in over the
 /// network.
 pub const PIPE_REJECT_REMOTE_CLIENTS = 0x00000008;
@@ -682,6 +688,23 @@ pub const exp = struct {
             IoStatusBlock: *IO_STATUS_BLOCK,
             ShareAccess: ULONG,
             OpenOptions: ULONG,
+        ) callconv(.winapi) NTSTATUS;
+        /// https://learn.microsoft.com/en-us/windows/win32/devnotes/nt-create-named-pipe-file
+        pub extern "ntdll" fn NtCreateNamedPipeFile(
+            FileHandle: *HANDLE,
+            DesiredAccess: ACCESS_MASK,
+            ObjectAttributes: *OBJECT_ATTRIBUTES,
+            IoStatusBlock: *IO_STATUS_BLOCK,
+            ShareAccess: ULONG,
+            CreateDisposition: ULONG,
+            CreateOptions: ULONG,
+            NamedPipeType: ULONG,
+            ReadMode: ULONG,
+            CompletionMode: ULONG,
+            MaximumInstances: ULONG,
+            InboundQuota: ULONG,
+            OutboundQuota: ULONG,
+            DefaultTimeout: *const LARGE_INTEGER,
         ) callconv(.winapi) NTSTATUS;
         pub extern "ntdll" fn NtClose(Handle: HANDLE) callconv(.winapi) NTSTATUS;
         pub extern "ntdll" fn NtReadFile(
