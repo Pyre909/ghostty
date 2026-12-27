@@ -1076,7 +1076,7 @@ test "WindowsPty: the input pipe has no name, and only our end is overlapped" {
     // console host reads with plain ReadFile calls.
     var mode: windows.ULONG = undefined;
     try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(pipes.in_pipe, &io_status, &mode, @sizeOf(windows.ULONG), .Mode));
-    try testing.expectEqual(0, mode & windows.FILE_SYNCHRONOUS_IO_NONALERT);
+    try testing.expectEqual(0, mode & (windows.FILE_SYNCHRONOUS_IO_ALERT | windows.FILE_SYNCHRONOUS_IO_NONALERT));
     try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(pipes.in_pipe_pty, &io_status, &mode, @sizeOf(windows.ULONG), .Mode));
     try testing.expectEqual(windows.FILE_SYNCHRONOUS_IO_NONALERT, mode & windows.FILE_SYNCHRONOUS_IO_NONALERT);
 }
