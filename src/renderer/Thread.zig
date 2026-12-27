@@ -691,6 +691,10 @@ fn cursorTimerCallback(
         return .disarm;
     };
 
+    // The timer expired before the cancel for the lost focus reached it.
+    // Gaining the focus starts it again.
+    if (!t.flags.focused) return .disarm;
+
     t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
     t.wakeup.notify() catch {};
 
@@ -722,10 +726,12 @@ fn cursorCancelCallback(
     _ = r catch |err| switch (@as(CancelError, @errorCast(err))) {
         error.Canceled => {}, // success
         error.NotFound => {}, // completed before it could cancel
-        else => {
-            log.warn("error in cursor cancel callback err={}", .{err});
-            unreachable;
-        },
+
+        // The timer goes on, as after NotFound, and the kernel does refuse:
+        // io_uring's answers for a timer that is expiring at this moment
+        // are ExpirationInProgress and, for EALREADY, Unexpected.
+        // cursorTimerCallback stops it then.
+        else => log.warn("error in cursor cancel callback err={}", .{err}),
     };
 
     return .disarm;
@@ -873,3 +879,37 @@ const Compression = struct {
         };
     }
 };
+
+test "cursorCancelCallback: a timer that cannot be canceled is left to run" {
+    const testing = std.testing;
+    const names = @typeInfo(xev.Timer.CancelError).error_set.error_names.?;
+    inline for (names) |name| {
+        try testing.expectEqual(
+            .disarm,
+            cursorCancelCallback(null, undefined, undefined, @field(xev.Timer.CancelError, name)),
+        );
+    }
+}
+
+test "cursorTimerCallback: the blink goes on only while focused" {
+    const testing = std.testing;
+    var t: Thread = undefined;
+    t.loop = try .init(.{});
+    defer t.loop.deinit();
+    t.wakeup = try .init();
+    defer t.wakeup.deinit();
+    t.cursor_h = try .init();
+    defer t.cursor_h.deinit();
+    t.cursor_c = .{};
+
+    // It expired before the cancel for the lost focus reached it.
+    t.flags = .{ .focused = false };
+    try testing.expectEqual(.disarm, cursorTimerCallback(&t, &t.loop, &t.cursor_c, {}));
+    try testing.expectEqual(.dead, t.cursor_c.state());
+    try testing.expect(!t.flags.cursor_blink_visible);
+
+    t.flags.focused = true;
+    try testing.expectEqual(.disarm, cursorTimerCallback(&t, &t.loop, &t.cursor_c, {}));
+    try testing.expectEqual(.active, t.cursor_c.state());
+    try testing.expect(t.flags.cursor_blink_visible);
+}
