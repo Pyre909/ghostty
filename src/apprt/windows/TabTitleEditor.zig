@@ -128,8 +128,9 @@ fn create(window: *Window, bar: win32.HWND, label: win32.RECT, editor: *Editor) 
         log.warn("cannot make a tab title field err={}", .{win32.GetLastError()});
         return null;
     };
-    // Over Mica, or GDI's text would show added to it.
-    if (window.mica_top > 0) _ = Transparency.layer(edit);
+    // Over Mica, or GDI's text would show added to it; and over the bar's
+    // layer, which it would not show over in a transparent frame's bar.
+    if (window.mica_top > 0 or window.bar.layer.bound != null) _ = Transparency.layer(edit);
     const old = win32.SetWindowLongPtrW(edit, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&editProc)));
     if (edit_proc == null) edit_proc = @ptrFromInt(@as(usize, @bitCast(old)));
     // The bar's font, which the label is drawn in.

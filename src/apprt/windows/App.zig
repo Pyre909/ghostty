@@ -23,6 +23,7 @@ const TabColor = @import("tab_color.zig").TabColor;
 const Window = @import("Window.zig");
 const taskbar = @import("taskbar.zig");
 const TabBar = @import("TabBar.zig");
+const Chrome = @import("Chrome.zig");
 const SearchBar = @import("SearchBar.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Overlays = @import("Overlays.zig");
@@ -218,6 +219,8 @@ pub const App = struct {
     /// The bell's sound (`bell`), its engine made at the first bell that
     /// plays one.
     bell_audio: media.Bell,
+    /// What the windows' controls are drawn with (Chrome.zig).
+    chrome: Chrome,
 
     /// The selection clipboard, one for the app (`clipboard.Selection`).
     selection: ClipboardSelection,
@@ -1472,6 +1475,7 @@ pub const App = struct {
             .notifier = null,
             .toasts_failed = false,
             .bell_audio = .{},
+            .chrome = .{},
             .selection = .init(core_app.alloc),
             .toast_tag = 0,
             .pending_click = null,
@@ -1577,6 +1581,9 @@ pub const App = struct {
 
         // Windows asked for and never created: the process is quitting.
         self.freeRequests();
+
+        // The windows' layers went with them.
+        self.chrome.release(self.core_app.alloc);
 
         self.stopQuitTimer();
         self.updater.deinit(); // disarmed already, above
@@ -4156,6 +4163,32 @@ pub const App = struct {
         return true;
     }
 
+    /// WM_GHOSTTY_CHROME: the controls' device is there, so they are painted
+    /// again, now with it; or it is lost. Neither, for a message of a
+    /// device a paint had found lost already.
+    fn chromeChanged(self: *App) void {
+        const device = self.chrome.take(self.core_app.alloc) orelse return;
+        if (device.lost()) return self.chromeLost();
+        for (self.windows.items) |window| window.bar.invalidate();
+    }
+
+    /// The controls' device is lost: every layer made with it goes, which
+    /// leaves the controls to GDI, and another device is made. Not at once
+    /// if this one never showed a picture, or a driver that loses every
+    /// device would have one made after another: the next paint that
+    /// something else asks for tries again.
+    pub fn chromeLost(self: *App) void {
+        const alloc = self.core_app.alloc;
+        const again = if (self.chrome.device) |device| device.shown else false;
+        for (self.windows.items) |window| {
+            if (window.bar.layer.bound == null) continue;
+            self.chrome.releaseLayer(alloc, &window.bar.layer);
+            window.bar.invalidate();
+        }
+        self.chrome.release(alloc);
+        if (again) self.chrome.want(alloc, self.msg_hwnd);
+    }
+
     /// WM_GHOSTTY_UPDATE: a check or an install is done.
     fn updateFinished(self: *App, lparam: win32.LPARAM) void {
         const job = self.updater.finished(lparam) orelse return;
@@ -5825,7 +5858,7 @@ pub const App = struct {
         // fail as the frame's did, and on the normal path the bar is gone
         // already (`hwnd` null).
         if (window.bar.hwnd) |bar| _ = win32.SetWindowLongPtrW(bar, win32.GWLP_USERDATA, 0);
-        window.bar.release();
+        window.bar.release(self.core_app.alloc);
 
         // Gone at the frame's WM_DESTROY already, unless `terminate` gave
         // up on the frame.
@@ -5959,6 +5992,11 @@ pub const App = struct {
 
             WM_GHOSTTY_UPDATE => {
                 self.updateFinished(lparam);
+                return 0;
+            },
+
+            WM_GHOSTTY_CHROME => {
+                self.chromeChanged();
                 return 0;
             },
 
@@ -6896,6 +6934,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.notifier = null;
     app.toasts_failed = false;
     app.bell_audio = .{};
+    app.chrome = .{};
     app.selection = .init(core_app.alloc);
     app.toast_tag = 0;
     app.pending_click = null;
@@ -7190,6 +7229,7 @@ pub fn testCleanup(app: *App) void {
     app.windows.deinit(alloc);
     app.undo.deinit(app);
     Undo.test_now = null;
+    app.chrome.release(alloc);
     app.freeRequests();
     app.bell_audio.deinit(alloc);
     app.selection.deinit();
@@ -23678,6 +23718,253 @@ test "win32: a title prompt's title bar follows its window's" {
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     try std.testing.expect(!window.dark_frame);
     try std.testing.expect(!try darkBar(dialog));
+}
+
+test "win32: the tab bar is GDI's until the controls' device is there, then its layer's" {
+    // The first paint asks for the device and does not wait for it; its
+    // message has every bar painted again, on a layer. The layer follows
+    // the bar's size, is made again when the frame turns transparent and
+    // back, holds the title field layered, and goes when the device is
+    // lost, for the next one's (Chrome.zig).
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(2);
+    defer TestClear.stop();
+    const dwm = struct {
+        fn extend(_: win32.HWND, _: i32) bool {
+            return true;
+        }
+        fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.caption;
+    defer Window.test_caption = null;
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+
+    // Nothing is made for a frame whose bar does not show.
+    const lone = try testFrame(&app);
+    const lone_pane = try testPane(&app, lone);
+    lone.tab().tree = try .init(alloc, lone_pane);
+    _ = win32.ShowWindow(lone.hwnd, win32.SW_SHOWNOACTIVATE);
+    lone.relayout();
+    _ = win32.UpdateWindow(lone.hwnd);
+    try std.testing.expect(app.chrome.maker == null);
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const bar = &window.bar;
+    const repaint = struct {
+        fn f(b: *TabBar.Bar) void {
+            b.invalidate();
+            _ = win32.UpdateWindow(b.hwnd.?);
+        }
+    }.f;
+    // As `run` dispatches the message.
+    const told = struct {
+        fn f(a: *App) !void {
+            try std.testing.expect(Chrome.testTold(a.msg_hwnd));
+            _ = App.wndProc(a.msg_hwnd, WM_GHOSTTY_CHROME, 0, 0);
+        }
+    }.f;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    repaint(bar);
+    try std.testing.expect(app.chrome.maker != null);
+    try std.testing.expect(bar.layer.bound == null);
+    try std.testing.expect(!bar.layer.refused);
+
+    try told(&app);
+    try std.testing.expect(app.chrome.device != null);
+    // Painted again without anything else asking for it.
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null and bar.layer.bound.?.shown);
+    try std.testing.expect(lone.bar.layer.bound == null);
+    const size = struct {
+        fn f(b: *TabBar.Bar) !void {
+            var client: win32.RECT = undefined;
+            try std.testing.expect(win32.GetClientRect(b.hwnd.?, &client).toBool());
+            try std.testing.expectEqual(client.right, @as(i32, @intCast(b.layer.bound.?.width)));
+            try std.testing.expectEqual(client.bottom, @as(i32, @intCast(b.layer.bound.?.height)));
+        }
+    }.f;
+    try size(bar);
+    const was = bar.layer.bound.?.width;
+    testResize(window, 700, 500);
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try size(bar);
+    try std.testing.expect(bar.layer.bound.?.width < was);
+
+    // The title field, opened over the layer, and one open as a layer
+    // comes.
+    const label = win32.RECT{ .left = 10, .top = 2, .right = 100, .bottom = 20 };
+    var layered = TestClear.layered_count;
+    TabTitleEditor.begin(window, 0, label);
+    const edit = bar.editor.edit orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(layered + 1, TestClear.layered_count);
+    try std.testing.expectEqual(edit, TestClear.layered[layered]);
+
+    // Lost: the layer goes, GDI paints the bar, and another device is
+    // made, whose layer takes the bar over with the field open.
+    Chrome.test_lost = true;
+    app.chromeChanged();
+    Chrome.test_lost = false;
+    try std.testing.expect(app.chrome.device == null);
+    try std.testing.expect(bar.layer.bound == null and !bar.layer.refused);
+    try std.testing.expect(app.chrome.maker != null);
+    layered = TestClear.layered_count;
+    try told(&app);
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null);
+    try std.testing.expectEqual(layered + 1, TestClear.layered_count);
+    try std.testing.expectEqual(edit, TestClear.layered[layered]);
+    // A message of the lost device's changes nothing for a healthy one.
+    app.chromeChanged();
+    try std.testing.expect(app.chrome.device != null and bar.layer.bound != null);
+    TabTitleEditor.finish(window, .cancel);
+
+    // Lost before it showed a picture: not made again and again. A paint
+    // asked for by something else tries again.
+    app.chrome.device.?.shown = false;
+    Chrome.test_lost = true;
+    app.chromeLost();
+    Chrome.test_lost = false;
+    try std.testing.expect(app.chrome.maker == null and app.chrome.device == null);
+    repaint(bar);
+    try std.testing.expect(app.chrome.maker != null);
+    try told(&app);
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null);
+
+    // Clear over Mica, and opaque in a transparent frame, whose bar is
+    // layered: a layer made for the bar as it is each time. Under it the
+    // window paints black, which is nothing over Mica, or the bar's colour.
+    const under = struct {
+        fn f(b: *TabBar.Bar) !win32.COLORREF {
+            const dc = win32.GetDC(b.hwnd.?) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(b.hwnd.?, dc);
+            const client = try clientRect(b.hwnd.?);
+            return win32.GetPixel(dc, client.right - 2, 1);
+        }
+    }.f;
+    try std.testing.expect(window.mica_top > 0 and bar.layer.bound.?.clear);
+    try std.testing.expectEqual(0, try under(bar));
+    for ([_]bool{ true, false }) |on| {
+        try std.testing.expect(window.setTransparent(on));
+        try std.testing.expect(bar.layer.bound == null);
+        window.relayout();
+        _ = win32.UpdateWindow(bar.hwnd.?);
+        try std.testing.expectEqual(!on, bar.layer.bound.?.clear);
+        const gdi = try Printed.of(bar.hwnd.?);
+        defer gdi.deinit();
+        const color = gdi.at(gdi.width - 2, 1);
+        try std.testing.expect(color != 0);
+        try std.testing.expectEqual(if (on) color else 0, try under(bar));
+        // The title field is layered for the layer, not only over Mica.
+        if (!on) continue;
+        try std.testing.expectEqual(0, window.mica_top);
+        layered = TestClear.layered_count;
+        TabTitleEditor.begin(window, 0, label);
+        const field = bar.editor.edit orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(layered + 1, TestClear.layered_count);
+        try std.testing.expectEqual(field, TestClear.layered[layered]);
+        TabTitleEditor.finish(window, .cancel);
+    }
+
+    // GDI's again with a font only it has, a bitmap one, and the layer's
+    // with the next that both have.
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    for ([_]?[:0]const u8{ "Fixedsys", "Consolas" }) |family| {
+        changed.@"window-title-font-family" = family;
+        try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+        _ = win32.UpdateWindow(bar.hwnd.?);
+        const drawn = std.mem.eql(u8, family.?, "Consolas");
+        try std.testing.expectEqual(drawn, bar.layer.bound != null);
+        try std.testing.expectEqual(!drawn, bar.layer.refused);
+    }
+}
+
+test "win32: the tab bar's layer and GDI draw the same bar" {
+    // Every pixel but those of the text, the marks and the round corners,
+    // which are smooth on one and not on the other: three tabs, one shown,
+    // one of a colour, then with the pointer on each part of the bar, a
+    // drag's drop mark, and scrolled under the "+" button.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const bar = &window.bar;
+    const hwnd = bar.hwnd.?;
+    window.tabs.items[1].color = .red;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+
+    const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0 };
+    for ([_]Case{
+        .{},
+        .{ .hover = .{ .tab = 1 } },
+        .{ .hover = .{ .close = 0 } },
+        .{ .hover = .plus },
+        .{ .mark = 2 },
+        .{ .width = 260, .scroll = 40, .hover = .plus },
+    }) |c| {
+        testResize(window, c.width, 500);
+        bar.hover = c.hover;
+        bar.drop_mark = c.mark;
+        bar.scroll = c.scroll;
+        bar.invalidate();
+        _ = win32.UpdateWindow(hwnd);
+        const width: usize = bar.layer.bound.?.width;
+        const height: usize = bar.layer.bound.?.height;
+        try std.testing.expectEqual(width, Chrome.TestPicture.width);
+
+        const gdi = try Printed.of(hwnd);
+        defer gdi.deinit();
+        const l = testBarLayout(window);
+        var same: usize = 0;
+        for (0..height) |y| for (0..width) |x| {
+            const at: win32.POINT = .{ .x = @intCast(x), .y = @intCast(y) };
+            if (TabBar.testSmooth(l, window.tabs.items, at)) continue;
+            const want = gdi.at(at.x, at.y);
+            const p = Chrome.TestPicture.at(x, y);
+            const got = win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p));
+            if (want != got) {
+                std.debug.print("pixel {d},{d}: GDI {x} layer {x}, {any}\n", .{ x, y, want, got, c });
+                return error.TestUnexpectedResult;
+            }
+            same += 1;
+        };
+        // Most of the bar is compared.
+        try std.testing.expect(same > width * height / 3);
+    }
 }
 
 test "win32: Mica leaves a frame turned transparent at a reload, and comes back" {

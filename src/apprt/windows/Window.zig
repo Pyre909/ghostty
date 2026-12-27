@@ -1670,6 +1670,9 @@ pub fn setTransparent(self: *Window, on: bool) bool {
         self.transparent = false;
     }
 
+    // Made for the bar as it was, layered or not: the paint below makes
+    // another.
+    self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.bar.layer);
     Transparency.chromeAgain(self, self.bar.hwnd);
     Transparency.chromeAgain(self, self.bar.overview);
     for (self.app.surfaces.items) |surface| {
