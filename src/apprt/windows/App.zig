@@ -23743,8 +23743,9 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     TestClear.start(2);
     defer TestClear.stop();
     const dwm = struct {
+        var refuse = false;
         fn extend(_: win32.HWND, _: i32) bool {
-            return true;
+            return !refuse;
         }
         fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
             return true;
@@ -23851,8 +23852,10 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     try std.testing.expect(bar.layer.bound != null);
 
     // Clear over Mica, and opaque in a transparent frame, whose bar is
-    // layered: a layer made for the bar as it is each time. Under it the
-    // window paints black, which is nothing over Mica, or the bar's colour.
+    // layered, also where DWM would not take Mica's reach over the bar away
+    // (`Mica.leave`): a layer made for the bar as it is each time. Under it
+    // the window paints black, which is nothing over Mica, or the bar's
+    // colour.
     const under = struct {
         fn f(b: *TabBar.Bar) !win32.COLORREF {
             const dc = win32.GetDC(b.hwnd.?) orelse return error.TestUnexpectedResult;
@@ -23863,8 +23866,11 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     }.f;
     try std.testing.expect(window.mica_top > 0 and bar.layer.bound.?.clear);
     try std.testing.expectEqual(0, try under(bar));
-    for ([_]bool{ true, false }) |on| {
+    const reach = window.mica_top;
+    for ([_]bool{ true, false, true, false }, [_]bool{ false, false, true, false }) |on, refuse| {
+        dwm.refuse = refuse;
         try std.testing.expect(window.setTransparent(on));
+        dwm.refuse = false;
         try std.testing.expect(bar.layer.bound == null);
         window.relayout();
         _ = win32.UpdateWindow(bar.hwnd.?);
@@ -23876,7 +23882,7 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
         try std.testing.expectEqual(if (on) color else 0, try under(bar));
         // The title field is layered for the layer, not only over Mica.
         if (!on) continue;
-        try std.testing.expectEqual(0, window.mica_top);
+        try std.testing.expectEqual(if (refuse) reach else 0, window.mica_top);
         layered = TestClear.layered_count;
         TabTitleEditor.begin(window, 0, label);
         const field = bar.editor.edit orelse return error.TestUnexpectedResult;

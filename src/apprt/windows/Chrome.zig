@@ -684,7 +684,8 @@ pub const Layer = struct {
 
     fn resize(bound: *Bound, device: *Device, width: u32, height: u32) Error!void {
         // Every use of the buffers ends before they can be resized, the
-        // context's of the last picture's too.
+        // context's of the last picture's too, as `ResizeBuffers` asks:
+        // https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-resizebuffers
         if (bound.back) |back| com.release(back);
         bound.back = null;
         device.context.vtable.ClearState(device.context);
@@ -1026,7 +1027,8 @@ test "win32: a layer keeps text laid out for as long as its pictures have it" {
     // The same picture whether its text is laid out by Direct2D itself, as
     // with no memory to keep it in, for this picture, or for the last one.
     // Each row differs from the first in one thing: the box's width or its
-    // height, the font, or the text, which is as long.
+    // height, where the text goes in it, the font, or the text, which is as
+    // long.
     const testing = std.testing;
     const alloc = testing.allocator;
     const TabBar = @import("TabBar.zig");
@@ -1046,12 +1048,15 @@ test "win32: a layer keeps text laid out for as long as its pictures have it" {
     defer one.deinit();
     const other: Format = try .init(&device, consolas, .LEADING);
     defer other.deinit();
+    const right: Format = try .init(&device, message, .TRAILING);
+    defer right.deinit();
 
     const Row = struct { str: []const u16 = L("A title too long for any of the boxes it is in"), width: i32 = 200, height: i32 = 20, format: Format };
     const rows = [_]Row{
         .{ .format = one },
         .{ .format = one, .width = 120 },
         .{ .format = one, .height = 8 },
+        .{ .format = right },
         .{ .format = other },
         .{ .format = one, .str = L("A title as long, and not the one of the others") },
     };
