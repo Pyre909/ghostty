@@ -3705,6 +3705,9 @@ pub const App = struct {
         defer if (loaded) |*c| c.deinit();
         const config: *const Config = if (loaded) |*c| c else &self.config;
 
+        // A font installed since is found by the reload the user asks for.
+        if (!soft) self.core_app.font_grid_set.searchAgain();
+
         switch (target) {
             .app => if (self.background_opaque)
                 try self.updateOpaque(config)
@@ -18687,6 +18690,9 @@ test "win32: a soft reload_config hands the app's configuration back through the
     try std.testing.expect(try app.performAction(.app, .reload_config, .{ .soft = true }));
     try std.testing.expectEqualStrings("kept", app.config.title.?);
     try std.testing.expect(app.config.title.?.ptr != before);
+
+    // It reads nothing again, the fonts included.
+    try std.testing.expectEqual(0, core_app.font_grid_set.search);
 }
 
 test "win32: a full reload_config waits for run" {

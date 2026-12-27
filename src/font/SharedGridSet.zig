@@ -44,6 +44,10 @@ font_lib: Library,
 /// Font discovery mechanism.
 font_discover: ?Discover = null,
 
+/// Which search for fonts the grids made from now on belong to: part of
+/// their key, so that `searchAgain` parts them from the ones before.
+search: u32 = 0,
+
 /// Lock to protect multi-threaded access to the map.
 lock: std.Io.Mutex = .init,
 
@@ -85,6 +89,19 @@ pub fn count(self: *SharedGridSet) usize {
     return self.map.count();
 }
 
+/// Have the next `ref` of every font configuration search for its fonts
+/// again. A grid holds what the search that made it found, and what it did
+/// not: a family or a glyph no font had. Neither is looked for a second
+/// time, so a font installed since is never found by an unchanged
+/// configuration.
+///
+/// The grids there are stay as they are until they are dereferenced.
+pub fn searchAgain(self: *SharedGridSet) void {
+    self.lock.lockUncancelable(global.io());
+    defer self.lock.unlock(global.io());
+    self.search +%= 1;
+}
+
 /// Initialize a SharedGrid for the given font configuration. If the
 /// SharedGrid is not present it will be initialized with a ref count of
 /// 1. If it is present, the ref count will be incremented.
@@ -103,6 +120,7 @@ pub fn ref(
 
     self.lock.lockUncancelable(global.io());
     defer self.lock.unlock(global.io());
+    key.search = self.search;
 
     const gop = try self.map.getOrPut(self.alloc, key);
     if (gop.found_existing) {
@@ -583,6 +601,9 @@ pub const Key = struct {
     /// font grid.
     font_size: DesiredSize = .{ .points = 12 },
 
+    /// The search for fonts this key's grid came from (`searchAgain`).
+    search: u32 = 0,
+
     /// The freetype load flags configuration, only non-void if the
     /// freetype backend is enabled.
     freetype_load_flags: font.face.FreetypeLoadFlags = font.face.freetype_load_flags_default,
@@ -739,6 +760,7 @@ pub const Key = struct {
         autoHash(hasher, @as(u32, @bitCast(self.font_size.points)));
         autoHash(hasher, self.font_size.xdpi);
         autoHash(hasher, self.font_size.ydpi);
+        autoHash(hasher, self.search);
         autoHash(hasher, self.descriptors.len);
         for (self.descriptors) |d| d.hash(hasher);
         self.codepoint_map.hash(hasher);
@@ -849,5 +871,41 @@ test SharedGridSet {
 
     // If I deref grid1 then we should have a count of 0
     set.deref(key1);
+    try testing.expectEqual(@as(usize, 0), set.count());
+}
+
+test "SharedGridSet: searchAgain parts a configuration from its earlier grid" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var set = try SharedGridSet.init(alloc);
+    defer set.deinit();
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    var keycfg = try DerivedConfig.init(alloc, &cfg);
+    defer keycfg.deinit();
+
+    // Two terminals share the grid of the first search.
+    const key1, const grid1 = try set.ref(&keycfg, .{ .points = 12 });
+    const key2, const grid2 = try set.ref(&keycfg, .{ .points = 12 });
+    try testing.expectEqual(grid1, grid2);
+
+    // After it, the same configuration has a grid of its own, which they
+    // share again. The first one is still there for whoever holds it.
+    set.searchAgain();
+    const key3, const grid3 = try set.ref(&keycfg, .{ .points = 12 });
+    const key4, const grid4 = try set.ref(&keycfg, .{ .points = 12 });
+    try testing.expect(grid3 != grid1);
+    try testing.expectEqual(grid3, grid4);
+    try testing.expectEqual(@as(usize, 2), set.count());
+
+    // Each key gives back the grid it came with.
+    set.deref(key1);
+    set.deref(key2);
+    try testing.expectEqual(@as(usize, 1), set.count());
+    set.deref(key3);
+    set.deref(key4);
     try testing.expectEqual(@as(usize, 0), set.count());
 }
