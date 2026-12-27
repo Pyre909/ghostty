@@ -272,7 +272,14 @@ pub const ID2D1RenderTarget = extern struct {
             D2D1_DRAW_TEXT_OPTIONS,
             dwrite.DWRITE_MEASURING_MODE,
         ) callconv(cc) void,
-        DrawTextLayout: Slot,
+        /// Where the layout's box begins.
+        DrawTextLayout: *const fn (
+            *ID2D1RenderTarget,
+            D2D1_POINT_2F,
+            *dwrite.IDWriteTextLayout,
+            *ID2D1Brush,
+            D2D1_DRAW_TEXT_OPTIONS,
+        ) callconv(cc) void,
         DrawGlyphRun: Slot,
         SetTransform: Slot,
         GetTransform: Slot,
@@ -448,6 +455,7 @@ test "d2d1: typed slot indices" {
     try testing.expectEqual(19 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillRoundedRectangle"));
     try testing.expectEqual(21 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillEllipse"));
     try testing.expectEqual(27 * p, @offsetOf(ID2D1RenderTarget.VTable, "DrawText"));
+    try testing.expectEqual(28 * p, @offsetOf(ID2D1RenderTarget.VTable, "DrawTextLayout"));
     try testing.expectEqual(34 * p, @offsetOf(ID2D1RenderTarget.VTable, "SetTextAntialiasMode"));
     try testing.expectEqual(45 * p, @offsetOf(ID2D1RenderTarget.VTable, "PushAxisAlignedClip"));
     try testing.expectEqual(46 * p, @offsetOf(ID2D1RenderTarget.VTable, "PopAxisAlignedClip"));

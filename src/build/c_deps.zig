@@ -15,6 +15,7 @@ pub const CDeps = enum {
 const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "windows.h" },
     .{ .path = "d3d11.h" },
+    .{ .path = "d3d11_4.h" },
     .{ .path = "dxgi1_5.h" },
     .{ .path = "d3d11sdklayers.h" },
     .{ .path = "dwrite_3.h" },

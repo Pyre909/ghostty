@@ -132,6 +132,11 @@ pub const WM_GHOSTTY_OCCLUSION: win32.UINT = win32.WM_APP + 10;
 /// (`Surface.queueDrop`): it pastes what was dropped once the drop has
 /// returned to the program it came from (`Surface.pasteDropped`).
 pub const WM_GHOSTTY_DROP: win32.UINT = win32.WM_APP + 11;
+/// Posted to the message-only window when the device the controls are
+/// drawn with is there, by the thread that made it, or is lost, by a
+/// thread of Windows' (Chrome.zig); its handler sees which
+/// (`chromeChanged`).
+pub const WM_GHOSTTY_CHROME: win32.UINT = win32.WM_APP + 12;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
 /// window. Any non-zero value works; it only has to be unique per window.

@@ -991,6 +991,43 @@ pub const ID3D11Device = extern struct {
     };
 };
 
+/// The device as of Windows 10, for the event it can set once it is lost:
+/// what presents only now and then would not find out by itself. The slots
+/// of ID3D11Device1 to 3, which nothing here takes, are part of it.
+pub const ID3D11Device4 = extern struct {
+    vtable: *const VTable,
+
+    pub const IID: GUID = GUID.parse("{8992ab71-02e6-4b8d-ba48-b056dcda42c4}");
+
+    pub const VTable = extern struct {
+        base: ID3D11Device.VTable,
+        GetImmediateContext1: Slot,
+        CreateDeferredContext1: Slot,
+        CreateBlendState1: Slot,
+        CreateRasterizerState1: Slot,
+        CreateDeviceContextState: Slot,
+        OpenSharedResource1: Slot,
+        OpenSharedResourceByName: Slot,
+        GetImmediateContext2: Slot,
+        CreateDeferredContext2: Slot,
+        GetResourceTiling: Slot,
+        CheckMultisampleQualityLevels1: Slot,
+        CreateTexture2D1: Slot,
+        CreateTexture3D1: Slot,
+        CreateRasterizerState2: Slot,
+        CreateShaderResourceView1: Slot,
+        CreateUnorderedAccessView1: Slot,
+        CreateRenderTargetView1: Slot,
+        CreateQuery1: Slot,
+        GetImmediateContext3: Slot,
+        CreateDeferredContext3: Slot,
+        WriteToSubresource: Slot,
+        ReadFromSubresource: Slot,
+        RegisterDeviceRemovedEvent: *const fn (*ID3D11Device4, HANDLE, *UINT) callconv(cc) HRESULT,
+        UnregisterDeviceRemoved: *const fn (*ID3D11Device4, UINT) callconv(cc) void,
+    };
+};
+
 pub const ID3D11DeviceContext = extern struct {
     vtable: *const VTable,
 
@@ -1316,6 +1353,7 @@ test "d3d11 api: vtable slot counts" {
     try testing.expectEqual(7 * p, @sizeOf(ID3D11VertexShader.VTable));
     try testing.expectEqual(7 * p, @sizeOf(ID3D11PixelShader.VTable));
     try testing.expectEqual(43 * p, @sizeOf(ID3D11Device.VTable));
+    try testing.expectEqual(67 * p, @sizeOf(ID3D11Device4.VTable));
     try testing.expectEqual(115 * p, @sizeOf(ID3D11DeviceContext.VTable));
     try testing.expectEqual(38 * p, @sizeOf(ID3D11InfoQueue.VTable));
     try testing.expectEqual(5 * p, @sizeOf(ID3DBlob.VTable));
@@ -1333,6 +1371,8 @@ test "d3d11 api: typed slot indices" {
     try testing.expectEqual(5 * p, @offsetOf(ID3D11Device.VTable, "CreateTexture2D"));
     try testing.expectEqual(9 * p, @offsetOf(ID3D11Device.VTable, "CreateRenderTargetView"));
     try testing.expectEqual(40 * p, @offsetOf(ID3D11Device.VTable, "GetImmediateContext"));
+    try testing.expectEqual(65 * p, @offsetOf(ID3D11Device4.VTable, "RegisterDeviceRemovedEvent"));
+    try testing.expectEqual(66 * p, @offsetOf(ID3D11Device4.VTable, "UnregisterDeviceRemoved"));
     try testing.expectEqual(7 * p, @offsetOf(ID3D11DeviceContext.VTable, "VSSetConstantBuffers"));
     try testing.expectEqual(14 * p, @offsetOf(ID3D11DeviceContext.VTable, "Map"));
     try testing.expectEqual(21 * p, @offsetOf(ID3D11DeviceContext.VTable, "DrawInstanced"));

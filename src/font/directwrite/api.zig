@@ -217,7 +217,16 @@ pub const IDWriteFactory = extern struct {
         ) callconv(cc) HRESULT,
         CreateTypography: Slot,
         GetGdiInterop: *const fn (*IDWriteFactory, *?*IDWriteGdiInterop) callconv(cc) HRESULT,
-        CreateTextLayout: Slot,
+        /// The text, its length, and the box's width and height.
+        CreateTextLayout: *const fn (
+            *IDWriteFactory,
+            [*]const WCHAR,
+            UINT,
+            *IDWriteTextFormat,
+            FLOAT,
+            FLOAT,
+            *?*IDWriteTextLayout,
+        ) callconv(cc) HRESULT,
         CreateGdiCompatibleTextLayout: Slot,
         CreateEllipsisTrimmingSign: *const fn (
             *IDWriteFactory,
@@ -317,6 +326,28 @@ pub const IDWriteFactory = extern struct {
 
     /// The three dots that stand for text cut off, in `format`'s font. A
     /// reference the caller owns.
+    /// `text` in `format`, laid out in a box from which it is cut off. A
+    /// reference the caller owns.
+    pub fn createTextLayout(
+        self: *IDWriteFactory,
+        text: []const WCHAR,
+        format: *IDWriteTextFormat,
+        width: FLOAT,
+        height: FLOAT,
+    ) Error!*IDWriteTextLayout {
+        var out: ?*IDWriteTextLayout = null;
+        try check("IDWriteFactory.CreateTextLayout", self.vtable.CreateTextLayout(
+            self,
+            text.ptr,
+            @intCast(text.len),
+            format,
+            width,
+            height,
+            &out,
+        ));
+        return out orelse error.DirectWriteFailed;
+    }
+
     pub fn createEllipsisTrimmingSign(
         self: *IDWriteFactory,
         format: *IDWriteTextFormat,
@@ -496,6 +527,7 @@ test "directwrite api: factory typed slot indices" {
     try testing.expectEqual(14 * p, @offsetOf(IDWriteFactory.VTable, "UnregisterFontFileLoader"));
     try testing.expectEqual(15 * p, @offsetOf(IDWriteFactory.VTable, "CreateTextFormat"));
     try testing.expectEqual(17 * p, @offsetOf(IDWriteFactory.VTable, "GetGdiInterop"));
+    try testing.expectEqual(18 * p, @offsetOf(IDWriteFactory.VTable, "CreateTextLayout"));
     try testing.expectEqual(20 * p, @offsetOf(IDWriteFactory.VTable, "CreateEllipsisTrimmingSign"));
     try testing.expectEqual(24 * p, @offsetOf(IDWriteFactory1.VTable, "GetEudcFontCollection"));
     try testing.expectEqual(23 * p, @offsetOf(IDWriteFactory.VTable, "CreateGlyphRunAnalysis"));
@@ -2579,6 +2611,13 @@ pub const DWRITE_WORD_WRAPPING = enum(c_int) {
     _,
 };
 
+pub const DWRITE_LINE_SPACING_METHOD = enum(c_int) {
+    DEFAULT = 0,
+    UNIFORM = 1,
+    PROPORTIONAL = 2,
+    _,
+};
+
 pub const DWRITE_TRIMMING_GRANULARITY = enum(c_int) {
     NONE = 0,
     CHARACTER = 1,
@@ -2607,6 +2646,54 @@ pub const IDWriteInlineObject = extern struct {
     };
 };
 
+/// Text laid out in a box; only handed on.
+pub const IDWriteTextLayout = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: IDWriteTextFormat.VTable,
+        SetMaxWidth: Slot,
+        SetMaxHeight: Slot,
+        SetFontCollection: Slot,
+        SetFontFamilyName: Slot,
+        SetFontWeight: Slot,
+        SetFontStyle: Slot,
+        SetFontStretch: Slot,
+        SetFontSize: Slot,
+        SetUnderline: Slot,
+        SetStrikethrough: Slot,
+        SetDrawingEffect: Slot,
+        SetInlineObject: Slot,
+        SetTypography: Slot,
+        SetLocaleName: Slot,
+        GetMaxWidth: Slot,
+        GetMaxHeight: Slot,
+        IDWriteTextLayout_GetFontCollection: Slot,
+        IDWriteTextLayout_GetFontFamilyNameLength: Slot,
+        IDWriteTextLayout_GetFontFamilyName: Slot,
+        IDWriteTextLayout_GetFontWeight: Slot,
+        IDWriteTextLayout_GetFontStyle: Slot,
+        IDWriteTextLayout_GetFontStretch: Slot,
+        IDWriteTextLayout_GetFontSize: Slot,
+        GetUnderline: Slot,
+        GetStrikethrough: Slot,
+        GetDrawingEffect: Slot,
+        GetInlineObject: Slot,
+        GetTypography: Slot,
+        IDWriteTextLayout_GetLocaleNameLength: Slot,
+        IDWriteTextLayout_GetLocaleName: Slot,
+        Draw: Slot,
+        GetLineMetrics: Slot,
+        GetMetrics: Slot,
+        GetOverhangMetrics: Slot,
+        GetClusterMetrics: Slot,
+        DetermineMinWidth: Slot,
+        HitTestPoint: Slot,
+        HitTestTextPosition: Slot,
+        HitTestTextRange: Slot,
+    };
+};
+
 pub const IDWriteTextFormat = extern struct {
     vtable: *const VTable,
 
@@ -2619,7 +2706,7 @@ pub const IDWriteTextFormat = extern struct {
         SetFlowDirection: Slot,
         SetIncrementalTabStop: Slot,
         SetTrimming: *const fn (*IDWriteTextFormat, *const DWRITE_TRIMMING, ?*IDWriteInlineObject) callconv(cc) HRESULT,
-        SetLineSpacing: Slot,
+        SetLineSpacing: *const fn (*IDWriteTextFormat, DWRITE_LINE_SPACING_METHOD, FLOAT, FLOAT) callconv(cc) HRESULT,
         GetTextAlignment: Slot,
         GetParagraphAlignment: Slot,
         GetWordWrapping: Slot,
@@ -2658,6 +2745,12 @@ pub const IDWriteTextFormat = extern struct {
         sign: ?*IDWriteInlineObject,
     ) Error!void {
         try check("IDWriteTextFormat.SetTrimming", self.vtable.SetTrimming(self, &trimming, sign));
+    }
+
+    /// Every line `height` high with its baseline `baseline` below its top,
+    /// whatever fonts it takes.
+    pub fn setUniformLine(self: *IDWriteTextFormat, height: FLOAT, baseline: FLOAT) Error!void {
+        try check("IDWriteTextFormat.SetLineSpacing", self.vtable.SetLineSpacing(self, .UNIFORM, height, baseline));
     }
 };
 
@@ -2703,6 +2796,7 @@ test "directwrite api: text format typed slot indices" {
     try testing.expectEqual(4 * p, @offsetOf(IDWriteTextFormat.VTable, "SetParagraphAlignment"));
     try testing.expectEqual(5 * p, @offsetOf(IDWriteTextFormat.VTable, "SetWordWrapping"));
     try testing.expectEqual(9 * p, @offsetOf(IDWriteTextFormat.VTable, "SetTrimming"));
+    try testing.expectEqual(10 * p, @offsetOf(IDWriteTextFormat.VTable, "SetLineSpacing"));
     try testing.expectEqual(3 * p, @offsetOf(IDWriteGdiInterop.VTable, "CreateFontFromLOGFONT"));
 }
 
