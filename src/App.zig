@@ -89,7 +89,7 @@ pub fn create(alloc: Allocator) CreateError!*App {
     if (comptime @hasDecl(font.Discover, "warmup")) {
         if (std.Thread.spawn(
             internal_os.thread_config,
-            font.Discover.warmup,
+            fontWarmup,
             .{},
         )) |thr| {
             thr.setName(global.io(), "font-warmup") catch {};
@@ -104,7 +104,7 @@ pub fn create(alloc: Allocator) CreateError!*App {
     if (comptime @hasDecl(renderer.Device, "warmup")) {
         if (std.Thread.spawn(
             internal_os.thread_config,
-            renderer.Device.warmup,
+            gpuWarmup,
             .{},
         )) |thr| {
             thr.setName(global.io(), "gpu-warmup") catch {};
@@ -115,6 +115,28 @@ pub fn create(alloc: Allocator) CreateError!*App {
     }
 
     return app;
+}
+
+fn fontWarmup() void {
+    // Right now, on Darwin, `std.Thread.setName` can only name the current
+    // thread, and we have no way to get the current thread from within it,
+    // so instead we use this code to name the thread instead.
+    if (builtin.target.os.tag.isDarwin()) {
+        internal_os.macos.pthread_setname_np(&"font-warmup".*);
+    }
+
+    font.Discover.warmup();
+}
+
+fn gpuWarmup() void {
+    // Right now, on Darwin, `std.Thread.setName` can only name the current
+    // thread, and we have no way to get the current thread from within it,
+    // so instead we use this code to name the thread instead.
+    if (builtin.target.os.tag.isDarwin()) {
+        internal_os.macos.pthread_setname_np(&"gpu-warmup".*);
+    }
+
+    renderer.Device.warmup();
 }
 
 /// Initialize the main app instance. This creates the main window, sets

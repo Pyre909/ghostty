@@ -146,6 +146,13 @@ test "macOS and Windows untrusted links have no generic opener fallback" {
 }
 
 fn openThread(io: std.Io, exe_: std.process.Child) void {
+    // Right now, on Darwin, `std.Thread.setName` can only name the current
+    // thread, and we have no way to get the current thread from within it,
+    // so instead we use this code to name the thread instead.
+    if (builtin.target.os.tag.isDarwin()) {
+        internal_os.macos.pthread_setname_np(&"open-url".*);
+    }
+
     // Copy the exe so it is non-const. This is necessary because wait()
     // requires a mutable reference and we can't have one as a thread
     // param.
