@@ -3701,7 +3701,7 @@ pub const App = struct {
     /// opaque, each terminal is given it with `background-opacity` 1
     /// (`giveSurface`).
     fn reloadNow(self: *App, target: apprt.Target, soft: bool) !void {
-        var loaded: ?Config = if (soft) null else try Config.load(self.core_app.alloc);
+        var loaded: ?Config = if (soft) null else try load(self.core_app.alloc);
         defer if (loaded) |*c| c.deinit();
         const config: *const Config = if (loaded) |*c| c else &self.config;
 
@@ -3715,6 +3715,15 @@ pub const App = struct {
                 try self.core_app.updateConfig(self, config),
             .surface => |core| try self.giveSurface(core, config),
         }
+    }
+
+    /// For tests: makes the configuration `reloadNow` reads from disk.
+    pub var test_load: if (builtin.is_test) ?*const fn (Allocator) anyerror!Config else void =
+        if (builtin.is_test) null else {};
+
+    fn load(alloc: Allocator) !Config {
+        if (builtin.is_test) if (test_load) |make| return make(alloc);
+        return Config.load(alloc);
     }
 
     /// `CoreApp.updateConfig` while the background is toggled opaque, its
@@ -18716,6 +18725,39 @@ test "win32: a full reload_config waits for run" {
     try std.testing.expectEqual(before, app.config.title.?.ptr);
     try std.testing.expectEqual(1, app.requests.items.len);
     try std.testing.expect(app.requests.items[0] == .reload);
+}
+
+test "win32: a full reload searches for fonts again" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    try core_app.init(alloc);
+    defer core_app.deinit();
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    defer testCleanup(&app);
+
+    const disk = struct {
+        fn unreadable(_: Allocator) anyerror!Config {
+            return error.AccessDenied;
+        }
+        fn read(a: Allocator) anyerror!Config {
+            var config: Config = try .default(a);
+            errdefer config.deinit();
+            config.title = try config.arenaAlloc().dupeSentinel(u8, "read", 0);
+            return config;
+        }
+    };
+    defer App.test_load = null;
+
+    // The loaded configuration stays, and its fonts with it.
+    App.test_load = &disk.unreadable;
+    try std.testing.expectError(error.AccessDenied, app.reloadNow(.app, false));
+    try std.testing.expectEqual(0, core_app.font_grid_set.search);
+
+    App.test_load = &disk.read;
+    try app.reloadNow(.app, false);
+    try std.testing.expectEqualStrings("read", app.config.title.?);
+    try std.testing.expectEqual(1, core_app.font_grid_set.search);
 }
 
 test "win32: the core is told the color scheme the title bars show" {
