@@ -9,7 +9,8 @@
 //! `windows-com-h` (see `src/build/c_deps.zig`).
 //!
 //! For a vtable the check flattens both sides (a Zig vtable embeds its
-//! parent's as a `base` field; the C one lists every slot) and requires the
+//! parent's as a `base` field; the C one lists every slot, or in Direct2D's
+//! headers embeds its parent's as `Base`) and requires the
 //! same number of slots, with the same name at each index. A slot the Zig
 //! side types must also take the same parameters and return the same type,
 //! compared by shape:
@@ -113,12 +114,15 @@ const SlotInfo = struct {
 };
 
 /// The slots of a vtable, its parents' first. A Zig vtable embeds its
-/// parent's as a leading `base` field; a C one is already flat.
+/// parent's as a leading `base` field; a C one is already flat, except in
+/// Direct2D's headers, which embed the parent's as `Base`.
 fn flatten(comptime V: type) []const SlotInfo {
     const info = @typeInfo(V).@"struct";
     comptime var out: []const SlotInfo = &.{};
     inline for (info.field_names, info.field_types) |name, T| {
-        if (std.mem.eql(u8, name, "base") and @typeInfo(T) == .@"struct") {
+        if ((std.mem.eql(u8, name, "base") or std.mem.eql(u8, name, "Base")) and
+            @typeInfo(T) == .@"struct")
+        {
             out = out ++ flatten(T);
         } else {
             out = out ++ [_]SlotInfo{.{ .name = name, .T = T }};
@@ -466,6 +470,14 @@ const FakeHeaders = struct {
         GetTextA: ?*const fn ([*c]IThing, [*c]LABEL) callconv(cc) i32 = null,
     };
     pub const IThingVtbl = struct_IThingVtbl;
+    pub const struct_IChild = extern struct { lpVtbl: ?*anyopaque = null };
+    pub const IChild = struct_IChild;
+    /// A child's table as Direct2D's headers write it: the parent's inside.
+    pub const struct_IChildVtbl = extern struct {
+        Base: struct_IThingVtbl,
+        SetName: ?*const fn ([*c]IChild, c_uint) callconv(cc) void = null,
+    };
+    pub const IChildVtbl = struct_IChildVtbl;
     pub const struct__COLOR = extern struct { r: f32, g: f32 };
     pub const COLOR = struct__COLOR;
     /// A typedef of another struct, as dwrite's DWRITE_COLOR_F is.
@@ -636,6 +648,27 @@ test "com abi: each seeded vtable defect is caught" {
     try expectCaught(&.{.{ .zig = ZigThing(.lost_const), .c = "IThing" }}, "Create: parameter 1 is *THING_DESC, the header's is *const THING_DESC");
     try expectCaught(&.{.{ .zig = ZigThing(.returns), .c = "IThing" }}, "GetCount: returns u64, the header's returns u32");
     try expectCaught(&.{.{ .zig = ZigThing(.faithful), .c = "INone" }}, "the header has no INoneVtbl");
+}
+
+/// A child of `Parent`, a `ZigThing`, whose method takes an `Arg`.
+fn ZigChild(comptime Parent: type, comptime Arg: type) type {
+    return extern struct {
+        vtable: *const VTable,
+        const Self = @This();
+        pub const VTable = extern struct {
+            base: Parent.VTable,
+            SetName: *const fn (*Self, Arg) callconv(cc) void,
+        };
+    };
+}
+
+test "com abi: a header's table with its parent's inside is compared slot by slot" {
+    try expectClean(&.{.{ .zig = ZigChild(ZigThing(.faithful), u32), .c = "IChild" }});
+    try expectCaught(&.{.{ .zig = ZigChild(ZigThing(.faithful), u16), .c = "IChild" }}, "SetName: parameter 1 is u16, the header's is u32");
+    // The parent's slots count too, though the header names none of them in
+    // the child's table.
+    try expectCaught(&.{.{ .zig = ZigChild(ZigThing(.swapped), u32), .c = "IChild" }}, "slot 4 is SetMode, the header's is GetCount");
+    try expectCaught(&.{.{ .zig = ZigChild(ZigThing(.dropped), u32), .c = "IChild" }}, "9 slots, the header has 10");
 }
 
 test "com abi: what the headers' habits allow stays narrow" {
