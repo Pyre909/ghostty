@@ -229,6 +229,7 @@ pub const Server = struct {
             if (owned) |o| o.deinit(alloc);
             return err;
         };
+        thread.setName(global.io(), "handoff") catch {};
         _ = win32.WaitForSingleObject(ready, win32.INFINITE);
         if (registration.hr < 0) {
             thread.join();

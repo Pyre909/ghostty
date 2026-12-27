@@ -163,6 +163,7 @@ pub fn warm(
             log.warn("shader warmup thread failed to start err={}", .{err});
             break;
         };
+        handle.setName(global.io(), "shader-warmup") catch {};
         spawned += 1;
     }
     work.run();

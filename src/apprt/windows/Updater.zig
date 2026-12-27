@@ -493,6 +493,7 @@ fn spawn(self: *Updater, manual: bool, install: ?Install) !void {
         release(job);
         return err;
     };
+    job.thread.setName(global.io(), "updater") catch {};
     self.running = job;
 }
 

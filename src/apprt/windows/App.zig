@@ -6312,6 +6312,7 @@ pub fn openLink(kind: apprt.action.OpenUrl.Kind, url: []const u8) bool {
         log.warn("cannot start the opener thread for a {t} link url={f} err={}", .{ kind, std.zig.fmtString(url), err });
         return false;
     };
+    thread.setName(global.io(), "open-link") catch {};
     thread.detach();
     return true;
 }

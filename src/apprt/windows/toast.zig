@@ -20,6 +20,7 @@ const windows = std.os.windows;
 const Allocator = std.mem.Allocator;
 
 const build_config = @import("../../build_config.zig");
+const global = @import("../../global.zig");
 const internal_os = @import("../../os/main.zig");
 const win32 = @import("win32.zig");
 const com = @import("../../os/com.zig");
@@ -847,6 +848,7 @@ pub const Toasts = struct {
             log.warn("toast: no thread to remove toasts from err={}", .{err});
             return .{};
         };
+        thread.setName(global.io(), "toast-remove") catch {};
         return .{ .thread = thread };
     }
 

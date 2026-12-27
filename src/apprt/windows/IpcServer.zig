@@ -389,6 +389,7 @@ pub fn start(
         log.warn("cannot start the IPC thread err={}", .{err});
         return error.SystemResources;
     };
+    self.thread.setName(global.io(), "ipc-server") catch {};
     return self;
 }
 

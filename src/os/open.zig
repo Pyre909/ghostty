@@ -84,6 +84,7 @@ pub fn open(
         try std.process.spawn(global.io(), spawn_opts);
 
     const thread = try std.Thread.spawn(internal_os.thread_config, openThread, .{ global.io(), exe });
+    thread.setName(global.io(), "open-url") catch {};
     thread.detach();
 }
 

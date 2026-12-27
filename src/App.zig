@@ -91,7 +91,10 @@ pub fn create(alloc: Allocator) CreateError!*App {
             internal_os.thread_config,
             font.Discover.warmup,
             .{},
-        )) |thr| thr.detach() else |err| {
+        )) |thr| {
+            thr.setName(global.io(), "font-warmup") catch {};
+            thr.detach();
+        } else |err| {
             log.warn("font warmup thread spawn failed err={}", .{err});
         }
     }
@@ -103,7 +106,10 @@ pub fn create(alloc: Allocator) CreateError!*App {
             internal_os.thread_config,
             renderer.Device.warmup,
             .{},
-        )) |thr| thr.detach() else |err| {
+        )) |thr| {
+            thr.setName(global.io(), "gpu-warmup") catch {};
+            thr.detach();
+        } else |err| {
             log.warn("renderer warmup thread spawn failed err={}", .{err});
         }
     }
