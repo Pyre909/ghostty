@@ -3626,7 +3626,9 @@ fn encodeKeyOpts(
     // the surface (keyCallback). As key records, releases and modifier
     // keys encode too, and letting go of the key that was held when the
     // process exited would close it. Without the records only a press
-    // of a key that sends something does, as everywhere else.
+    // of a key that sends something does. The Kitty protocol's reports,
+    // which a program that crashed leaves on, are the same.
+    if (self.child_exited) opts.kitty_flags = .disabled;
     if (comptime builtin.target.os.tag == .windows) {
         opts.win32_input = t.modes.get(.win32_input) and
             event.win32_records.len > 0 and
@@ -6993,6 +6995,12 @@ test "encodeKeyOpts: which events are sent as key records" {
     // release or a modifier encodes.
     surface.child_exited = true;
     try testing.expect(!surface.encodeKeyOpts(event).win32_input);
+
+    // The Kitty protocol's reports are the same.
+    surface.io.terminal.screens.active.kitty_keyboard.set(.set, .{ .report_events = true });
+    try testing.expectEqual(0, surface.encodeKeyOpts(event).kitty_flags.int());
+    surface.child_exited = false;
+    try testing.expect(surface.encodeKeyOpts(event).kitty_flags.report_events);
 }
 
 test "keyCallback: a press clears the selection and scrolls to the bottom, its release does neither" {
