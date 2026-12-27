@@ -112,23 +112,23 @@ pub const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
 pub const FILE_ATTRIBUTE_DIRECTORY = 0x10;
 pub const FILE_ATTRIBUTE_NORMAL = 0x80;
 pub const INVALID_FILE_ATTRIBUTES = windows.INVALID_FILE_ATTRIBUTES;
+/// NtCreateNamedPipeFile CreateDisposition: a new pipe, never an instance
+/// of one there is.
+pub const FILE_CREATE = 0x00000002;
 pub const FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
 pub const FILE_FLAG_OVERLAPPED = 0x40000000;
 /// GetFinalPathNameByHandleW dwFlags: normalized name with a DOS drive
 /// letter (both are the zero flag values).
 pub const FILE_NAME_NORMALIZED = 0x0;
 pub const FILE_NON_DIRECTORY_FILE = 0x00000040;
-/// NtCreateNamedPipeFile NamedPipeType, ReadMode and CompletionMode.
-pub const FILE_PIPE_BYTE_STREAM_TYPE = 0;
-pub const FILE_PIPE_BYTE_STREAM_MODE = 0;
-pub const FILE_PIPE_QUEUE_OPERATION = 0;
-/// NtCreateNamedPipeFile CreateDisposition: a new pipe, never an instance
-/// of one there is.
-pub const FILE_CREATE = 0x00000002;
 /// NtCreateFile CreateDisposition: open an existing file, never create.
 /// Distinct from the Win32 CreateFileW value OPEN_EXISTING.
 pub const FILE_OPEN = 0x00000001;
 pub const FILE_OPEN_REPARSE_POINT = 0x00200000;
+/// NtCreateNamedPipeFile ReadMode, NamedPipeType and CompletionMode.
+pub const FILE_PIPE_BYTE_STREAM_MODE = 0;
+pub const FILE_PIPE_BYTE_STREAM_TYPE = 0;
+pub const FILE_PIPE_QUEUE_OPERATION = 0;
 pub const FILE_SHARE_DELETE = 0x00000004;
 pub const FILE_SHARE_READ = 0x00000001;
 pub const FILE_SHARE_WRITE = 0x00000002;
