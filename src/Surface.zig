@@ -20,6 +20,7 @@ const builtin = @import("builtin");
 const assert = @import("quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const build_config = @import("build_config.zig");
 const global = @import("global.zig");
 const oni = @import("oniguruma");
 const simd = @import("simd/main.zig");
@@ -7005,9 +7006,9 @@ test "encodeKeyOpts: which events are sent as key records" {
 }
 
 test "keyCallback: a press clears the selection and scrolls to the bottom, its release does neither" {
-    // On Windows because only its runtime can be made without a window,
-    // and there every release encodes.
-    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    // With the Windows runtime, the only one an App of can be made without
+    // a window, and there every release encodes.
+    if (comptime build_config.app_runtime != .windows) return error.SkipZigTest;
     const testing = std.testing;
     const alloc = testing.allocator;
 
