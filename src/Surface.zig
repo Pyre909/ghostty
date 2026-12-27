@@ -6997,12 +6997,30 @@ test "encodeKeyOpts: which events are sent as key records" {
     // release or a modifier encodes.
     surface.child_exited = true;
     try testing.expect(!surface.encodeKeyOpts(event).win32_input);
+}
 
-    // The Kitty protocol's reports are the same.
+test "encodeKeyOpts: no Kitty key reports once the process has exited" {
+    // On macOS it asks the runtime for the keyboard layout, which the
+    // runtime of a test build does not have.
+    if (comptime builtin.target.os.tag == .macos) return error.SkipZigTest;
+    const testing = std.testing;
+
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state.mutex = &mutex;
+    surface.io.terminal = try .init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer surface.io.terminal.deinit(testing.allocator);
     surface.io.terminal.screens.active.kitty_keyboard.set(.set, .{ .report_events = true });
-    try testing.expectEqual(0, surface.encodeKeyOpts(event).kitty_flags.int());
+
+    const event: input.KeyEvent = .{ .action = .release, .key = .key_a };
     surface.child_exited = false;
     try testing.expect(surface.encodeKeyOpts(event).kitty_flags.report_events);
+
+    // Whatever a key encodes to closes the surface now, and with them the
+    // release of a key does.
+    surface.child_exited = true;
+    try testing.expectEqual(0, surface.encodeKeyOpts(event).kitty_flags.int());
 }
 
 test "keyCallback: a press clears the selection and scrolls to the bottom, its release does neither" {
