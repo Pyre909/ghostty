@@ -1196,11 +1196,11 @@ fn drawGlyph(canvas: Canvas, r: RECT, glyph: Hit, color: win32.COLORREF, width: 
     const s = @max(2, @divTrunc(r.right - r.left, 6));
     const h = @divTrunc(s, 2);
     switch (glyph) {
-        .up => canvas.lines(&.{ .{ .x = cx - s, .y = cy + h }, .{ .x = cx, .y = cy - h }, .{ .x = cx + s, .y = cy + h } }, width, color),
-        .down => canvas.lines(&.{ .{ .x = cx - s, .y = cy - h }, .{ .x = cx, .y = cy + h }, .{ .x = cx + s, .y = cy - h } }, width, color),
+        .up => canvas.lines(3, .{ .{ .x = cx - s, .y = cy + h }, .{ .x = cx, .y = cy - h }, .{ .x = cx + s, .y = cy + h } }, width, color),
+        .down => canvas.lines(3, .{ .{ .x = cx - s, .y = cy - h }, .{ .x = cx, .y = cy + h }, .{ .x = cx + s, .y = cy - h } }, width, color),
         .close => {
-            canvas.lines(&.{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h, .y = cy + h } }, width, color);
-            canvas.lines(&.{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h, .y = cy + h } }, width, color);
+            canvas.lines(2, .{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h, .y = cy + h } }, width, color);
+            canvas.lines(2, .{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h, .y = cy + h } }, width, color);
         },
         .none => {},
     }

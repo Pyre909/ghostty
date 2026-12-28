@@ -55,8 +55,9 @@ pub const Canvas = union(enum) {
         }
     }
 
-    /// Lines `width` wide from each of `points`, two or three, to the next.
-    pub fn lines(self: Canvas, points: []const win32.POINT, width: i32, color: win32.COLORREF) void {
+    /// Lines `width` wide from each of `points`, two at least, to the next.
+    pub fn lines(self: Canvas, comptime n: usize, points: [n]win32.POINT, width: i32, color: win32.COLORREF) void {
+        comptime std.debug.assert(n >= 2);
         switch (self) {
             .gdi => |hdc| {
                 const pen = win32.CreatePen(win32.PS_SOLID, width, color) orelse return;
@@ -66,15 +67,13 @@ pub const Canvas = union(enum) {
                     _ = win32.SelectObject(hdc, o);
                 };
                 // GDI leaves out the point the last one ends at.
-                var to: [3]win32.POINT = undefined;
-                @memcpy(to[0..points.len], points);
-                const last = &to[points.len - 1];
-                const before = points[points.len - 2];
-                last.x += std.math.sign(last.x - before.x);
-                last.y += std.math.sign(last.y - before.y);
-                _ = win32.Polyline(hdc, &to, @intCast(points.len));
+                var to = points;
+                const before = points[n - 2];
+                to[n - 1].x += std.math.sign(to[n - 1].x - before.x);
+                to[n - 1].y += std.math.sign(to[n - 1].y - before.y);
+                _ = win32.Polyline(hdc, &to, n);
             },
-            .layer => |painter| for (points[0 .. points.len - 1], points[1..]) |from, to| {
+            .layer => |painter| for (points[0 .. n - 1], points[1..]) |from, to| {
                 painter.line(from, to, width, color);
             },
         }
