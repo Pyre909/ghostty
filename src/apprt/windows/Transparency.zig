@@ -139,12 +139,13 @@ pub fn frameDestroyed(window: *Window) void {
 fn blurBehind(frame: win32.HWND, on: bool) bool {
     const hr = askBlurBehind(frame, on);
     if (hr >= 0) return true;
-    log.warn("DwmEnableBlurBehindWindow failed enable={} hr=0x{x}", .{ on, @as(u32, @bitCast(hr)) });
+    log.warn("cannot turn a window's blur-behind on or off enable={} hr=0x{x}", .{ on, @as(u32, @bitCast(hr)) });
     return false;
 }
 
 /// DwmEnableBlurBehindWindow on all of `frame` (`on`) or none; what DWM
-/// answered. The region (0, 0)-(-1, -1) is empty: blur-behind is on, and
+/// answered, not logged, or E_OUTOFMEMORY without a region to ask with:
+/// CreateRectRgn is documented to say only that it failed. The region (0, 0)-(-1, -1) is empty: blur-behind is on, and
 /// blurs nothing. Turned off with DWM_BB_ENABLE alone: DWM refuses the
 /// empty region then (measured: E_INVALIDARG).
 fn askBlurBehind(frame: win32.HWND, on: bool) win32.HRESULT {
@@ -155,10 +156,7 @@ fn askBlurBehind(frame: win32.HWND, on: bool) win32.HRESULT {
         .region = null,
         .transition_on_maximized = .FALSE,
     });
-    const empty = win32.CreateRectRgn(0, 0, -1, -1) orelse {
-        log.warn("a window is opaque: no region for its blur-behind err={}", .{win32.GetLastError()});
-        return win32.E_FAIL;
-    };
+    const empty = win32.CreateRectRgn(0, 0, -1, -1) orelse return win32.E_OUTOFMEMORY;
     // DWM keeps none of it: blur-behind was measured working with the
     // region deleted at once.
     defer _ = win32.DeleteObject(empty);

@@ -3701,15 +3701,20 @@ pub const dwm_refusals_max = 50;
 /// as it starts, and was measured refusing what is asked at the first
 /// always and at the second in most resets, so it is asked until it takes
 /// it. Only the last refusal is logged: the ones before are nothing amiss.
+/// Nor is DWM asked again if the timer cannot be set.
 fn askDwmAgain(self: *Window) void {
     _ = win32.KillTimer(self.hwnd, dwm_timer_id);
     const clear = Transparency.composedAgain(self);
     const hr = if (clear < 0) clear else Mica.composedAgain(self);
     if (hr >= 0) return;
     self.dwm_refusals += 1;
-    if (self.dwm_refusals < dwm_refusals_max and
-        win32.SetTimer(self.hwnd, dwm_timer_id, dwm_ask_ms, null) != 0) return;
-    log.warn("DWM started again and does not take a window's transparency or Mica, so it may show black hr=0x{x}", .{@as(u32, @bitCast(hr))});
+    if (self.dwm_refusals >= dwm_refusals_max) {
+        log.warn("DWM started again and does not take a window's transparency or Mica, so it may show black hr=0x{x}", .{@as(u32, @bitCast(hr))});
+        return;
+    }
+    if (win32.SetTimer(self.hwnd, dwm_timer_id, dwm_ask_ms, null) == 0) {
+        log.warn("cannot ask DWM again for a window's transparency or Mica, so it may show black hr=0x{x} err={}", .{ @as(u32, @bitCast(hr)), win32.GetLastError() });
+    }
 }
 
 /// The frame's timer that shows what `title_pending` holds.

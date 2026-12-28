@@ -1242,6 +1242,7 @@ pub extern "advapi32" fn RegNotifyChangeKeyValue(
 pub const S_OK: HRESULT = internal_os.windows.S_OK;
 pub const E_NOINTERFACE: HRESULT = com.E_NOINTERFACE;
 pub const E_FAIL: HRESULT = com.E_FAIL;
+pub const E_OUTOFMEMORY: HRESULT = @bitCast(@as(u32, 0x8007000E));
 pub const IID_IUnknown = com.IID_IUnknown;
 /// An object that may be called on any thread, with no marshaling.
 pub const IID_IAgileObject: w.GUID = w.GUID.parse("{94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90}");
