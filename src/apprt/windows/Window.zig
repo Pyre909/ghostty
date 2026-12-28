@@ -2655,6 +2655,12 @@ fn handleMessage(
         // Sent to every top-level window; DefWindowProcW below as well.
         win32.WM_DISPLAYCHANGE => if (self.quick) self.placeQuickAgain(),
 
+        // As well, hidden ones and those kept for `undo` too.
+        win32.WM_DWMCOMPOSITIONCHANGED => {
+            Transparency.composedAgain(self);
+            Mica.composedAgain(self);
+        },
+
         // The quick terminal's animation steps (`quickStep`).
         // A switch and not a chain of comparisons: two timers of this
         // window given the same id then do not compile.

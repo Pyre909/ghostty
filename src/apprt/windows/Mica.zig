@@ -71,6 +71,17 @@ pub fn apply(window: *Window) void {
     window.bar.invalidate();
 }
 
+/// For a frame's WM_DWMCOMPOSITIONCHANGED: take the frame's reach over its
+/// bar away and give it back. After a reset of the graphics driver DWM was
+/// measured showing black there instead of Mica until the reach changes;
+/// the same one asked for again does nothing. One that DWM will not give
+/// back now is asked for at the next layout (`apply`).
+pub fn composedAgain(window: *Window) void {
+    if (window.mica_top == 0 or !extend(window.hwnd, 0)) return;
+    window.mica_top = 0;
+    apply(window);
+}
+
 /// Take the frame's reach over its bar away, as `window` turns
 /// transparent (`Window.setTransparent`): a transparent frame's backdrop
 /// is `background-blur`'s (`Transparency.applyBlur`), which replaces

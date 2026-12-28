@@ -24176,6 +24176,82 @@ test "win32: Mica leaves a frame turned transparent at a reload, and comes back"
     }
 }
 
+test "win32: a frame asks DWM again for its Mica or its transparency when DWM starts again" {
+    // After a reset of the graphics driver DWM shows black in both until
+    // it is asked, and Mica's reach over the bar must change for it to
+    // take notice (WM_DWMCOMPOSITIONCHANGED). A frame with neither asks
+    // for nothing, and one DWM refuses Mica's reach has it with its next
+    // layout.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const dwm = struct {
+        var tops: [8]i32 = undefined;
+        var count: usize = 0;
+        var refuse: ?i32 = null;
+        fn extend(_: win32.HWND, t: i32) bool {
+            tops[count] = t;
+            count += 1;
+            return refuse != t;
+        }
+        fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+        fn asked(hwnd: win32.HWND) []const i32 {
+            count = 0;
+            _ = win32.SendMessageW(hwnd, win32.WM_DWMCOMPOSITIONCHANGED, 0, 0);
+            return tops[0..count];
+        }
+    };
+    TestClear.start(2);
+    defer TestClear.stop();
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.caption;
+    defer Window.test_caption = null;
+
+    // One tab, so no bar, and no Mica.
+    const lone = try testFrame(&app);
+    const lone_pane = try testPane(&app, lone);
+    lone.tab().tree = try .init(alloc, lone_pane);
+    lone.relayout();
+    try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(lone.hwnd));
+    try std.testing.expectEqual(0, TestClear.asked);
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const height = window.barHeight();
+    try std.testing.expect(height > 0);
+    try std.testing.expectEqual(height, window.mica_top);
+    const backdrops = TestClear.backdrop_count;
+    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(height, window.mica_top);
+    // The backdrop itself is still there.
+    try std.testing.expectEqual(backdrops, TestClear.backdrop_count);
+    try std.testing.expectEqual(0, TestClear.asked);
+
+    dwm.refuse = 0;
+    try std.testing.expectEqualSlices(i32, &.{0}, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(height, window.mica_top);
+    dwm.refuse = height;
+    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(0, window.mica_top);
+    dwm.refuse = null;
+    window.relayout();
+    try std.testing.expectEqual(height, window.mica_top);
+
+    try std.testing.expect(window.setTransparent(true));
+    try std.testing.expectEqual(1, TestClear.asked);
+    try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(2, TestClear.asked);
+    try std.testing.expect(window.transparent);
+}
+
 test "win32: an opaque frame's tab bar shows its Mica, but not under window-theme = ghostty" {
     // The frame asks for Mica once and reaches over the bar while it
     // shows (Mica.zig); not under the configured colours, without a title

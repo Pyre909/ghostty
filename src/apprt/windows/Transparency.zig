@@ -83,6 +83,14 @@ pub fn frameMade(window: *Window) bool {
     return false;
 }
 
+/// For a frame's WM_DWMCOMPOSITIONCHANGED: if `window` is transparent, ask
+/// DWM for its blur-behind again. After a reset of the graphics driver DWM
+/// was measured showing black wherever a transparent frame is see-through,
+/// until it is asked; the backdrop needs no asking.
+pub fn composedAgain(window: *const Window) void {
+    if (window.transparent) _ = blurBehind(window.hwnd, true);
+}
+
 /// Make `window`'s frame, transparent until now, opaque again: no
 /// blur-behind. Buffered painting stays started, for Mica. Whether DWM
 /// took it, logged if not: the frame then still composes with alpha.

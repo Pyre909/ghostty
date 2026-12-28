@@ -260,6 +260,10 @@ pub const WM_WINDOWPOSCHANGED: UINT = 0x0047;
 /// Sent to top-level windows "when the display resolution has changed"
 /// (Learn, WM_DISPLAYCHANGE).
 pub const WM_DISPLAYCHANGE: UINT = 0x007E;
+/// Sent to every top-level window as DWM's composition starts or stops,
+/// which since Windows 8 it does only as DWM starts again (measured: twice
+/// after a reset of the graphics driver).
+pub const WM_DWMCOMPOSITIONCHANGED: UINT = 0x031E;
 pub const WM_PAINT: UINT = 0x000F;
 pub const WM_NCCREATE: UINT = 0x0081;
 pub const WM_NCDESTROY: UINT = 0x0082;
