@@ -408,6 +408,9 @@ test "win32: a colour is light or dark as macOS and GTK say" {
     // Green weighs most, blue least.
     try testing.expect(isLight(win32.rgb(0, 0xdb, 0)));
     try testing.expect(!isLight(win32.rgb(0, 0, 0xff)));
+    // An orange is light, and the blue with its red and blue swapped is not.
+    try testing.expect(isLight(win32.rgb(0xff, 0x60, 0)));
+    try testing.expect(!isLight(win32.rgb(0, 0x60, 0xff)));
 }
 
 test "win32: no colour of the tests' contrast themes passes for another" {
