@@ -2545,6 +2545,8 @@ test "win32: the command palette's colours follow its terminal's background" {
         // a match's letters, from the selection's tint and the text.
         try testing.expect(look.selected != look.back and look.hover != look.back and look.selected != look.hover);
         try testing.expect(look.match != look.selected and look.match != look.text and look.match != look.back);
+        // In the accent's shade for the ground.
+        try testing.expectEqual(accent.on(look.dark).text, look.match);
     }
     // Near the line between light and dark too, the back stays on the
     // side of its look, under text of the other: every grey, and greys

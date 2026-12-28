@@ -297,11 +297,15 @@ test "win32: Windows gives the accent's shades" {
     // The request itself (`ask`), which no other test makes. Against where
     // the Settings app writes them, from the lightest to the darkest, four
     // bytes each, red first; under a contrast theme every shade is the
-    // theme's highlight instead.
+    // theme's highlight instead, and those stay as they were.
     const testing = std.testing;
     const hr = win32.CoInitializeEx(null, win32.COINIT_APARTMENTTHREADED);
     defer if (hr >= 0) win32.CoUninitialize();
     const got = try ask();
+    if (askContrast()) |c| {
+        const all: Accent.On = .{ .fill = c.highlight, .text = c.highlight };
+        return testing.expectEqual(Accent{ .base = c.highlight, .on_light = all, .on_dark = all }, got);
+    }
     var bytes: [32]u8 = undefined;
     var size: win32.DWORD = bytes.len;
     const rc = win32.RegGetValueW(

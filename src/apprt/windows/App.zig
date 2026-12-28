@@ -19343,6 +19343,8 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
             _ = win32.SendMessageW(banner, msg, if (msg == win32.WM_LBUTTONDOWN) win32.MK_LBUTTON else 0, testPoint(at[0], at[1]));
             const printed = try Printed.of(banner);
             defer printed.deinit();
+            // No red, though the command failed: it lies between the two.
+            try std.testing.expectEqual(c.window, printed.at(0, 0));
             try printed.expectBetween(.{ .left = 0, .top = 0, .right = button.left, .bottom = printed.height }, c.window, c.text);
             try std.testing.expectEqual(c.text, printed.at(button.left, at[1]));
             const label = pair(c, ground);
@@ -27021,6 +27023,15 @@ test "win32: progress_report shows a bar along the top of each terminal" {
         defer printed.deinit();
         try std.testing.expectEqual(accent, printed.at(0, 0));
         try std.testing.expectEqual(accent, printed.at(printed.width - 1, printed.height - 1));
+    }
+    // Over a light background, as a program sets one: the darker shade.
+    {
+        const dark = a.overlays.background;
+        a.overlays.background = .{ .r = 0xff, .g = 0xff, .b = 0xff };
+        defer a.overlays.background = dark;
+        const printed = try Printed.of(hwnd);
+        defer printed.deinit();
+        try std.testing.expectEqual(SystemColors.test_default.on_light.fill, printed.at(0, 0));
     }
 
     // The other terminal, without the focus, shows its own: paused, in
