@@ -36623,6 +36623,9 @@ const TestPixels = struct {
     /// their height from either end.
     var corners: [4][4]u8 = undefined;
     var top: [4]u8 = undefined;
+    /// The first one along the top that is all but opaque: where the frame
+    /// comes out of the upper left corner, if that is round.
+    var arc: [4]u8 = undefined;
     /// The alpha at the left edge, a fifth of the way down and half way.
     var end: [2]u8 = undefined;
     var least: u8 = 0;
@@ -36662,6 +36665,9 @@ const TestPixels = struct {
         const all = dib.pixels;
         corners = .{ all[0], all[w - 1], all[h * w - 1], all[(h - 1) * w] };
         top = all[w / 2];
+        arc = for (all[0..w]) |p| {
+            if (p[3] >= 240) break p;
+        } else @splat(0);
         end = .{ all[(h / 5) * w][3], all[(h / 2) * w][3] };
         least = 255;
         for (0..h) |y| for (0..w) |x| {
@@ -36687,6 +36693,7 @@ const TestPixels = struct {
         const framed: [4]u8 = .{ @truncate(line >> 16), @truncate(line >> 8), @truncate(line), 255 };
         for (corners, round) |c, r| try t.expectEqual(if (r) [4]u8{ 0, 0, 0, 0 } else framed, c);
         try t.expectEqual(framed, top);
+        for (arc, framed) |c, f| try t.expect(@abs(@as(i32, c) - f) <= 16);
         try t.expectEqual(255, least);
     }
 };
