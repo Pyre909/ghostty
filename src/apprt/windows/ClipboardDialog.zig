@@ -140,7 +140,7 @@ pub fn ask(
     var items: [max_items]Item = undefined;
     var question: Question = .{};
     // The largest template fits, which a test checks.
-    const template = TitleDialog.build(&template_buf, self.spec(&items, &question)) catch unreachable;
+    const template = TitleDialog.build(&template_buf, self.spec(&items, &question), .system()) catch unreachable;
 
     const owner = app.promptOwner(hwnd);
     app.beginPrompt(owner);
@@ -356,8 +356,6 @@ const Dialog = struct {
             .cy = y + 14 + 7,
             // GTK's heading.
             .caption = W("Authorize Clipboard Access"),
-            .point_size = 9,
-            .face = W("Segoe UI"),
             .items = list.items,
         };
     }
@@ -752,7 +750,7 @@ test "win32: the Kitty clipboard prompt's template fits, every control on a DWOR
         const want: usize = if (request == .kitty_write) max_items else max_items - 1;
         try std.testing.expectEqual(want, s.items.len);
         var buf: [template_capacity]u16 align(4) = undefined;
-        _ = try TitleDialog.build(&buf, s);
+        _ = try TitleDialog.build(&buf, s, TitleDialog.longest_font);
         // Deny is the one default button.
         for (s.items) |item| {
             const default = item.class == .button and item.style & 0xF == win32.BS_DEFPUSHBUTTON;

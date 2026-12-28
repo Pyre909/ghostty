@@ -56,6 +56,7 @@ const std = @import("std");
 
 const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
+const TabBar = @import("TabBar.zig");
 const Window = @import("Window.zig");
 const Tab = @import("Tab.zig");
 const TabOverview = @import("TabOverview.zig");
@@ -140,7 +141,7 @@ pub fn open(surface: *Surface, target: Target) bool {
 
     var buf: [template_capacity]u16 align(4) = undefined;
     // `spec` is fixed, and a test checks that it fits.
-    const template = build(&buf, spec(target)) catch unreachable;
+    const template = build(&buf, spec(target), .system()) catch unreachable;
 
     window.title_prompt = .{
         .surface = if (target == .window) null else surface,
@@ -481,8 +482,52 @@ pub const Item = struct {
     };
 };
 
-/// A dialog template: the dialog, in dialog units, its caption and font,
-/// and its controls.
+/// The font of our dialog boxes: the system's message font, as Windows' own
+/// message boxes have and the tab bar does, by its size and family, which
+/// is what a template says of one.
+pub const Font = struct {
+    /// In points.
+    size: u16,
+    face: [win32.LF_FACESIZE]u16,
+
+    pub fn system() Font {
+        const dpi = TabBar.systemDpi();
+        const lf = TabBar.messageLogFont(dpi) orelse TabBar.fallbackLogFont(dpi);
+        return .{
+            .size = std.math.lossyCast(u16, TabBar.scaleDpi(@intCast(@abs(lf.lfHeight)), 72, dpi)),
+            .face = lf.lfFaceName,
+        };
+    }
+
+    /// The same, `to` for every `from` points.
+    pub fn scaled(self: Font, to: u32, from: u32) Font {
+        return .{ .size = std.math.lossyCast(u16, TabBar.scaleDpi(self.size, to, from)), .face = self.face };
+    }
+
+    /// The font at `dpi` as the dialog manager makes a template's. The
+    /// caller deletes it.
+    pub fn make(self: *const Font, dpi: u32) ?win32.HGDIOBJ {
+        return win32.CreateFontW(
+            -TabBar.scaleDpi(self.size, dpi, 72),
+            0,
+            0,
+            0,
+            win32.FW_NORMAL,
+            0,
+            0,
+            0,
+            win32.DEFAULT_CHARSET,
+            win32.OUT_DEFAULT_PRECIS,
+            win32.CLIP_DEFAULT_PRECIS,
+            win32.CLEARTYPE_QUALITY,
+            win32.DEFAULT_PITCH,
+            @ptrCast(&self.face),
+        );
+    }
+};
+
+/// A dialog template: the dialog, in dialog units, its caption and its
+/// controls. Its font is given as it is built (`build`).
 pub const Spec = struct {
     style: u32,
     ex_style: u32 = 0,
@@ -491,8 +536,6 @@ pub const Spec = struct {
     cx: i16,
     cy: i16,
     caption: []const u16,
-    point_size: u16,
-    face: []const u16,
     items: []const Item,
 };
 
@@ -515,8 +558,6 @@ pub fn spec(target: Target) Spec {
             .tab => W("Change Tab Title"),
             .window => W("Change Window Title"),
         },
-        .point_size = 9,
-        .face = W("Segoe UI"),
         .items = &prompt_items,
     };
 }
@@ -569,15 +610,15 @@ const prompt_items = items: {
     };
 };
 
-/// Write the DLGTEMPLATE of `s` into `buf`: the header, an empty menu and
-/// the default class, the caption, the font (DS_SETFONT), then each
+/// Write the DLGTEMPLATE of `s` in `font` into `buf`: the header, an empty
+/// menu and the default class, the caption, the font (DS_SETFONT), then each
 /// control's DLGITEMTEMPLATE, by class atom, with its text and no creation
 /// data. The header and every control start on a DWORD boundary, which
 /// `buf`'s alignment makes every even index; strings are null-terminated
 /// UTF-16 (the layout under "DLGTEMPLATE" and "DLGITEMTEMPLATE" in the
 /// Win32 documentation). Windows reads it little-endian, as every target
 /// of this runtime stores a u16.
-pub fn build(buf: []align(4) u16, s: Spec) error{NoSpaceLeft}![]align(4) const u16 {
+pub fn build(buf: []align(4) u16, s: Spec, font: Font) error{NoSpaceLeft}![]align(4) const u16 {
     var w: Writer = .{ .buf = buf };
     try w.dword(s.style);
     try w.dword(s.ex_style);
@@ -589,8 +630,8 @@ pub fn build(buf: []align(4) u16, s: Spec) error{NoSpaceLeft}![]align(4) const u
     try w.word(0); // no menu
     try w.word(0); // the dialog class
     try w.string(s.caption);
-    try w.word(s.point_size);
-    try w.string(s.face);
+    try w.word(font.size);
+    try w.string(std.mem.sliceTo(&font.face, 0));
     for (s.items) |item| {
         try w.alignDword();
         try w.dword(item.style);
@@ -607,6 +648,9 @@ pub fn build(buf: []align(4) u16, s: Spec) error{NoSpaceLeft}![]align(4) const u
     }
     return buf[0..w.len];
 }
+
+/// For tests: the font that takes the most of a template.
+pub const longest_font: Font = .{ .size = 9, .face = @as([win32.LF_FACESIZE - 1]u16, @splat('W')) ++ .{0} };
 
 const Writer = struct {
     buf: []align(4) u16,
@@ -645,8 +689,6 @@ test "win32: a dialog template is laid out as DLGTEMPLATE says" {
         .cx = 100,
         .cy = 50,
         .caption = W("Ab"),
-        .point_size = 9,
-        .face = W("S"),
         .items = &.{.{
             .class = .button,
             .id = 1,
@@ -658,8 +700,10 @@ test "win32: a dialog template is laid out as DLGTEMPLATE says" {
             .text = W("OK"),
         }},
     };
+    var font: Font = .{ .size = 9, .face = @splat(0) };
+    font.face[0] = 'S';
     var buf: [64]u16 align(4) = undefined;
-    const got = try build(&buf, s);
+    const got = try build(&buf, s, font);
     const want = [_]u16{
         0x00C0, 0x80C0, // style, low word first
         0, 0, // extended style
@@ -683,14 +727,14 @@ test "win32: a dialog template is laid out as DLGTEMPLATE says" {
 
     // Too little room is an error, not a short template.
     var small: [32]u16 align(4) = undefined;
-    try std.testing.expectError(error.NoSpaceLeft, build(&small, s));
+    try std.testing.expectError(error.NoSpaceLeft, build(&small, s, font));
 }
 
 test "win32: the title prompt's template fits, every control on a DWORD" {
     for (std.enums.values(Target)) |target| {
         var buf: [template_capacity]u16 align(4) = undefined;
         const s = spec(target);
-        const got = try build(&buf, s);
+        const got = try build(&buf, s, longest_font);
         // Walk it as the dialog manager does: past the header, menu,
         // class and caption, the font, then each control.
         var i: usize = 11;

@@ -21,6 +21,7 @@
 //! `Drag`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const App = @import("App.zig").App;
 const win32 = @import("win32.zig");
@@ -687,21 +688,31 @@ pub fn fallbackLogFont(dpi: u32) win32.LOGFONTW {
     return lf;
 }
 
+/// For tests: the system's message font, at its DPI, in place of the one
+/// set in the session they run in.
+pub var test_message_font: if (builtin.is_test) ?win32.LOGFONTW else void = if (builtin.is_test) null else {};
+
 /// The system's message font as `messageFont` makes it, scaled to `dpi`.
 pub fn messageLogFont(dpi: u32) ?win32.LOGFONTW {
+    var lf = systemMessageFont() orelse return null;
+    lf.lfHeight = scaleDpi(lf.lfHeight, dpi, systemDpi());
+    return lf;
+}
+
+/// The system's message font, made for `systemDpi`.
+fn systemMessageFont() ?win32.LOGFONTW {
+    if (builtin.is_test) if (test_message_font) |lf| return lf;
     var ncm = std.mem.zeroes(win32.NONCLIENTMETRICSW);
     ncm.cbSize = @sizeOf(win32.NONCLIENTMETRICSW);
     if (!win32.SystemParametersInfoW(win32.SPI_GETNONCLIENTMETRICS, ncm.cbSize, &ncm, 0).toBool()) {
         log.warn("cannot read the system's message font err={}", .{win32.GetLastError()});
         return null;
     }
-    var lf = ncm.lfMessageFont;
-    lf.lfHeight = scaleDpi(lf.lfHeight, dpi, systemDpi());
-    return lf;
+    return ncm.lfMessageFont;
 }
 
 /// The DPI the system's metrics are given at.
-fn systemDpi() u32 {
+pub fn systemDpi() u32 {
     if (win32.GetDC(null)) |screen| {
         defer _ = win32.ReleaseDC(null, screen);
         const v = win32.GetDeviceCaps(screen, win32.LOGPIXELSY);

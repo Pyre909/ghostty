@@ -19549,6 +19549,40 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
     }
 }
 
+/// For tests: every control of `dialog` is in the system's message font, at
+/// its size on the dialog's monitor.
+fn expectMessageFont(dialog: win32.HWND) !void {
+    const want = TabBar.messageLogFont(win32.GetDpiForWindow(dialog)) orelse return error.TestUnexpectedResult;
+    var next = win32.GetWindow(dialog, win32.GW_CHILD);
+    try std.testing.expect(next != null);
+    while (next) |control| : (next = win32.GetWindow(control, win32.GW_HWNDNEXT)) {
+        errdefer std.debug.print("control {d}\n", .{TestQuestion.GetDlgCtrlID(control)});
+        const v = win32.SendMessageW(control, win32.WM_GETFONT, 0, 0);
+        try std.testing.expect(v != 0);
+        var lf: win32.LOGFONTW = undefined;
+        const size = win32.GetObjectW(@ptrFromInt(@as(usize, @bitCast(v))), @sizeOf(win32.LOGFONTW), &lf);
+        try std.testing.expectEqual(@sizeOf(win32.LOGFONTW), size);
+        try std.testing.expectEqualSlices(
+            u16,
+            std.mem.sliceTo(&want.lfFaceName, 0),
+            std.mem.sliceTo(&lf.lfFaceName, 0),
+        );
+        // A template gives whole points.
+        errdefer std.debug.print("a height of {d} for {d}\n", .{ lf.lfHeight, want.lfHeight });
+        try std.testing.expect(@abs(lf.lfHeight - want.lfHeight) <= 1);
+    }
+}
+
+/// For tests: a message font that is not the one Windows ships.
+fn otherMessageFont() win32.LOGFONTW {
+    var lf = TabBar.fallbackLogFont(TabBar.systemDpi());
+    lf.lfHeight = @divTrunc(lf.lfHeight * 5, 3);
+    lf.lfFaceName = @splat(0);
+    const face = std.unicode.utf8ToUtf16LeStringLiteral("Consolas");
+    @memcpy(lf.lfFaceName[0..face.len], face);
+    return lf;
+}
+
 test "win32: a prompt's body follows its window's mode" {
     // Windows draws a dialog light under a dark title bar too, unless it
     // answers for its colours, and its controls by classes of their own.
@@ -19732,6 +19766,7 @@ test "win32: a prompt's body follows its window's mode" {
             _ = win32.ShowWindow(frame.clipboard_prompt.?, win32.SW_SHOWNOACTIVATE);
             // As it opened, in the mode the title's prompt left.
             try expectBody(frame.clipboard_prompt.?, true);
+            try expectMessageFont(frame.clipboard_prompt.?);
             try expectFollows(frame.clipboard_prompt.?);
             // Where the visual style has black text for a check box.
             try std.testing.expect(!remember);
@@ -19750,9 +19785,12 @@ test "win32: a prompt's body follows its window's mode" {
     seen.frame = window;
     // The prompt shows with its window, and only then draws its field.
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    TabBar.test_message_font = otherMessageFont();
+    defer TabBar.test_message_font = null;
     const title = try testPrompt(&app, pane, .surface);
     _ = win32.SetWindowTextW(try testField(title), L("A title"));
     try seen.expectFollows(title);
+    try expectMessageFont(title);
     TitleDialog.close(window);
     // Each has two brushes of its own, gone with it. The first ones fill
     // caches of Windows' own.
@@ -20280,6 +20318,7 @@ test "win32: a dark question is as large as what it says" {
         }
 
         fn fits(dialog: win32.HWND) !void {
+            try expectMessageFont(dialog);
             const message = Q.app.windows.items[0].message.?.message;
             var client: win32.RECT = undefined;
             _ = win32.GetClientRect(dialog, &client);
@@ -20311,7 +20350,7 @@ test "win32: a dark question is as large as what it says" {
                         try std.testing.expect(width >= size and height >= size);
                     },
                     MessageDialog.heading_id => {
-                        const large = MessageDialog.headingFont(@intCast(win32.GetDpiForWindow(dialog))).?;
+                        const large = Q.app.windows.items[0].message.?.headingFont(win32.GetDpiForWindow(dialog)).?;
                         defer _ = win32.DeleteObject(large);
                         const need = try measured(control, large, message.heading.?, 0, win32.DT_SINGLELINE | win32.DT_NOPREFIX);
                         errdefer std.debug.print("a heading of {any}\n", .{need});
@@ -20351,8 +20390,10 @@ test "win32: a dark question is as large as what it says" {
         for (0..case[1]) |_| try utf8.appendSlice(alloc, case[0]);
         const text = try std.unicode.utf8ToUtf16LeAllocZ(alloc, utf8.items);
         defer alloc.free(text);
-        for ([_]?win32.LPCWSTR{ null, L("An update is available") }) |heading| {
-            errdefer std.debug.print("text {d}, heading {}\n", .{ i, heading != null });
+        defer TabBar.test_message_font = null;
+        for ([_]?win32.LOGFONTW{ null, otherMessageFont() }) |font| for ([_]?win32.LPCWSTR{ null, L("An update is available") }) |heading| {
+            errdefer std.debug.print("text {d}, another font {}, heading {}\n", .{ i, font != null, heading != null });
+            TabBar.test_message_font = font;
             Q.reset(&app, window, &seen.fits);
             app.beginPrompt(window.hwnd);
             defer app.endPrompt();
@@ -20368,7 +20409,7 @@ test "win32: a dark question is as large as what it says" {
             });
             if (Q.failed) |err| return err;
             try std.testing.expectEqual(1, Q.times);
-        }
+        };
     }
 }
 
@@ -20399,15 +20440,15 @@ test "win32: a dark question's text still fits on a monitor of another scale" {
             .default = win32.IDOK,
             .cancel = win32.IDOK,
         };
-        const dialog: MessageDialog = .{ .app = undefined, .message = &message, .window = null, .answer = 0 };
+        const dialog: MessageDialog = .{ .app = undefined, .message = &message, .window = null, .font = .system(), .answer = 0 };
         for (scales) |from| {
             var items: [MessageDialog.max_items]TitleDialog.Item = undefined;
-            const spec = dialog.layout(from, &items) orelse return error.TestUnexpectedResult;
+            const spec = dialog.layout(@intCast(from), &items) orelse return error.TestUnexpectedResult;
             const item = for (spec.items) |item| {
                 if (item.id == MessageDialog.text_id) break item;
             } else return error.TestUnexpectedResult;
             const made: win32.SIZE = made: {
-                var units = MessageDialog.Units.init(from) orelse return error.TestUnexpectedResult;
+                var units = MessageDialog.Units.init(&dialog, @intCast(from)) orelse return error.TestUnexpectedResult;
                 defer units.deinit();
                 break :made .{ .cx = @divTrunc(item.cx * units.x, 4), .cy = @divTrunc(item.cy * units.y, 8) };
             };
@@ -20415,7 +20456,7 @@ test "win32: a dark question's text still fits on a monitor of another scale" {
                 errdefer std.debug.print("text {d}, from {d} to {d}\n", .{ n, from, to });
                 const width = @divTrunc(made.cx * to, from);
                 const height = @divTrunc(made.cy * to, from);
-                var units = MessageDialog.Units.init(to) orelse return error.TestUnexpectedResult;
+                var units = MessageDialog.Units.init(&dialog, @intCast(to)) orelse return error.TestUnexpectedResult;
                 defer units.deinit();
                 _ = win32.SelectObject(units.dc, units.font);
                 var r: win32.RECT = .{ .left = 0, .top = 0, .right = width, .bottom = 0 };

@@ -31,6 +31,7 @@ const icon_resource_id = @import("App.zig").icon_resource_id;
 const DialogLook = @import("DialogLook.zig");
 const SearchBar = @import("SearchBar.zig");
 const SystemColors = @import("SystemColors.zig");
+const TabBar = @import("TabBar.zig");
 const TitleDialog = @import("TitleDialog.zig");
 const Window = @import("Window.zig");
 const clipboard = @import("clipboard.zig");
@@ -105,6 +106,7 @@ window: ?*Window,
 below: ?*MessageDialog = null,
 hwnd: ?win32.HWND = null,
 look: DialogLook = .{},
+font: TitleDialog.Font,
 labels: [max_buttons]Label = undefined,
 link: Label = undefined,
 /// The buttons' own procedure, the one of their class (`buttonProc`).
@@ -123,7 +125,7 @@ pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
     } else null;
     if (!if (window) |w| w.dark_frame else Window.nextDark(app)) return null;
 
-    var self: MessageDialog = .{ .app = app, .message = message, .window = window, .answer = message.cancel };
+    var self: MessageDialog = .{ .app = app, .message = message, .window = window, .font = .system(), .answer = message.cancel };
     defer self.look.deinit();
     for (message.buttons, self.labels[0..message.buttons.len]) |button, *l| l.* = .of(button.words);
     if (message.link) |link| self.link = .of(link.words);
@@ -135,7 +137,7 @@ pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
     };
     var buf: [template_capacity]u16 align(4) = undefined;
     // The largest template fits, which a test checks.
-    const template = TitleDialog.build(&buf, spec) catch unreachable;
+    const template = TitleDialog.build(&buf, spec, self.font) catch unreachable;
 
     if (window) |w| {
         self.below = w.message;
@@ -217,10 +219,6 @@ const Label = struct {
 // The layout
 // ---------------------------------------------------------------------
 
-const point_size = 9;
-const heading_point_size = 12;
-const face = "Segoe UI";
-
 const margin = 7;
 /// The icon's place, and what is between it and the text.
 const icon_size = 20;
@@ -244,13 +242,13 @@ pub const Units = struct {
 
     const Size = struct { cx: i32, cy: i32 };
 
-    pub fn init(dpi: i32) ?Units {
+    pub fn init(dialog: *const MessageDialog, dpi: u32) ?Units {
         const dc = win32.GetDC(null) orelse return null;
-        const font = makeFont(point_size, dpi) orelse {
+        const font = dialog.font.make(dpi) orelse {
             _ = win32.ReleaseDC(null, dc);
             return null;
         };
-        const heading_font = headingFont(dpi) orelse {
+        const heading_font = dialog.headingFont(dpi) orelse {
             _ = win32.DeleteObject(font);
             _ = win32.ReleaseDC(null, dc);
             return null;
@@ -294,36 +292,16 @@ pub const Units = struct {
     }
 };
 
-fn dpiOf(owner: ?win32.HWND) i32 {
-    if (owner) |o| return @intCast(win32.GetDpiForWindow(o));
-    const dc = win32.GetDC(null) orelse return win32.USER_DEFAULT_SCREEN_DPI;
-    defer _ = win32.ReleaseDC(null, dc);
-    return win32.GetDeviceCaps(dc, win32.LOGPIXELSY);
+/// The DPI a dialog over `owner` is made at.
+fn dpiOf(owner: ?win32.HWND) u32 {
+    return if (owner) |o| win32.GetDpiForWindow(o) else TabBar.systemDpi();
 }
 
-/// The heading's font. The caller deletes it.
-pub fn headingFont(dpi: i32) ?win32.HGDIOBJ {
-    return makeFont(heading_point_size, dpi);
-}
-
-/// Segoe UI of `points` at `dpi`, as the dialog manager makes a template's.
-fn makeFont(points: i32, dpi: i32) ?win32.HGDIOBJ {
-    return win32.CreateFontW(
-        -@divTrunc(points * dpi + 36, 72),
-        0,
-        0,
-        0,
-        win32.FW_NORMAL,
-        0,
-        0,
-        0,
-        win32.DEFAULT_CHARSET,
-        win32.OUT_DEFAULT_PRECIS,
-        win32.CLIP_DEFAULT_PRECIS,
-        win32.CLEARTYPE_QUALITY,
-        win32.DEFAULT_PITCH,
-        L(face),
-    );
+/// The heading's font at `dpi`: 12 points where the text has the 9 Windows
+/// ships its message font with, as a task dialog's main instruction. The
+/// caller deletes it.
+pub fn headingFont(self: *const MessageDialog, dpi: u32) ?win32.HGDIOBJ {
+    return self.font.scaled(12, 9).make(dpi);
 }
 
 /// How a static control of the text's style draws it.
@@ -332,8 +310,8 @@ pub const text_format = win32.DT_WORDBREAK | win32.DT_EXPANDTABS | win32.DT_NOPR
 /// The dialog's template: the icon, the heading, the text and the link
 /// beside it, then the buttons, in the dialog units of `dpi`. Null without
 /// the fonts to measure them by.
-pub fn layout(self: *const MessageDialog, dpi: i32, items: *[max_items]Item) ?TitleDialog.Spec {
-    var units = Units.init(dpi) orelse return null;
+pub fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?TitleDialog.Spec {
+    var units = Units.init(self, dpi) orelse return null;
     defer units.deinit();
     const message = self.message;
     const child = win32.WS_CHILD | win32.WS_VISIBLE;
@@ -404,8 +382,6 @@ pub fn layout(self: *const MessageDialog, dpi: i32, items: *[max_items]Item) ?Ti
         .cx = std.math.lossyCast(i16, width),
         .cy = std.math.lossyCast(i16, y + button_height + margin),
         .caption = L(""),
-        .point_size = point_size,
-        .face = L(face),
         .items = list.items,
     };
 }
@@ -625,11 +601,11 @@ fn draw(self: *const MessageDialog, it: *const win32.DRAWITEMSTRUCT) void {
     if (if (self.look.dark) self.look.ground else win32.GetSysColorBrush(win32.COLOR_BTNFACE)) |brush| {
         _ = win32.FillRect(dc, &it.rcItem, brush);
     }
-    const dpi: i32 = if (it.hwndItem) |h| @intCast(win32.GetDpiForWindow(h)) else 96;
+    const dpi = if (it.hwndItem) |h| win32.GetDpiForWindow(h) else win32.USER_DEFAULT_SCREEN_DPI;
 
     const font: ?win32.HGDIOBJ = switch (it.CtlID) {
-        icon_id => return self.drawIcon(dc, it.rcItem, win32.GetSystemMetricsForDpi(win32.SM_CXICON, @intCast(dpi))),
-        heading_id => headingFont(dpi),
+        icon_id => return self.drawIcon(dc, it.rcItem, win32.GetSystemMetricsForDpi(win32.SM_CXICON, dpi)),
+        heading_id => self.headingFont(dpi),
         link_id => underlined(it.hwndItem),
         else => return,
     };

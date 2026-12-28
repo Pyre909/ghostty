@@ -1644,6 +1644,8 @@ pub extern "gdi32" fn CreateFontW(
     pitch_and_family: DWORD,
     face: LPCWSTR,
 ) callconv(.winapi) ?HGDIOBJ;
+/// The units of a font family's name, its NUL counted.
+pub const LF_FACESIZE = 32;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-logfontw
 pub const LOGFONTW = extern struct {
     lfHeight: LONG,
@@ -1659,7 +1661,7 @@ pub const LOGFONTW = extern struct {
     lfClipPrecision: u8,
     lfQuality: u8,
     lfPitchAndFamily: u8,
-    lfFaceName: [32]u16,
+    lfFaceName: [LF_FACESIZE]u16,
 };
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nonclientmetricsw
 /// With iPaddedBorderWidth, which Windows Vista added.
