@@ -34083,7 +34083,7 @@ test "win32: the tab overview has a layer while there is a device, and is GDI's 
     // lost; the layer's with the next one; made again as its frame turns
     // transparent or opaque, for it is layered in one and not the other;
     // and gone as it closes, another as it opens again. Its field shows
-    // over the layer.
+    // over the layer. GDI's too once the layer is refused.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -34096,7 +34096,7 @@ test "win32: the tab overview has a layer while there is a device, and is GDI's 
     Window.test_set_focus = &FocusSeen.seen;
     defer Window.test_set_focus = null;
     FocusSeen.last = null;
-    TestClear.start(1);
+    TestClear.start(2);
     defer TestClear.stop();
     Chrome.test_makes = true;
     defer Chrome.test_makes = false;
@@ -34151,8 +34151,49 @@ test "win32: the tab overview has a layer while there is a device, and is GDI's 
     try std.testing.expectEqual(0, format.vtable.Release(format));
     app.chromeChanged();
     try toggleOverview(&app, t.panes[0]);
-    _ = win32.UpdateWindow(o.hwnd.?);
+    const repaint = struct {
+        fn f(of: *Window) void {
+            TabOverview.invalidate(of);
+            _ = win32.UpdateWindow(of.overview.hwnd.?);
+        }
+    }.f;
+    repaint(window);
     try std.testing.expect(o.layer.bound != null);
+
+    // Refused, by a failure that is no lost device or as its field cannot
+    // be layered, which would be under the layer, unseen: GDI's from that
+    // paint on, however often it is painted, until its font changes, its
+    // frame turns transparent or opaque, or it is opened again.
+    defer Chrome.test_fail = null;
+    for ([_]bool{ false, true }) |field| for (0..3) |way| {
+        if (field) {
+            try toggleOverview(&app, t.panes[0]);
+            try toggleOverview(&app, t.panes[0]);
+            TestClear.refuse_layer = o.edit;
+        } else Chrome.test_fail = .{ .what = "Present", .hr = com.E_FAIL };
+        repaint(window);
+        try std.testing.expect(Chrome.test_fail == null and app.chrome.device != null);
+        for (0..2) |_| {
+            try std.testing.expect(o.layer.bound == null and o.layer.refused);
+            const dc = win32.GetDC(o.hwnd.?) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(o.hwnd.?, dc);
+            // What GDI drew shows: a layer leaves the window one colour.
+            const card = TabOverview.layoutOf(window).?.cardRect(0);
+            try std.testing.expect(win32.GetPixel(dc, card.left, @divTrunc(card.top + card.bottom, 2)) != win32.GetPixel(dc, 0, 0));
+            repaint(window);
+        }
+        TestClear.refuse_layer = null;
+        switch (way) {
+            0 => TabOverview.fontChanged(window),
+            1 => try std.testing.expect(window.setTransparent(!window.transparent)),
+            else => {
+                try toggleOverview(&app, t.panes[0]);
+                try toggleOverview(&app, t.panes[0]);
+            },
+        }
+        repaint(window);
+        try std.testing.expect(o.layer.bound != null and !o.layer.refused);
+    };
 }
 
 test "win32: the tab overview's keys move its selection, show a tab and close one" {

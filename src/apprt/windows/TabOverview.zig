@@ -1164,8 +1164,12 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
         o.layer.refuse(alloc, device);
         return false;
     };
+    // The field shows over a layer only if it is layered.
+    if (o.layer.bound == null) if (o.edit) |edit| if (!Transparency.layer(edit)) {
+        o.layer.refuse(alloc, device);
+        return false;
+    };
     const colors = SearchBar.Colors.ofFrame(window);
-    const made = o.layer.bound == null;
     const painter = o.layer.begin(
         alloc,
         device,
@@ -1174,10 +1178,6 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
         @intCast(client.bottom),
         .{ .color = colors.bar },
     ) catch |err| return TabBar.refused(app, err);
-    // The field shows over a layer only if it is layered.
-    if (made) if (o.edit) |edit| {
-        _ = Transparency.layer(edit);
-    };
     draw(window, .{ .layer = painter }, client, hdc, colors, .{
         .label = .{ .font = null, .format = formats.label, .across = .left },
         .shortcut = .{ .font = null, .format = formats.shortcut, .across = .right },
