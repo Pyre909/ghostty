@@ -411,6 +411,10 @@ test "win32: a colour is light or dark as macOS and GTK say" {
 }
 
 test "win32: no colour of the tests' contrast themes passes for another" {
+    for (test_contrasts) |c| {
+        const all = [_]win32.COLORREF{ c.window, c.text, c.face, c.face_text, c.highlight, c.highlight_text };
+        for (all, 0..) |one, i| for (all[i + 1 ..]) |other| try std.testing.expect(one != other);
+    }
     // A pixel of a colour that does not belong on `ground` is off it, in
     // some channel, away from the colour that does.
     for (test_contrasts) |c| for ([_]win32.COLORREF{ c.window, c.text, c.face, c.highlight }) |ground| {
