@@ -14,8 +14,8 @@
 //! the command palette shows one (`CommandPalette.shortcutLabel`)
 //! (`menuItems`).
 //!
-//! It is the system's popup menu, light in dark mode as well, and the
-//! terminal's frame owns it (`TrackPopupMenuEx`), so that the frame hears
+//! It is the system's popup menu, dark in a dark window (`MenuMode`), and
+//! the terminal's frame owns it (`TrackPopupMenuEx`), so that the frame hears
 //! WM_ENTERMENULOOP and WM_EXITMENULOOP and the app keeps ticking while it
 //! is open (`App.modal_loop_depth`). It opens where the terminal's right
 //! button comes up, if the core left that button's press to it

@@ -19746,6 +19746,41 @@ test "win32: a new configuration re-themes every title bar" {
     }
 }
 
+test "win32: the menus are dark in a dark window" {
+    // The mode is the process's, and Windows itself is asked for the one it
+    // holds. Another test's frame may have left it in either.
+    const alloc = std.testing.allocator;
+    const MenuMode = @import("MenuMode.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    defer MenuMode.follow(false);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    const window = try testFrame(&app);
+
+    for ([_]struct { dark: bool, contrast: ?SystemColors.Contrast }{
+        .{ .dark = true, .contrast = null },
+        .{ .dark = false, .contrast = null },
+        .{ .dark = true, .contrast = null },
+        .{ .dark = true, .contrast = SystemColors.test_contrasts[0] },
+        .{ .dark = true, .contrast = null },
+    }, 0..) |step, i| {
+        errdefer std.debug.print("step {d}\n", .{i});
+        app.window_theme_override = if (step.dark) .dark else .light;
+        window.applyTheme();
+        SystemColors.test_contrast = step.contrast;
+        _ = win32.SendMessageW(window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+        try std.testing.expectEqual(step.dark, window.dark_frame);
+        try std.testing.expectEqual(step.dark and step.contrast == null, MenuMode.testHeld());
+    }
+}
+
 test "win32: set_window_theme themes every title bar for the session" {
     // Over `window-theme = light`, through a reload of the configuration
     // (the action's documentation: until another set_window_theme), and

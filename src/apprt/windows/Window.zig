@@ -47,6 +47,7 @@ const Mica = @import("Mica.zig");
 const RenderWindow = @import("RenderWindow.zig");
 const FrameColors = @import("FrameColors.zig");
 const CommandPalette = @import("CommandPalette.zig");
+const MenuMode = @import("MenuMode.zig");
 const TabOverview = @import("TabOverview.zig");
 const BellBadge = @import("BellBadge.zig");
 const About = @import("About.zig");
@@ -4395,6 +4396,7 @@ pub fn applyTheme(self: *Window) void {
     defer Mica.apply(self);
     const colors = if (SystemColors.contrast() == null) FrameColors.of(&self.app.config, self.app.window_theme_override) else null;
     const dark = if (colors) |c| c.dark() else frameDark(&self.app.config, self.app.system_scheme, self.app.window_theme_override);
+    MenuMode.follow(dark and SystemColors.contrast() == null);
     const recolor = !std.meta.eql(colors, self.frame_colors) and
         setCaptionColors(self.hwnd, asShown(colors, self.caption_active));
     if (recolor) self.frame_colors = colors;
