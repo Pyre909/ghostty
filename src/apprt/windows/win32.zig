@@ -1534,8 +1534,9 @@ pub const PAINTSTRUCT = extern struct {
 pub extern "user32" fn BeginPaint(hwnd: HWND, paint: *PAINTSTRUCT) callconv(.winapi) ?HDC;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endpaint
 pub extern "user32" fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) callconv(.winapi) BOOL;
-/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-fillrect
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawfocusrect
 pub extern "user32" fn DrawFocusRect(hdc: HDC, rect: *const RECT) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-fillrect
 pub extern "user32" fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) callconv(.winapi) c_int;
 /// A colour as GDI takes it: 0x00BBGGRR.
 pub const COLORREF = w.COLORREF;
@@ -2270,10 +2271,11 @@ pub const MIIM_BITMAP: UINT = 0x00000080;
 pub extern "user32" fn SetMenuItemInfoW(menu: HMENU, item: UINT, by_position: BOOL, info: *const MENUITEMINFOW) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmenuiteminfow
 pub extern "user32" fn GetMenuItemInfoW(menu: HMENU, item: UINT, by_position: BOOL, info: *MENUITEMINFOW) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablemenuitem
+pub extern "user32" fn EnableMenuItem(menu: HMENU, item: UINT, enable: UINT) callconv(.winapi) BOOL;
 /// The window menu's copy that `hwnd` may change; `revert` puts the
 /// system's own back.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmenu
-pub extern "user32" fn EnableMenuItem(menu: HMENU, item: UINT, enable: UINT) callconv(.winapi) BOOL;
 pub extern "user32" fn GetSystemMenu(hwnd: HWND, revert: BOOL) callconv(.winapi) ?HMENU;
 pub extern "user32" fn GetMenuStringW(menu: HMENU, item: UINT, text: ?[*]u16, max: c_int, flags: UINT) callconv(.winapi) c_int;
 /// GetGuiResources' count of the process's USER objects, menus among them.
