@@ -97,17 +97,20 @@ pub fn confirm(
     // dialog then, and this box can take the activation from it, so the
     // Enter meant for Save must not answer it OK.
     const pressed: ConfirmDefault = if (app.prompt_depth > 0) .cancel else default;
-    return messageBox(app, hwnd, text, win32.MB_OKCANCEL | pressed.style()) == win32.IDOK;
+    return messageBox(app, hwnd, text, win32.MB_OKCANCEL | pressed.style(), null) == win32.IDOK;
 }
 
 /// The Retry/Cancel form of `confirm`: true for Retry, the default button.
-pub fn retry(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR) bool {
-    return messageBox(app, hwnd, text, win32.MB_RETRYCANCEL) == win32.IDRETRY;
+/// Windows' message box has a few sets of buttons, and does not scroll; a
+/// dark window shows `message` for it, which answers IDRETRY or IDCANCEL
+/// under words of its own.
+pub fn retry(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR, message: *const MessageDialog.Message) bool {
+    return messageBox(app, hwnd, text, win32.MB_RETRYCANCEL, message) == win32.IDRETRY;
 }
 
 /// The OK-only form of `confirm`.
 pub fn notice(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR) void {
-    _ = messageBox(app, hwnd, text, win32.MB_OK);
+    _ = messageBox(app, hwnd, text, win32.MB_OK, null);
 }
 
 /// For tests: answers in place of the box in `messageBox` and
@@ -126,7 +129,8 @@ fn unanswered() c_int {
     return win32.IDCANCEL;
 }
 
-/// The prompt behind `confirm`, `retry` and `notice`, with `buttons`.
+/// The prompt behind `confirm`, `retry` and `notice`, with `buttons`, and in
+/// a dark window `message` in its place, if any.
 ///
 /// MessageBoxW runs a nested message loop. `prompt_depth` tells every
 /// handler dispatched inside it that a core frame is probably beneath: no
@@ -140,7 +144,13 @@ fn unanswered() c_int {
 /// as `run` has taken the quit's and the wait holds the session's end's
 /// until it returns (`App.waitForThread`). The box would hold up the quit,
 /// or the end inside WM_ENDSESSION, until someone answered it.
-fn messageBox(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR, buttons: win32.UINT) c_int {
+fn messageBox(
+    app: *App,
+    hwnd: ?win32.HWND,
+    text: win32.LPCWSTR,
+    buttons: win32.UINT,
+    message: ?*const MessageDialog.Message,
+) c_int {
     if (app.terminating) {
         log.warn("a prompt while the windows close is answered Cancel", .{});
         return win32.IDCANCEL;
@@ -148,6 +158,7 @@ fn messageBox(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR, buttons: win32.
     const owner = app.promptOwner(hwnd);
     app.beginPrompt(owner);
     defer app.endPrompt();
+    if (message) |m| if (MessageDialog.show(app, owner, m)) |answer| return answer;
     return box(app, owner, L("Ghostty"), text, buttons, win32.MB_ICONWARNING);
 }
 

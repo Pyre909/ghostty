@@ -11,7 +11,8 @@
 //! it, and the buttons at the right under both; and works as one: Enter
 //! presses the default button, Escape and the close button answer Cancel,
 //! Ctrl+C copies the text, and a warning is heard. What a task dialog has
-//! more, a heading and a link, it has too (`Message`).
+//! more, a heading and a link, it has too (`Message`), and a field that
+//! scrolls for what may be longer than the screen is high.
 //!
 //! A modal dialog box made from a template in memory (`TitleDialog.build`),
 //! run as the Kitty clipboard prompt is (`ClipboardDialog`), inside its
@@ -48,6 +49,10 @@ pub const Message = struct {
     /// instruction.
     heading: ?win32.LPCWSTR = null,
     text: win32.LPCWSTR,
+    /// Under the text, in a field of its own size that scrolls, as GTK
+    /// shows a configuration's errors. Its lines end in "\r\n", the only
+    /// end the field takes.
+    details: ?win32.LPCWSTR = null,
     link: ?Link = null,
     /// In their order, from the left.
     buttons: []const Button,
@@ -64,7 +69,7 @@ pub const Message = struct {
         words: [:0]const u8,
     };
 
-    /// A line under the text that opens `url`, by a click, Space or Enter.
+    /// A line under these that opens `url`, by a click, Space or Enter.
     pub const Link = struct {
         words: [:0]const u8,
         url: []const u8,
@@ -78,9 +83,10 @@ pub const icon_id = 200;
 pub const heading_id = 201;
 pub const text_id = 0xffff;
 pub const link_id = 202;
+pub const details_id = 203;
 
 const max_buttons = 2;
-pub const max_items = 4 + max_buttons;
+pub const max_items = 5 + max_buttons;
 /// No control's text is in the template (`init`), so the largest has room.
 const template_capacity = 256;
 
@@ -166,9 +172,9 @@ pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
     return self.answer;
 }
 
-/// `show`, for what a message box of `buttons` asks (MB_OK, MB_OKCANCEL or
-/// MB_RETRYCANCEL, with MB_DEFBUTTON2 or not) under `icon`, MB_ICONWARNING
-/// or MB_ICONINFORMATION; null for any other buttons.
+/// `show`, for what a message box of `buttons` asks (MB_OK or MB_OKCANCEL,
+/// with MB_DEFBUTTON2 or not) under `icon`, MB_ICONWARNING or
+/// MB_ICONINFORMATION; null for any other buttons.
 pub fn box(
     app: *App,
     owner: ?win32.HWND,
@@ -181,7 +187,6 @@ pub fn box(
     const list: []const Message.Button = switch (buttons & win32.MB_TYPEMASK) {
         win32.MB_OK => &.{.{ .id = win32.IDOK, .words = "OK" }},
         win32.MB_OKCANCEL => &.{ .{ .id = win32.IDOK, .words = "OK" }, cancel },
-        win32.MB_RETRYCANCEL => &.{ .{ .id = win32.IDRETRY, .words = "&Retry" }, cancel },
         else => return null,
     };
     const answer = show(app, owner, &.{
@@ -225,8 +230,23 @@ const icon_size = 20;
 const icon_gap = 7;
 const button_height = 14;
 const button_gap = 4;
-/// Between the text and the link.
-const link_gap = 5;
+/// Between the heading and the text.
+const heading_gap = 3;
+/// Between the text, the details and the link.
+const part_gap = 5;
+/// Between what it says and the buttons.
+const buttons_gap = 10;
+/// The longest line of the text, and of one that in lines so long would be
+/// higher than `max_text_height`.
+const text_width = 240;
+const wide_text_width = 340;
+const max_text_height = 160;
+/// GTK's 500 pixels (config-errors-dialog.blp), and eight lines.
+const details_width = 286;
+const details_height = 64;
+/// What a button has beside its words, on both sides together.
+const button_padding = 12;
+const min_width = 120;
 
 /// A dialog's units as Windows takes them from its font, and texts
 /// measured in them.
@@ -307,8 +327,8 @@ pub fn headingFont(self: *const MessageDialog, dpi: u32) ?win32.HGDIOBJ {
 /// How a static control of the text's style draws it.
 pub const text_format = win32.DT_WORDBREAK | win32.DT_EXPANDTABS | win32.DT_NOPREFIX | win32.DT_EDITCONTROL;
 
-/// The dialog's template: the icon, the heading, the text and the link
-/// beside it, then the buttons, in the dialog units of `dpi`. Null without
+/// The dialog's template: the icon, the heading, the text, the details and
+/// the link beside it, then the buttons, in the dialog units of `dpi`. Null without
 /// the fonts to measure them by.
 pub fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?TitleDialog.Spec {
     var units = Units.init(self, dpi) orelse return null;
@@ -325,43 +345,51 @@ pub fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?Ti
         const s = units.size(units.heading_font, heading, 0, win32.DT_SINGLELINE | win32.DT_NOPREFIX);
         list.appendAssumeCapacity(item(.static, heading_id, child | win32.SS_OWNERDRAW, left, y, s.cx + 2, s.cy));
         inner = s.cx + 2;
-        y += s.cy + 3;
+        y += s.cy + heading_gap;
     }
 
     // Wider for a long text, as one of many lines may not fit the screen.
-    const text = for ([_]i32{ 240, 340 }) |width| {
-        const s = units.size(units.font, message.text, width, text_format);
-        if (s.cy <= 160 or width == 340) break s;
-    } else unreachable;
+    const first_width: i32 = if (message.details == null) text_width else details_width;
+    const first = units.size(units.font, message.text, first_width, text_format);
+    const text = if (first.cy <= max_text_height) first else units.size(units.font, message.text, wide_text_width, text_format);
     // Larger than it was measured, as the dialog is scaled by the DPI on a
     // monitor of another, which its font's lines are not: they are 15
     // pixels high at 96 DPI and 30 at 168. A last line that does not fit
     // whole would not show (SS_EDITCONTROL).
-    const text_width = text.cx + @divTrunc(text.cx, 32) + 2;
+    const width_kept = text.cx + @divTrunc(text.cx, 32) + 2;
     const slack = @divTrunc(text.cy + 5, 6);
     // One line alone is level with the icon.
-    if (message.heading == null and message.link == null and text.cy < icon_size) y += @divTrunc(icon_size - text.cy, 2);
-    list.appendAssumeCapacity(item(.static, text_id, child | win32.SS_NOPREFIX | win32.SS_EDITCONTROL, left, y, text_width, text.cy + slack));
-    inner = @max(inner, text_width);
+    const alone = message.heading == null and message.details == null and message.link == null;
+    if (alone and text.cy < icon_size) y += @divTrunc(icon_size - text.cy, 2);
+    list.appendAssumeCapacity(item(.static, text_id, child | win32.SS_NOPREFIX | win32.SS_EDITCONTROL, left, y, width_kept, text.cy + slack));
+    inner = @max(inner, width_kept);
     // The slack goes into the gap below, as far as there is one.
-    y += text.cy + @max(slack - link_gap, 0);
+    y += text.cy + @max(slack - part_gap, 0);
+    if (message.details != null) {
+        const style = child | win32.WS_BORDER | win32.WS_TABSTOP | win32.WS_VSCROLL |
+            win32.ES_MULTILINE | win32.ES_READONLY | win32.ES_AUTOVSCROLL;
+        y += part_gap;
+        list.appendAssumeCapacity(item(.edit, details_id, style, left, y, details_width, details_height));
+        inner = @max(inner, details_width);
+        y += details_height;
+    }
     if (message.link != null) {
         const s = units.size(units.font, &self.link.buf, 0, win32.DT_SINGLELINE);
-        y += link_gap;
+        y += part_gap;
         list.appendAssumeCapacity(item(.button, link_id, child | win32.WS_TABSTOP | win32.WS_GROUP | win32.BS_OWNERDRAW, left, y, s.cx + 2, s.cy + 1));
         inner = @max(inner, s.cx + 2);
         y += s.cy + 1;
     }
-    y = @max(y, margin + icon_size) + 10;
+    y = @max(y, margin + icon_size) + buttons_gap;
 
     var widths: [max_buttons]i32 = undefined;
     var row: i32 = -button_gap;
     for (message.buttons, 0..) |_, i| {
         const s = units.size(units.font, &self.labels[i].buf, 0, win32.DT_SINGLELINE);
-        widths[i] = @max(s.cx + 12, TitleDialog.button_width);
+        widths[i] = @max(s.cx + button_padding, TitleDialog.button_width);
         row += widths[i] + button_gap;
     }
-    const width = @max(left + inner, margin + row, 120) + margin;
+    const width = @max(left + inner, margin + row, min_width) + margin;
     var x = width - margin - row;
     for (message.buttons, 0..) |button, i| {
         const kind: u32 = if (button.id == message.default) win32.BS_DEFPUSHBUTTON else win32.BS_PUSHBUTTON;
@@ -413,6 +441,7 @@ fn init(self: *MessageDialog, hwnd: win32.HWND) void {
     _ = win32.SetWindowTextW(hwnd, message.caption);
     if (message.heading) |heading| _ = win32.SetDlgItemTextW(hwnd, heading_id, heading);
     _ = win32.SetDlgItemTextW(hwnd, text_id, message.text);
+    if (message.details) |details| _ = win32.SetDlgItemTextW(hwnd, details_id, details);
     if (message.link != null) self.initButton(hwnd, link_id, &self.link);
     for (message.buttons, self.labels[0..message.buttons.len]) |button, *l| self.initButton(hwnd, button.id, l);
     if (win32.GetDlgItem(hwnd, message.default)) |button| _ = win32.SetFocus(button);
@@ -654,6 +683,7 @@ fn copy(self: *const MessageDialog, hwnd: win32.HWND) !void {
     try out.appendSlice(alloc, line);
     if (message.heading) |heading| try append(alloc, &out, heading);
     try append(alloc, &out, message.text);
+    if (message.details) |details| try append(alloc, &out, details);
     if (message.link) |link| {
         try out.appendSlice(alloc, link.url);
         try out.appendSlice(alloc, "\r\n");
@@ -673,8 +703,8 @@ fn copy(self: *const MessageDialog, hwnd: win32.HWND) !void {
 fn append(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: win32.LPCWSTR) !void {
     const utf8 = try clipboard.utf8FromWide(alloc, std.mem.span(text));
     defer alloc.free(utf8);
-    for (utf8) |c| {
-        if (c == '\n') try out.append(alloc, '\r');
+    for (utf8, 0..) |c, i| {
+        if (c == '\n' and (i == 0 or utf8[i - 1] != '\r')) try out.append(alloc, '\r');
         try out.append(alloc, c);
     }
     try out.appendSlice(alloc, "\r\n");

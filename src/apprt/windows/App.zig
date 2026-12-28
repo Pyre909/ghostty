@@ -3858,8 +3858,11 @@ pub const App = struct {
     }
 
     /// GTK's configuration errors dialog: the configuration's diagnostics,
-    /// if it has any, and a reload if the user asks for one (Retry), which
-    /// `run` makes (`requests`) and which shows what errors remain. Called
+    /// if it has any, and a reload if the user asks for one, which `run`
+    /// makes (`requests`) and which shows what errors remain. In a dark
+    /// window it has GTK's and macOS's words and every diagnostic, in a
+    /// field that scrolls; Windows' message box, in a light one, has Retry
+    /// and Cancel and the first of them (`configErrorsText`). Called
     /// where a prompt may open: by `run` after the initial window, and
     /// after a full reload, so that a reload for a change of color scheme,
     /// which reads no file, does not show the same errors again. No owner
@@ -3873,7 +3876,26 @@ pub const App = struct {
             return;
         };
         defer alloc.free(text);
-        if (!retry(self, null, text)) return;
+        const lines = configErrorsLines(alloc, &self.config) catch |err| {
+            log.warn("cannot show the configuration errors err={}", .{err});
+            return;
+        };
+        defer alloc.free(lines);
+        var heading: Question = .{};
+        var intro: Question = .{};
+        if (!retry(self, null, text, &.{
+            .caption = L("Ghostty"),
+            .icon = .warning,
+            .heading = heading.one("Configuration Errors"),
+            .text = intro.one(config_errors_intro),
+            .details = lines,
+            .buttons = &.{
+                .{ .id = win32.IDRETRY, .words = "Reload Configuration" },
+                .{ .id = win32.IDCANCEL, .words = "Ignore" },
+            },
+            .default = win32.IDRETRY,
+            .cancel = win32.IDCANCEL,
+        })) return;
         self.requests.append(alloc, .reload) catch |err| {
             log.warn("cannot record reloading the configuration err={}", .{err});
         };
@@ -6321,18 +6343,18 @@ fn unregisterClasses(hinstance: win32.HINSTANCE) void {
     Overlays.unregisterClasses(hinstance);
 }
 
-/// The text of `showConfigErrors`: GTK's dialog's, then each diagnostic on
-/// a line of its own, at most `config_errors_shown` of them, then what the
-/// buttons do. A diagnostic can quote the file, so invalid UTF-8 becomes
-/// U+FFFD (`wideFromUtf8`), and so does a NUL, which MessageBoxW would
-/// take for the end of the text: a UTF-16 file, read as UTF-8, has one
-/// beside each ASCII character.
+/// What GTK's configuration errors dialog says over them.
+const config_errors_intro = "One or more configuration errors were found. Please review the " ++
+    "errors below, and either reload your configuration or ignore these errors.";
+
+/// The message box's text for `showConfigErrors`: GTK's dialog's, then each
+/// diagnostic on a line of its own, at most `config_errors_shown` of them,
+/// then what the buttons do.
 fn configErrorsText(alloc: Allocator, config: *const Config) ![:0]u16 {
     var text: std.Io.Writer.Allocating = .init(alloc);
     defer text.deinit();
     const w = &text.writer;
-    try w.writeAll(std.mem.span(internal_os.i18n._("One or more configuration errors were found. Please review the " ++
-        "errors below, and either reload your configuration or ignore these errors.")));
+    try w.writeAll(std.mem.span(internal_os.i18n._(config_errors_intro)));
     try w.writeAll("\n\n");
     const items = config._diagnostics.items();
     for (items[0..@min(items.len, config_errors_shown)]) |*diag| {
@@ -6343,7 +6365,28 @@ fn configErrorsText(alloc: Allocator, config: *const Config) ![:0]u16 {
         try w.print("...and {d} more\n", .{items.len - config_errors_shown});
     }
     try w.writeAll("\nRetry reloads the configuration; Cancel ignores these errors.");
-    const wide = try wideFromUtf8(alloc, text.written());
+    return configErrorsWide(alloc, text.written());
+}
+
+/// Every diagnostic on a line of its own, for the field that scrolls
+/// (`MessageDialog.Message.details`).
+fn configErrorsLines(alloc: Allocator, config: *const Config) ![:0]u16 {
+    var text: std.Io.Writer.Allocating = .init(alloc);
+    defer text.deinit();
+    const w = &text.writer;
+    for (config._diagnostics.items(), 0..) |*diag, i| {
+        if (i > 0) try w.writeAll("\r\n");
+        try diag.format(w);
+    }
+    return configErrorsWide(alloc, text.written());
+}
+
+/// A diagnostic can quote the file, so invalid UTF-8 becomes U+FFFD
+/// (`wideFromUtf8`), and so does a NUL, which Windows would take for the
+/// end of the text: a UTF-16 file, read as UTF-8, has one beside each ASCII
+/// character.
+fn configErrorsWide(alloc: Allocator, text: []const u8) ![:0]u16 {
+    const wide = try wideFromUtf8(alloc, text);
     std.mem.replaceScalar(u16, wide, 0, std.unicode.replacement_character);
     return wide;
 }
@@ -20013,7 +20056,14 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
             const got = switch (kind) {
                 .ok => confirm(&app, window.hwnd, text, .ok),
                 .cancel => confirm(&app, window.hwnd, text, .cancel),
-                .retry => retry(&app, window.hwnd, text),
+                .retry => retry(&app, window.hwnd, L("The box's own."), &.{
+                    .caption = L("Ghostty"),
+                    .icon = .warning,
+                    .text = text,
+                    .buttons = &.{ .{ .id = win32.IDRETRY, .words = "Again" }, .{ .id = win32.IDCANCEL, .words = "Ignore" } },
+                    .default = win32.IDRETRY,
+                    .cancel = win32.IDCANCEL,
+                }),
                 .notice => got: {
                     notice(&app, window.hwnd, text);
                     break :got true;
@@ -20028,8 +20078,8 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
             try Q.says(&Q.caption, W("Ghostty"));
             try std.testing.expectEqualSlices(u16, std.mem.span(text), std.mem.sliceTo(&Q.text, 0));
             try std.testing.expectEqual(@as(usize, if (kind == .notice) 1 else 2), Q.count);
-            try Q.says(&Q.labels[0], if (kind == .retry) W("&Retry") else W("OK"));
-            if (kind != .notice) try Q.says(&Q.labels[1], W("Cancel"));
+            try Q.says(&Q.labels[0], if (kind == .retry) W("Again") else W("OK"));
+            if (kind != .notice) try Q.says(&Q.labels[1], if (kind == .retry) W("Ignore") else W("Cancel"));
         }
     }
 
@@ -20076,6 +20126,7 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
     try std.testing.expectEqual(win32.IDOK, try show(&app, window.hwnd, win32.MB_OK));
     try std.testing.expectEqual(1, MessageDialog.test_beeps);
     try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_YESNO));
+    try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_RETRYCANCEL));
     MessageDialog.test_fail = true;
     try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_OK));
     MessageDialog.test_fail = false;
@@ -20361,6 +20412,11 @@ test "win32: a dark question is as large as what it says" {
                         errdefer std.debug.print("a text of {any}\n", .{need});
                         try std.testing.expect(width >= need.right and height >= need.bottom);
                     },
+                    // Of a size of its own, for eight lines.
+                    MessageDialog.details_id => {
+                        const need = try measured(control, font, L("1\n2\n3\n4\n5\n6\n7"), 0, win32.DT_NOPREFIX);
+                        try std.testing.expect(height >= need.bottom and height < 2 * need.bottom);
+                    },
                     else => {
                         var words: [64]u16 = undefined;
                         const len = win32.GetWindowTextW(control, &words, words.len);
@@ -20402,6 +20458,7 @@ test "win32: a dark question is as large as what it says" {
                 .icon = .warning,
                 .heading = heading,
                 .text = text,
+                .details = if (heading != null) L("bad line 1\r\nbad line 2") else null,
                 .link = if (heading != null) .{ .words = "Release notes", .url = "", .open = undefined } else null,
                 .buttons = &.{ .{ .id = 100, .words = "Open Release Page of this one" }, .{ .id = win32.IDCANCEL, .words = "Later" } },
                 .default = 100,
@@ -21157,6 +21214,127 @@ test "win32: a command's end and the configuration's errors are told in the user
     const text = try std.unicode.utf16LeToUtf8Alloc(alloc, wide);
     defer alloc.free(text);
     try testing.expect(std.mem.startsWith(u8, text, "Fehler gefunden.\n\nbad line\n"));
+}
+
+test "win32: a dark window lists every configuration error in a field that scrolls, on the screen" {
+    const aware: TestAware = try .init();
+    defer aware.deinit();
+    const alloc = std.testing.allocator;
+    const W = std.unicode.utf8ToUtf16LeStringLiteral;
+    const MessageDialog = @import("MessageDialog.zig");
+    const clipboard = @import("clipboard.zig");
+    const dialog = @import("dialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.focused_surface = null;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+    const saved = try clipboard.TestSaved.save(window.hwnd);
+    defer saved.restore(window.hwnd);
+
+    // More than a message box shows on any screen, the last one long and
+    // with a NUL as a file of UTF-16 has.
+    for (0..99) |i| try app.config.addDiagnosticFmt("bad line {d}", .{i});
+    try app.config.addDiagnosticFmt("a long line with a \x00 in it, and more words than the field is wide, which go on in the next line of it", .{});
+
+    const seen = struct {
+        const EM_GETLINECOUNT: win32.UINT = 0x00BA;
+
+        fn look(it: win32.HWND) !void {
+            const field = win32.GetDlgItem(it, MessageDialog.details_id).?;
+            var buf: [4096:0]u16 = undefined;
+            const text = buf[0..@intCast(win32.GetWindowTextW(field, &buf, buf.len + 1))];
+            try std.testing.expect(std.mem.startsWith(u16, text, W("bad line 0\r\nbad line 1\r\n")));
+            try std.testing.expect(std.mem.indexOf(u16, text, W("\r\nbad line 98\r\na long line with a \u{FFFD} in it")) != null);
+            try std.testing.expect(std.mem.endsWith(u16, text, W("next line of it")));
+            // The long one is broken, not cut.
+            try std.testing.expect(win32.SendMessageW(field, EM_GETLINECOUNT, 0, 0) > 100);
+            const style = win32.GetWindowLongPtrW(field, win32.GWL_STYLE);
+            try std.testing.expect(style & win32.ES_READONLY != 0 and style & win32.WS_VSCROLL != 0);
+            var bars: win32.SCROLLINFO = std.mem.zeroes(win32.SCROLLINFO);
+            bars.cbSize = @sizeOf(win32.SCROLLINFO);
+            bars.fMask = win32.SIF_RANGE | win32.SIF_PAGE;
+            try std.testing.expect(win32.GetScrollInfo(field, win32.SB_VERT, &bars).toBool());
+            errdefer std.debug.print("{any}\n", .{bars});
+            try std.testing.expect(bars.nPage >= 7 and bars.nMax > 10 * @as(c_int, @intCast(bars.nPage)));
+
+            // All of it on the monitor, its buttons under the field.
+            const all = try windowRect(it);
+            const work = (try monitorOf(it)).rcWork;
+            errdefer std.debug.print("{any} in {any}\n", .{ all, work });
+            try std.testing.expect(all.left >= work.left and all.top >= work.top and all.right <= work.right and all.bottom <= work.bottom);
+            for (Q.ids[0..Q.count]) |id| {
+                const button = try windowRect(win32.GetDlgItem(it, id).?);
+                try std.testing.expect(button.top > (try windowRect(field)).bottom and button.bottom < all.bottom);
+            }
+        }
+
+        fn reload(it: win32.HWND) !void {
+            try look(it);
+            try Q.enter(it);
+        }
+
+        fn ignore(it: win32.HWND) !void {
+            _ = win32.SendMessageW(it, win32.WM_COPY, 0, 0);
+            // Escape, with the keyboard in the field, to scroll it.
+            _ = win32.SetFocus(win32.GetDlgItem(it, MessageDialog.details_id));
+            try Q.key(it, MessageDialog.details_id, win32.VK_ESCAPE);
+        }
+
+        var times: usize = 0;
+        fn answer(_: ?win32.HWND, text: win32.LPCWSTR, buttons: win32.UINT) c_int {
+            times += 1;
+            std.testing.expectEqual(win32.MB_RETRYCANCEL, buttons & win32.MB_TYPEMASK) catch |err| {
+                Q.failed = err;
+            };
+            std.testing.expect(std.mem.endsWith(u16, std.mem.span(text), W("Cancel ignores these errors."))) catch |err| {
+                Q.failed = err;
+            };
+            return win32.IDRETRY;
+        }
+    };
+    Q.reset(&app, window, &seen.reload);
+    app.showConfigErrors();
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(1, Q.times);
+    try Q.says(&Q.caption, W("Ghostty"));
+    try std.testing.expect(std.mem.startsWith(u16, &Q.text, W("One or more configuration errors were found.")));
+    try Q.says(&Q.labels[0], W("Reload Configuration"));
+    try Q.says(&Q.labels[1], W("Ignore"));
+    try std.testing.expectEqual(1, app.requests.items.len);
+    try std.testing.expect(app.requests.items[0] == .reload);
+
+    Q.reset(&app, window, &seen.ignore);
+    app.showConfigErrors();
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(1, Q.times);
+    try std.testing.expectEqual(1, app.requests.items.len);
+    const copied = (try clipboard.readClipboardText(alloc, window.hwnd)) orelse return error.TestUnexpectedResult;
+    defer alloc.free(copied);
+    try std.testing.expect(std.mem.indexOf(u8, copied, "Configuration Errors\r\nOne or more") != null);
+    try std.testing.expect(std.mem.indexOf(u8, copied, "\r\nbad line 0\r\nbad line 1\r\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, copied, "Reload Configuration   Ignore   \r\n") != null);
+
+    // Over a light one, Windows' message box, whose buttons are its own.
+    app.window_theme_override = .light;
+    window.applyTheme();
+    dialog.test_message_box = &seen.answer;
+    defer dialog.test_message_box = null;
+    app.showConfigErrors();
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(1, Q.times);
+    try std.testing.expectEqual(1, seen.times);
+    try std.testing.expectEqual(2, app.requests.items.len);
 }
 
 test "win32: the configuration errors list at most twenty diagnostics" {
