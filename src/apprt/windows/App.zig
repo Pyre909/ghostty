@@ -19716,10 +19716,22 @@ test "win32: a prompt's body follows its window's mode" {
     _ = win32.SetWindowTextW(try testField(title), L("A title"));
     try seen.expectFollows(title);
     TitleDialog.close(window);
-    const again = try testPrompt(&app, pane, .surface);
-    _ = win32.SetWindowTextW(try testField(again), L("A title"));
-    try seen.expectBody(again, true);
-    TitleDialog.close(window);
+    // Each has two brushes of its own, gone with it. The first ones fill
+    // caches of Windows' own.
+    var before: win32.DWORD = 0;
+    const rounds = 8;
+    for (0..rounds + 2) |n| {
+        if (n == 2) before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+        const again = try testPrompt(&app, pane, .surface);
+        _ = win32.SetWindowTextW(try testField(again), L("A title"));
+        try seen.expectBody(again, true);
+        TitleDialog.close(window);
+    }
+    {
+        const after = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+        errdefer std.debug.print("{d} GDI objects, then {d}\n", .{ before, after });
+        try std.testing.expect(after < before + rounds);
+    }
 
     TestKittyPrompt.during = &seen.during;
     const req = try testKittyWriteOf(alloc, .standard, &.{
