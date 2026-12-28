@@ -19558,8 +19558,12 @@ test "win32: a prompt's body follows its window's mode" {
         fn themed(control: win32.HWND, comptime part: []const u8) ?win32.COLORREF {
             const theme = win32.OpenThemeData(control, L(part)) orelse return null;
             defer _ = win32.CloseThemeData(theme);
+            // BP_PUSHBUTTON and PBS_NORMAL, CP_DROPDOWNBUTTON and CBXS_NORMAL
+            // (vssym32.h).
+            const first_part = 1;
+            const normal = 1;
             var color: win32.COLORREF = 0;
-            return if (win32.GetThemeColor(theme, 1, 1, win32.TMT_TEXTCOLOR, &color) < 0) null else color;
+            return if (win32.GetThemeColor(theme, first_part, normal, win32.TMT_TEXTCOLOR, &color) < 0) null else color;
         }
 
         /// That `control` is in one of the dark classes, by what only that
@@ -36870,7 +36874,7 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     paletteQuery(window, L("split"));
     const full = for (0..@intCast(paletteRows(window))) |row| {
         const entry = paletteEntry(window, row);
-        if (entry.spans(p.query).title != null and entry.subtitle().len > 0 and entry.shortcut.len > 0) break entry;
+        if (entry.spans(p.query).title != null and entry.subtitle().len > 0 and entry.shortcut.len > 0) break row;
     } else return error.TestUnexpectedResult;
 
     const outside = win32.rgb(0xff, 0, 0xff);
@@ -36887,9 +36891,8 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     defer _ = win32.SelectObject(dc, old);
 
     const send = struct {
-        fn f(of: *Window, entry: *const CommandPalette.Entry, to: win32.HDC, at: win32.RECT, id: win32.UINT, state: win32.UINT) !void {
+        fn f(of: *Window, row: usize, to: win32.HDC, at: win32.RECT, id: win32.UINT, state: win32.UINT) !void {
             const palette = &of.palette;
-            const data = if (id == 1) @intFromPtr(entry) - @intFromPtr(palette.entries.?.items.ptr) else 0;
             var dis: win32.DRAWITEMSTRUCT = .{
                 // ODT_LISTBOX, ODA_DRAWENTIRE.
                 .CtlType = 2,
@@ -36900,7 +36903,7 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
                 .hwndItem = palette.list,
                 .hDC = to,
                 .rcItem = at,
-                .itemData = data / @sizeOf(CommandPalette.Entry),
+                .itemData = if (id == 1) @bitCast(win32.SendMessageW(palette.list.?, win32.LB_GETITEMDATA, row, 0)) else 0,
             };
             try std.testing.expectEqual(1, win32.SendMessageW(palette.hwnd.?, win32.WM_DRAWITEM, 0, @bitCast(@intFromPtr(&dis))));
         }
