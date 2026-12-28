@@ -26468,8 +26468,8 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
 
 /// For tests: a frame with the tabs in its title bar (TitleBar.zig).
 const TitledSeen = struct {
-    /// How wide the buttons' place is, for DWM's answer, which a frame that
-    /// never showed has at 96 DPI.
+    /// How wide the buttons' place is, in place of DWM's answer: any width
+    /// does, at any scale.
     const buttons = 150;
 
     /// Where `window`'s client area starts, below its frame's top.
@@ -26526,6 +26526,9 @@ test "win32: with the tabs in the title bar the client area takes the caption's 
     // terminals under it. Not while the window covers its monitor nor
     // without decorations. A maximized frame's bar starts at the work
     // area's top, though its client area reaches over it.
+    // At the monitor's scale.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -26671,6 +26674,9 @@ test "win32: a frame with the tabs in its title bar is wide enough for its butto
     // Windows' own least is about the buttons alone, which the tabs would
     // have no room beside. A program's or a border's smaller size is held
     // to it, and the bar's tabs end short of the buttons at any width.
+    // At the monitor's scale.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -26801,6 +26807,9 @@ test "win32: the title bar's empty part is the caption, a tab and + are not, and
     // drags and maximizes the window; not to a tab being dragged, which
     // finds the bar by its window (`TabBar.Bar.barAt`). A bar under the
     // normal title bar keeps all of itself.
+    // At the monitor's scale.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -26854,6 +26863,78 @@ test "win32: the title bar's empty part is the caption, a tab and + are not, and
     try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, tab_mid, 0));
     try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(bar, wide, 0));
     try std.testing.expectEqual(win32.HTCAPTION, try TitledSeen.hit(window.hwnd, wide, TitleBar.top(window)));
+}
+
+test "win32: the bar in the title bar ends where Windows' own buttons start, as Windows says it" {
+    // DWM is asked, for the place and for what is at a point, at the
+    // monitor's scale. It has the buttons only in a frame that reaches into
+    // its client area, and until the frame shows it answers with their
+    // place at 96 DPI, so the bar is placed again as the frame paints.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const dwm = struct {
+        fn extend(hwnd: win32.HWND, top: i32) bool {
+            const margins: win32.MARGINS = .{ .cxLeftWidth = 0, .cxRightWidth = 0, .cyTopHeight = top, .cyBottomHeight = 0 };
+            return win32.DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0;
+        }
+
+        /// The buttons of `window`, from the caption beside them to the
+        /// client area's right edge.
+        fn expectButtons(window: *const Window) !void {
+            var bounds: win32.RECT = undefined;
+            try std.testing.expect(win32.DwmGetWindowAttribute(window.hwnd, win32.DWMWA_CAPTION_BUTTON_BOUNDS, &bounds, @sizeOf(win32.RECT)) >= 0);
+            const client = try clientRect(window.hwnd);
+            const bar = try TitledSeen.inClient(window, window.bar.hwnd.?);
+            const width = client.right - bar.right;
+            errdefer std.debug.print("bar {any} of {any}, buttons {any}\n", .{ bar, client, bounds });
+            try std.testing.expectEqual(TitleBar.buttons(window), width);
+
+            const y = @divTrunc(bar.top + bar.bottom, 2);
+            var starts: [3]i32 = undefined;
+            var x = bar.right - 4;
+            for ([_]u16{ win32.HTMINBUTTON, win32.HTMAXBUTTON, win32.HTCLOSE }, &starts) |button, *start| {
+                const before = try TitledSeen.hit(window.hwnd, x, y);
+                while (x < client.right and try TitledSeen.hit(window.hwnd, x, y) == before) x += 1;
+                errdefer std.debug.print("{d} from {d}\n", .{ button, x });
+                try std.testing.expectEqual(button, try TitledSeen.hit(window.hwnd, x, y));
+                start.* = x;
+            }
+            try std.testing.expectEqual(win32.HTCAPTION, try TitledSeen.hit(window.hwnd, bar.right - 1, y));
+            // None under the bar, and no more between the two than a part of
+            // one's width.
+            try std.testing.expect(starts[0] >= bar.right);
+            try std.testing.expect(starts[0] - bar.right < @divTrunc(starts[1] - starts[0], 2));
+            try std.testing.expectEqual(win32.HTCLOSE, try TitledSeen.hit(window.hwnd, client.right - 2, y));
+        }
+    };
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    app.config.@"windows-titlebar-style" = .tabs;
+
+    const window = try testFrame(&app);
+    // Not at the screen's left edge, from which DWM does not measure.
+    _ = win32.SetWindowPos(window.hwnd, null, 200, 100, 1200, 700, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    window.applyDecorations();
+    window.relayout();
+    try std.testing.expect(window.titleTabs());
+    for ([_]c_int{ win32.SW_SHOWNOACTIVATE, win32.SW_SHOWMAXIMIZED, win32.SW_SHOWNOACTIVATE }) |show| {
+        errdefer std.debug.print("shown {d}\n", .{show});
+        _ = win32.ShowWindow(window.hwnd, show);
+        _ = win32.InvalidateRect(window.hwnd, null, .FALSE);
+        _ = win32.UpdateWindow(window.hwnd);
+        try dwm.expectButtons(window);
+    }
 }
 
 test "win32: a right click on the title bar's empty part opens the window's menu, whose choice the frame carries out" {

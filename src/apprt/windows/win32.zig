@@ -2621,9 +2621,12 @@ pub const WM_NCHITTEST: UINT = 0x0084;
 /// WM_NCHITTEST: the message is sent on to the windows under this one in
 /// the same thread, until one of them returns another code.
 pub const HTTRANSPARENT: LRESULT = -1;
-/// The caption, by which Windows moves the window, and the sizing border
-/// along its top.
+/// The caption, by which Windows moves the window, its buttons, and the
+/// sizing border along its top.
 pub const HTCAPTION: u16 = 2;
+pub const HTMINBUTTON: u16 = 8;
+pub const HTMAXBUTTON: u16 = 9;
+pub const HTCLOSE: u16 = 20;
 pub const HTTOP: u16 = 12;
 /// The sizing border's height, less the padding around it, which
 /// SM_CXPADDEDBORDER is; a caption button's width.
