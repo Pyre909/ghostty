@@ -735,8 +735,11 @@ pub const Colors = struct {
     line: ?win32.COLORREF = null,
 
     pub fn of(window: *const Window) Colors {
-        // As in WinUI's TabView (TabView_themeresources.xaml), whose shown
-        // tab writes in the highlight: that is no pair, and may not show.
+        // As WinUI's TabView, but for the shown tab's title: there it is in
+        // the highlight on the window's colour, which are no pair, and may
+        // look the same. Here it is in the window's text, and a line of the
+        // highlight marks the tab.
+        // https://github.com/microsoft/microsoft-ui-xaml/blob/76e3bc4a30d40f2751eb0d5280a5694b170269b9/controls/dev/TabView/TabView_themeresources.xaml#L160
         if (SystemColors.contrast()) |c| return .{
             .bar = c.face,
             .shown = c.window,

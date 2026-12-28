@@ -47,12 +47,13 @@ pub const Accent = struct {
 
     /// The shades for a light or a dark ground, which are those WinUI's
     /// light and dark themes take (AccentFillColorDefaultBrush and
-    /// AccentTextFillColorPrimaryBrush in its
-    /// Common_themeresources_any.xaml): a darker one on a light ground, a
+    /// AccentTextFillColorPrimaryBrush): a darker one on a light ground, a
     /// lighter one on a dark one, the text's a step further than what is
     /// filled.
+    /// https://github.com/microsoft/microsoft-ui-xaml/blob/76e3bc4a30d40f2751eb0d5280a5694b170269b9/controls/dev/CommonStyles/Common_themeresources_any.xaml
     pub const On = struct { fill: win32.COLORREF, text: win32.COLORREF };
 
+    /// The shades for a dark ground, or for a light one.
     pub fn on(self: Accent, dark: bool) On {
         return if (dark) self.on_dark else self.on_light;
     }
@@ -160,6 +161,7 @@ pub fn on(ground: win32.COLORREF, color: win32.COLORREF) win32.COLORREF {
     return c.on(ground, color) orelse color;
 }
 
+/// Which of the colours are other than they were (`changed`).
 pub const Changed = struct { accent: bool = false, contrast: bool = false };
 
 /// The system's colours may have changed: whether what was last read is

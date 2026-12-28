@@ -2637,8 +2637,8 @@ fn handleMessage(
         win32.WM_SYSCOLORCHANGE => self.app.systemColorsChanged(),
 
         // Sent to every top-level window, so to every frame: the app reads
-        // the system's light or dark mode again once and ignores repeats.
-        // DefWindowProcW below as well.
+        // the system's light or dark mode and its accent again once, and
+        // ignores repeats. DefWindowProcW below as well.
         win32.WM_SETTINGCHANGE => {
             if (isColorSetChange(lparam)) {
                 self.app.systemSchemeChanged();
@@ -4514,8 +4514,8 @@ fn setCaptionColors(hwnd: win32.HWND, colors: ?FrameColors) bool {
     return true;
 }
 
-/// Whether a WM_SETTINGCHANGE is about the light or dark mode of apps,
-/// which Windows announces as "ImmersiveColorSet".
+/// Whether a WM_SETTINGCHANGE is about the colours of apps, their light or
+/// dark mode or the accent, which Windows announces as "ImmersiveColorSet".
 fn isColorSetChange(lparam: win32.LPARAM) bool {
     if (lparam == 0) return false;
     const name: [*:0]const u16 = @ptrFromInt(@as(usize, @bitCast(lparam)));
