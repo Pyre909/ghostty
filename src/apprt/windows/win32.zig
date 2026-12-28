@@ -1650,7 +1650,7 @@ comptime {
     // against cbSize.
     std.debug.assert(@sizeOf(LOGFONTW) == 92);
     std.debug.assert(@sizeOf(NONCLIENTMETRICSW) == 504);
-    std.debug.assert(@sizeOf(HIGHCONTRASTW) == 16);
+    std.debug.assert(@sizeOf(HIGHCONTRASTW) == 8 + @sizeOf(usize));
 }
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-highcontrastw
 pub const HIGHCONTRASTW = extern struct {
