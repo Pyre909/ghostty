@@ -100,10 +100,16 @@ fn isCheckBox(control: win32.HWND) bool {
 /// and then in the colour the dialog gives (`color`).
 /// https://github.com/wxWidgets/wxWidgets/blob/083d5055dde8f8c098bfe93e07b961534952bf4b/src/msw/darkmode.cpp
 fn darkCheckBox(control: win32.HWND) void {
-    if (themedText(control)) |ink| if (SystemColors.isLight(ink)) return;
+    if (keepsStyle(themedText(control))) return;
     const none = L("");
     const hr = win32.SetWindowTheme(control, none, none);
     if (hr < 0) log.warn("cannot take a check box's theme off hr=0x{x}", .{@as(u32, @bitCast(hr))});
+}
+
+/// Whether a check box whose visual style draws its text in `ink` keeps
+/// it on the dark ground: a light text, of any hue.
+fn keepsStyle(ink: ?win32.COLORREF) bool {
+    return SystemColors.isLight(ink orelse return false);
 }
 
 /// For tests: the colour to answer for the one a check box's text has.
@@ -158,5 +164,19 @@ fn darkTitleBar(hwnd: win32.HWND, dark: bool) void {
     );
     if (hr < 0) {
         log.warn("cannot set a dialog's mode dark={} hr=0x{x}", .{ dark, @as(u32, @bitCast(hr)) });
+    }
+}
+
+test "win32: a dark dialog's check box keeps a visual style whose text is light" {
+    for ([_]struct { ?win32.COLORREF, bool }{
+        .{ null, false },
+        .{ 0, false },
+        .{ win32.rgb(0x57, 0x57, 0x57), false },
+        .{ win32.rgb(0, 0, 0xff), false },
+        .{ win32.rgb(0xff, 0xff, 0), true },
+        .{ win32.rgb(0xff, 0xff, 0xff), true },
+    }) |case| {
+        errdefer std.debug.print("{?x}\n", .{case[0]});
+        try std.testing.expectEqual(case[1], keepsStyle(case[0]));
     }
 }
