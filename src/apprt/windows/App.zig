@@ -19839,9 +19839,9 @@ test "win32: a prompt's body follows its window's mode" {
     try expectMessageFont(title);
     TitleDialog.close(window);
     // Each has two brushes of its own, gone with it. The first ones fill
-    // caches of Windows' own.
+    // caches of Windows' own, which may take or give up a few later.
     var before: win32.DWORD = 0;
-    const rounds = 8;
+    const rounds = 24;
     for (0..rounds + 2) |n| {
         if (n == 2) before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
         const again = try testPrompt(&app, pane, .surface);
@@ -19852,7 +19852,7 @@ test "win32: a prompt's body follows its window's mode" {
     {
         const after = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
         errdefer std.debug.print("{d} GDI objects, then {d}\n", .{ before, after });
-        try std.testing.expect(after < before + rounds);
+        try std.testing.expect(after < before + rounds / 2);
     }
 
     TestKittyPrompt.during = &seen.during;
@@ -20621,9 +20621,10 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
         }
     };
     var before: win32.DWORD = 0;
-    const rounds = 12;
+    const rounds = 24;
     for (0..rounds + 2) |n| {
-        // The first ones fill caches of Windows' own.
+        // The first ones fill caches of Windows' own, which may take or
+        // give up a few later.
         if (n == 2) before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
         Q.reset(&app, window, &seen.drawn);
         app.beginPrompt(window.hwnd);
@@ -20643,7 +20644,7 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
     }
     const after = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
     errdefer std.debug.print("{d} GDI objects, then {d}\n", .{ before, after });
-    try std.testing.expect(after < before + rounds);
+    try std.testing.expect(after < before + rounds / 2);
 
     // Nor where a font of its own could not be selected out of the device
     // context again: it is not made, and one that is does not draw.
