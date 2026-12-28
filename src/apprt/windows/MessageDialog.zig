@@ -600,18 +600,10 @@ pub const LoadIconFn = *const fn (
 /// comctl32 does not have (`About.comctl6`).
 pub var test_load_icon: if (builtin.is_test) ?LoadIconFn else void = if (builtin.is_test) null else {};
 
-/// LoadIconWithScaleDown, looked up once.
+/// LoadIconWithScaleDown, where there is one.
 fn loadIcon() ?LoadIconFn {
     if (builtin.is_test) return test_load_icon;
-    const State = struct {
-        var looked_up = false;
-        var found: ?LoadIconFn = null;
-    };
-    if (!State.looked_up) {
-        State.looked_up = true;
-        if (About.comctl6("LoadIconWithScaleDown")) |proc| State.found = @ptrCast(@alignCast(proc));
-    }
-    return State.found;
+    return About.comctl6(LoadIconFn, "LoadIconWithScaleDown");
 }
 
 /// The message's icon, `size` pixels square. LoadIconWithScaleDown gives

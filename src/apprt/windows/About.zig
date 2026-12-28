@@ -323,31 +323,33 @@ pub const TestRecord = struct {
 pub var test_record: if (builtin.is_test) TestRecord else void =
     if (builtin.is_test) .{} else {};
 
-/// TaskDialogIndirect, looked up once (`comctl6`).
+/// TaskDialogIndirect, where there is one (`comctl6`).
 pub fn taskDialog() ?TaskDialogIndirectFn {
     if (builtin.is_test) return test_record.task_dialog;
-    const State = struct {
-        var looked_up = false;
-        var found: ?TaskDialogIndirectFn = null;
-    };
-    if (!State.looked_up) {
-        State.looked_up = true;
-        if (comctl6("TaskDialogIndirect")) |proc| State.found = @ptrCast(@alignCast(proc));
-    }
-    return State.found;
+    return comctl6(TaskDialogIndirectFn, "TaskDialogIndirect");
 }
 
 /// `name`, a function of comctl32's that only its version 6 has, or null
-/// where this process gets another.
-pub fn comctl6(name: [:0]const u8) ?*const anyopaque {
+/// where this process gets another. Looked up once.
+pub fn comctl6(comptime Fn: type, comptime name: [:0]const u8) ?Fn {
+    // One of these for each name.
+    const State = struct {
+        const export_name = name;
+        var looked_up = false;
+        var found: ?Fn = null;
+    };
+    if (State.looked_up) return State.found;
+    State.looked_up = true;
     const module = win32.LoadLibraryExW(L("comctl32.dll"), null, win32.LOAD_LIBRARY_SEARCH_SYSTEM32) orelse {
         log.warn("cannot load comctl32 err={}", .{win32.GetLastError()});
         return null;
     };
-    return win32.GetProcAddress(module, name) orelse {
+    const proc = win32.GetProcAddress(module, State.export_name) orelse {
         log.warn("comctl32 has no {s}: not version 6", .{name});
         return null;
     };
+    State.found = @ptrCast(@alignCast(proc));
+    return State.found;
 }
 
 test "win32: the task dialog's config is the header's size" {
@@ -366,8 +368,14 @@ test "win32: a menu label doubles its ampersands" {
 test "win32: the test runner, with no manifest, has nothing of comctl32's version 6" {
     // The paths `comctl6` leaves an executable without
     // dist/windows/ghostty.manifest: the message box, and its signs.
-    try std.testing.expect(comctl6("TaskDialogIndirect") == null);
-    try std.testing.expect(comctl6("LoadIconWithScaleDown") == null);
+    try std.testing.expect(comctl6(TaskDialogIndirectFn, "TaskDialogIndirect") == null);
+    try std.testing.expect(comctl6(MessageDialog.LoadIconFn, "LoadIconWithScaleDown") == null);
+    // Every version has this one, which is another's answer.
+    const Init = *const fn () callconv(.winapi) void;
+    const init = comctl6(Init, "InitCommonControls");
+    try std.testing.expect(init != null);
+    try std.testing.expectEqual(init, comctl6(Init, "InitCommonControls"));
+    try std.testing.expect(comctl6(Init, "TaskDialogIndirect") == null);
 }
 
 test "win32: the items' ids are the app's, not the system's" {
