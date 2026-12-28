@@ -710,7 +710,12 @@ fn copy(self: *const MessageDialog, hwnd: win32.HWND) !void {
     for (message.buttons, self.labels[0..message.buttons.len]) |_, *l| {
         const words = try clipboard.utf8FromWide(alloc, std.mem.span(@as(win32.LPCWSTR, &l.buf)));
         defer alloc.free(words);
-        for (words) |c| if (c != '&') try out.append(alloc, c);
+        // Without the mark of a key; two of them are one "&".
+        var marked = false;
+        for (words) |c| {
+            marked = c == '&' and !marked;
+            if (!marked) try out.append(alloc, c);
+        }
         try out.appendSlice(alloc, "   ");
     }
     try out.appendSlice(alloc, "\r\n" ++ line);

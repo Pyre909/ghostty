@@ -20246,7 +20246,7 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
                 errdefer std.debug.print("control {d}\n", .{i});
                 try expectCopied(dialog, "---------------------------\r\nGhostty\r\n---------------------------\r\n" ++
                     "An update\r\nOne.\r\nTwo.\r\nhttps://example.com/notes\r\n" ++
-                    "---------------------------\r\nInstall   Later   \r\n---------------------------\r\n");
+                    "---------------------------\r\nInstall   Later & After   \r\n---------------------------\r\n");
             }
             _ = win32.SendMessageW(win32.GetDlgItem(dialog, 100).?, TestQuestion.BM_CLICK, 0, 0);
         }
@@ -20289,7 +20289,7 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
         .heading = L("An update"),
         .text = L("One.\nTwo."),
         .link = .{ .words = "Release notes", .url = "https://example.com/notes", .open = &seen.open },
-        .buttons = &.{ .{ .id = 100, .words = "&Install" }, .{ .id = win32.IDCANCEL, .words = "Later" } },
+        .buttons = &.{ .{ .id = 100, .words = "&Install" }, .{ .id = win32.IDCANCEL, .words = "Later && &After" } },
         .default = 100,
         .cancel = win32.IDCANCEL,
     });
