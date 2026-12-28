@@ -152,8 +152,8 @@ pub const Notice = struct {
         return .{ .left = m.pad_x, .top = m.pad_y, .right = m.pad_x + self.text_size.width, .bottom = m.pad_y + self.text_size.height };
     }
 
-    /// Its ends, round by half its height, as a toast's are by 150 pixels
-    /// (libadwaita's `toast`, `border-radius`).
+    /// Its ends, round by half its height, which is less than a toast's
+    /// radius (`Metrics`), as CSS cuts one to what fits.
     pub fn corners(self: *const Notice, dpi: u32) Overlays.Corners {
         _ = self;
         return .all(SearchBar.Metrics.scale(150, dpi));
@@ -212,6 +212,8 @@ pub fn timer(surface: *Surface) void {
 /// The notice's sizes at a DPI, from those of a toast at 96 (libadwaita's
 /// `toast`): the padding before its text, 12 pixels and the text's margin
 /// of 6, and over it, 6; and how far its bottom is from the terminal's.
+/// Its radius is 150 (`Notice.corners`).
+/// https://gitlab.gnome.org/GNOME/libadwaita/-/blob/ad446167acf3e6d1ee693f98ca636268be8592a1/src/stylesheet/widgets/_misc.scss#L38
 pub const Metrics = struct {
     /// Between the text and the notice's left and right edges.
     pad_x: i32,

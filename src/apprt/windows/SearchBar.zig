@@ -1198,7 +1198,7 @@ pub fn testSmooth(m: Metrics, width: i32, height: i32, text_height: i32, at: win
 
 /// For tests: whether `at` is in one of the squares of `radius` in `r`'s
 /// corners.
-fn inCorner(r: RECT, radius: i32, at: win32.POINT) bool {
+pub fn inCorner(r: RECT, radius: i32, at: win32.POINT) bool {
     if (!contains(r, at.x, at.y)) return false;
     return @min(at.x - r.left, r.right - 1 - at.x) < radius and @min(at.y - r.top, r.bottom - 1 - at.y) < radius;
 }

@@ -1336,7 +1336,7 @@ pub fn testSmooth(l: Layout, at: win32.POINT) bool {
     const m = l.m;
     if (at.y < l.gridRect().top - @divTrunc(m.pad, 2)) {
         const plus = l.plusRect();
-        return inCorner(l.fieldRect(), m.box_corner, at) or inCorner(plus, m.box_corner, at) or
+        return SearchBar.inCorner(l.fieldRect(), m.box_corner, at) or SearchBar.inCorner(plus, m.box_corner, at) or
             contains(SearchBar.inset(plus, @divTrunc(m.header, 5)), at.x, at.y);
     }
     for (0..l.count) |i| {
@@ -1344,7 +1344,7 @@ pub fn testSmooth(l: Layout, at: win32.POINT) bool {
         const out = m.line + m.ring;
         const around = SearchBar.inset(l.cardRect(i), -out);
         if (!contains(around, at.x, at.y)) continue;
-        if (inCorner(around, m.corner + out, at)) return true;
+        if (SearchBar.inCorner(around, m.corner + out, at)) return true;
         const title = l.titleRect(i);
         return contains(.{
             .left = title.left + m.inset,
@@ -1354,13 +1354,6 @@ pub fn testSmooth(l: Layout, at: win32.POINT) bool {
         }, at.x, at.y);
     }
     return false;
-}
-
-/// For tests: whether `at` is in one of the squares of `radius` in `r`'s
-/// corners.
-fn inCorner(r: RECT, radius: i32, at: win32.POINT) bool {
-    if (!contains(r, at.x, at.y)) return false;
-    return @min(at.x - r.left, r.right - 1 - at.x) < radius and @min(at.y - r.top, r.bottom - 1 - at.y) < radius;
 }
 
 test "win32: the tab overview's card has its tab's colour mark at its inset, the bar's size, and its label after" {

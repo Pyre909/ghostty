@@ -1297,12 +1297,12 @@ fn drawTab(
 const mark_max = 64;
 
 /// Draw a tab's colour mark, here and in the tab overview
-/// (`TabOverview`): a circle of `color` that fills `r`, a square, over
-/// `back`, the colour already there: each pixel the two mixed by how
-/// much of it the circle covers (`Dib.discIn`), so that its edge is
-/// smooth, and whole pixels of `back` at the corners, which over Mica
-/// are then made transparent with the rest of the bar (`keyBuffer`)
-/// when `back` is the bar's colour.
+/// (`TabOverview`): a circle of `color` that fills `r`, a square. A layer
+/// draws it over what is there. GDI's is over `back`, the colour already
+/// there: each pixel the two mixed by how much of it the circle covers
+/// (`Dib.discIn`), so that its edge is smooth, and whole pixels of `back`
+/// at the corners, which over Mica are then made transparent with the rest
+/// of the bar (`keyBuffer`) when `back` is the bar's colour.
 pub fn drawMark(canvas: Canvas, r: RECT, color: TabColor, back: win32.COLORREF) void {
     const rgb = color.rgb();
     const fore = win32.rgb(rgb[0], rgb[1], rgb[2]);
