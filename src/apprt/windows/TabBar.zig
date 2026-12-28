@@ -1245,10 +1245,13 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces
     // Where a tab held over this bar from another window's would go.
     if (window.bar.drop_mark) |index| canvas.fill(l.markRect(index), SystemColors.on(colors.bar, colors.text));
 
-    // Over any tab scrolled under it.
+    // Over any tab scrolled under it, and past it, where a title bar has a
+    // place left to be dragged by (`TitleBar.grip`).
     const plus = l.plusRect();
-    canvas.erase(plus, colors.bar);
-    if (colors.line) |c| canvas.fill(underIn(plus, l.m), c);
+    var past = plus;
+    past.right = l.width + TitleBar.grip(window, l.m);
+    canvas.erase(past, colors.bar);
+    if (colors.line) |c| canvas.fill(underIn(past, l.m), c);
     const hovered = window.bar.hover == .plus;
     if (hovered) canvas.round(plus, l.m.box_round, colors.hover);
     canvas.text(L("+")[0..1], plus, faces.glyph, SystemColors.on(if (hovered) colors.hover else colors.bar, colors.text));

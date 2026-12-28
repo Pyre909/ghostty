@@ -26412,6 +26412,80 @@ test "win32: a frame with the tabs in its title bar is wide enough for its butto
     try std.testing.expectEqual((try clientRect(window.bar.hwnd.?)).right, layout.plusRect().right);
 }
 
+test "win32: a tab scrolled under + does not show in the place after it, which the title bar is dragged by" {
+    // Neither on the bar's layer nor as GDI draws it, at every scroll of a
+    // bar too narrow for its tabs.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    app.config.@"windows-titlebar-style" = .tabs;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const bar = &window.bar;
+    const hwnd = bar.hwnd.?;
+    window.applyDecorations();
+    window.relayout();
+    try std.testing.expect(window.titleTabs());
+    // The least it can be.
+    _ = win32.SetWindowPos(window.hwnd, null, 0, 0, 10, 300, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE | win32.SWP_NOMOVE);
+    window.relayout();
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+
+    // How often a tab went on past the button.
+    var past: usize = 0;
+    for ([_]?SystemColors.Contrast{ null, SystemColors.test_contrasts[0] }) |contrast| {
+        SystemColors.test_contrast = contrast;
+        SystemColors.forget();
+        bar.scroll = 0;
+        const max = testBarLayout(window).max_scroll;
+        try std.testing.expect(max > 0);
+        while (bar.scroll <= max) : (bar.scroll += 5) {
+            bar.invalidate();
+            _ = win32.UpdateWindow(hwnd);
+            try std.testing.expect(bar.layer.bound != null);
+            const l = testBarLayout(window);
+            const plus = l.plusRect();
+            for (0..window.tabs.items.len) |i| {
+                const tab = l.tabRect(i);
+                if (tab.left < plus.right and tab.right > plus.right) past += 1;
+            }
+            const colors: TabBar.Colors = .of(window);
+            const gdi = try Printed.of(hwnd);
+            defer gdi.deinit();
+            try std.testing.expect(gdi.width > plus.right);
+            var y: i32 = 0;
+            while (y < gdi.height) : (y += 1) {
+                const want = if (y < gdi.height - l.m.line) colors.bar else colors.line orelse colors.bar;
+                var x = plus.right;
+                while (x < gdi.width) : (x += 1) {
+                    errdefer std.debug.print("{d},{d} scrolled {d}\n", .{ x, y, bar.scroll });
+                    try std.testing.expectEqual(want, gdi.at(x, y));
+                    const p = Chrome.TestPicture.at(@intCast(x), @intCast(y));
+                    try std.testing.expectEqual(want, win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p)));
+                }
+            }
+        }
+    }
+    try std.testing.expect(past > 0);
+}
+
 test "win32: the title bar's empty part is the caption, a tab and + are not, and the border along the top sizes the frame" {
     // The bar lets the pointer through (HTTRANSPARENT) where it has
     // nothing, and the frame answers the caption there, by which Windows
