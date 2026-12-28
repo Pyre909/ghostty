@@ -37690,7 +37690,12 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         const look = CommandPalette.lookOf(window);
         SearchBar.fill(dc, all, outside);
         const narrow: win32.RECT = .{ .left = item.left, .top = item.top, .right = item.right - 1, .bottom = item.bottom };
+        // The list's DC is given back with what the list had in it.
+        _ = win32.SetBkMode(dc, win32.OPAQUE);
+        _ = win32.SetTextColor(dc, outside);
         try send(window, full, dc, narrow, 1, win32.ODS_SELECTED);
+        try std.testing.expectEqual(win32.OPAQUE, win32.SetBkMode(dc, win32.OPAQUE));
+        try std.testing.expectEqual(outside, win32.SetTextColor(dc, outside));
         try std.testing.expect(p.row == null);
         const row = CommandPalette.Row.init(m, narrow, p.heights, 0);
         try std.testing.expectEqual(look.selected, win32.GetPixel(dc, row.fill.left, row.fill.top));

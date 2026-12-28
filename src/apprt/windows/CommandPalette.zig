@@ -2125,6 +2125,12 @@ fn drawRow(window: *Window, dis: *const win32.DRAWITEMSTRUCT) void {
             row_failed_logged = true;
             log.warn("the command palette's rows are drawn as they show: no bitmap could be made for one", .{});
         }
+        // The DC is the list's, which has its own use for the font and the
+        // text's colours in it.
+        const saved = win32.SaveDC(dis.hDC);
+        defer if (saved != 0) {
+            _ = win32.RestoreDC(dis.hDC, saved);
+        };
         return drawRowIn(window, dis, dis.hDC, null, item, look);
     };
     p.row = row;

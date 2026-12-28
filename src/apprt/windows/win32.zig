@@ -1607,6 +1607,7 @@ pub extern "gdi32" fn BitBlt(
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getpixel
 pub extern "gdi32" fn GetPixel(hdc: HDC, x: c_int, y: c_int) callconv(.winapi) COLORREF;
 pub const TRANSPARENT: c_int = 1;
+pub const OPAQUE: c_int = 2;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setbkmode
 pub extern "gdi32" fn SetBkMode(hdc: HDC, mode: c_int) callconv(.winapi) c_int;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-settextcolor
