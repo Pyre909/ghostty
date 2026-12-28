@@ -1376,9 +1376,11 @@ pub const Metrics = struct {
     /// (`tab_color_swatch.zig` in src/apprt/gtk/class).
     mark_size: i32,
     /// The radius of a tab's upper corners, Windows 11's for what lies on
-    /// a window's top level, and of a button's under the pointer, its for
-    /// controls.
+    /// a window's top level. Its lower ones, on the bar's edge, are square.
+    /// https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry
     tab_round: i32,
+    /// The radius of a button's corners under the pointer, Windows 11's for
+    /// a control.
     box_round: i32,
 
     pub fn init(dpi: u32) Metrics {

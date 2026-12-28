@@ -83,7 +83,7 @@ pub fn want(self: *Chrome, alloc: Allocator, hwnd: win32.HWND) void {
 }
 
 /// The device, if it is there. Waits for nothing but a thread that has
-/// nothing left to do.
+/// nothing left to do. `alloc` is `want`'s.
 pub fn take(self: *Chrome, alloc: Allocator) ?*Device {
     if (self.device) |*device| return device;
     const maker = self.maker orelse return null;
@@ -95,13 +95,15 @@ pub fn take(self: *Chrome, alloc: Allocator) ?*Device {
     return null;
 }
 
-/// `Layer.release` for a window that stays.
+/// `Layer.release` for a window that stays, or may come back.
 pub fn releaseLayer(self: *Chrome, alloc: Allocator, layer: *Layer) void {
     layer.release(alloc, if (self.device) |*device| device else null);
 }
 
 /// Release the device, waiting for the thread that is making one. The
-/// layers made with it are released first.
+/// caller has released the layers made with it: `App.chromeLost` those of
+/// the app's windows, `Window.park` and `TabBar.Bar.release` those of the
+/// windows that leave them. `alloc` is `want`'s.
 pub fn release(self: *Chrome, alloc: Allocator) void {
     if (self.maker) |maker| self.device = maker.finish(alloc);
     self.maker = null;
@@ -450,7 +452,8 @@ fn metricsOf(font: win32.HGDIOBJ) ?win32.TEXTMETRICW {
 
 /// Make `text` one line, in place: a character that ends one, or any other
 /// control character, becomes a space. DirectWrite begins a line at each,
-/// where GDI's DT_SINGLELINE does not.
+/// where GDI's DT_SINGLELINE does not. Both are given the text so, or a
+/// control's text would change as its layer comes and goes.
 pub fn oneLine(text: []u16) void {
     for (text) |*c| switch (c.*) {
         0...0x1F, 0x7F...0x9F, 0x2028, 0x2029 => c.* = ' ',
@@ -539,7 +542,9 @@ const Texts = struct {
     }
 };
 
-/// A control's own layer.
+/// A control's own layer. It keeps the text of its last picture laid out
+/// (`texts`), in memory of the `alloc` given to `begin`: every call for one
+/// layer takes the same one.
 pub const Layer = struct {
     bound: ?Bound = null,
     texts: Texts = .{},
@@ -568,7 +573,9 @@ pub const Layer = struct {
         const bound = self.bound orelse return;
         self.bound = null;
         // The target is taken from the window as its last reference goes,
-        // and the screen follows at the next commit.
+        // and the screen follows at the next commit. Whether that fails is
+        // not looked at: there is nothing left to try, and GDI paints the
+        // control either way.
         if (bound.back) |back| com.release(back);
         com.release(bound.chain);
         com.release(bound.visual);
@@ -747,6 +754,7 @@ pub const Painter = struct {
         };
     }
 
+    /// `r` filled with `color`.
     pub fn fill(self: Painter, r: RECT, color: win32.COLORREF) void {
         const t = self.target();
         t.vtable.FillRectangle(t, &rectOf(r), self.colored(color));
