@@ -25,7 +25,9 @@ const std = @import("std");
 const App = @import("App.zig").App;
 const win32 = @import("win32.zig");
 const Window = @import("Window.zig");
+const Canvas = @import("Canvas.zig").Canvas;
 const Chrome = @import("Chrome.zig");
+const fillGdi = @import("Canvas.zig").fillGdi;
 const FrameColors = @import("FrameColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
@@ -1089,7 +1091,10 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, c
     if (made) if (bar.editor.edit) |edit| {
         _ = Transparency.layer(edit);
     };
-    draw(window, hwnd, .{ .layer = .{ .painter = painter, .formats = formats } }, colors);
+    draw(window, hwnd, .{ .layer = painter }, colors, .{
+        .title = .{ .font = null, .format = formats.title, .across = .left },
+        .glyph = .{ .font = null, .format = formats.glyph, .across = .center },
+    });
     painter.end() catch |err| return refused(app, err);
 
     // What the window paints itself shows where the layer is clear, and
@@ -1164,96 +1169,22 @@ fn keyBuffer(buffer: win32.HPAINTBUFFER, key: win32.COLORREF) void {
 
 /// `draw` into `mem`, a DC the size of the bar's client area, `client`.
 fn drawGdi(window: *Window, hwnd: win32.HWND, mem: win32.HDC, client: RECT, colors: Colors, font: ?win32.HGDIOBJ) void {
-    const old_font = if (font) |f| win32.SelectObject(mem, f) else null;
-    defer if (old_font) |f| {
-        _ = win32.SelectObject(mem, f);
-    };
-    _ = win32.SetBkMode(mem, win32.TRANSPARENT);
     fillGdi(mem, client, colors.bar);
-    draw(window, hwnd, .{ .gdi = .{ .hdc = mem, .glyph_font = window.bar.glyphFont() } }, colors);
+    draw(window, hwnd, .{ .gdi = mem }, colors, .{
+        .title = .{ .font = font, .format = null, .across = .left },
+        .glyph = .{ .font = window.bar.glyphFont(), .format = null, .across = .center },
+    });
 }
 
-/// What the bar is drawn on: its layer, or a DC with GDI, which has the
-/// title font selected. GDI's corners are square.
-const Canvas = union(enum) {
-    gdi: struct { hdc: win32.HDC, glyph_font: ?win32.HGDIOBJ },
-    layer: struct { painter: Chrome.Painter, formats: Formats },
-
-    fn fill(self: Canvas, r: RECT, color: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| fillGdi(gdi.hdc, r, color),
-            .layer => |layer| layer.painter.fill(r, color),
-        }
-    }
-
-    /// The bar with nothing on it in `r`: `bar`, its colour, or what is
-    /// behind it.
-    fn erase(self: Canvas, r: RECT, bar: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| fillGdi(gdi.hdc, r, bar),
-            .layer => |layer| layer.painter.erase(r),
-        }
-    }
-
-    /// `r` with round corners.
-    fn round(self: Canvas, r: RECT, radius: i32, color: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| fillGdi(gdi.hdc, r, color),
-            .layer => |layer| layer.painter.round(r, radius, color),
-        }
-    }
-
-    /// A tab, which stands on the bar's bottom edge: only its upper corners
-    /// are round, the lower ones drawn below the edge.
-    fn tab(self: Canvas, r: RECT, radius: i32, color: win32.COLORREF) void {
-        var whole = r;
-        if (self == .layer) whole.bottom += radius;
-        self.round(whole, radius, color);
-    }
-
-    fn mark(self: Canvas, r: RECT, color: TabColor, back: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| drawMark(gdi.hdc, r, color, back),
-            .layer => |layer| {
-                const rgb = color.rgb();
-                layer.painter.disc(r, win32.rgb(rgb[0], rgb[1], rgb[2]));
-            },
-        }
-    }
-
-    /// A title, cut short with an ellipsis where it does not fit.
-    fn title(self: Canvas, text: []const u16, r: RECT, color: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| {
-                var box = r;
-                _ = win32.SetTextColor(gdi.hdc, color);
-                _ = win32.DrawTextW(gdi.hdc, text.ptr, @intCast(text.len), &box, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_END_ELLIPSIS | win32.DT_NOPREFIX);
-            },
-            .layer => |layer| layer.painter.text(text, r, layer.formats.title, color),
-        }
-    }
-
-    /// The one character `text` centred in `r` in the bar's glyph font
-    /// (`Bar.glyphFont`), the title font selected again after.
-    fn glyph(self: Canvas, text: [*:0]const u16, r: RECT, color: win32.COLORREF) void {
-        switch (self) {
-            .gdi => |gdi| {
-                const old = if (gdi.glyph_font) |f| win32.SelectObject(gdi.hdc, f) else null;
-                defer if (old) |f| {
-                    _ = win32.SelectObject(gdi.hdc, f);
-                };
-                var box = r;
-                _ = win32.SetTextColor(gdi.hdc, color);
-                _ = win32.DrawTextW(gdi.hdc, text, 1, &box, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_CENTER | win32.DT_NOPREFIX);
-            },
-            .layer => |layer| layer.painter.text(text[0..1], r, layer.formats.glyph, color),
-        }
-    }
+/// The bar's fonts: its titles', and its glyphs' (`Bar.glyphFont`).
+const Faces = struct {
+    title: Canvas.Face,
+    glyph: Canvas.Face,
 };
 
 /// Draw the bar on `canvas`, which has nothing but its background yet: the
 /// tabs, the dragged one last, and the "+" button.
-fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors) void {
+fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces: Faces) void {
     const l = layoutOf(window, hwnd);
 
     // A dragged tab is drawn last, over the others, under the pointer;
@@ -1269,12 +1200,12 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors) void 
             .tab
         else
             .none;
-        drawTab(window, canvas, l, t, l.tabRect(index), index == window.selected, hover, colors);
+        drawTab(window, canvas, l, t, l.tabRect(index), index == window.selected, hover, colors, faces);
     }
     if (drag) |d| {
         const left = l.dragLeft(d.grab.x, d.pointer.x);
         const r: RECT = .{ .left = left, .top = 0, .right = left + l.tab, .bottom = l.m.height };
-        drawTab(window, canvas, l, window.tabs.items[d.index], r, d.index == window.selected, .tab, colors);
+        drawTab(window, canvas, l, window.tabs.items[d.index], r, d.index == window.selected, .tab, colors, faces);
     }
 
     // Where a tab held over this bar from another window's would go.
@@ -1284,7 +1215,7 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors) void 
     const plus = l.plusRect();
     canvas.erase(plus, colors.bar);
     if (window.bar.hover == .plus) canvas.round(plus, l.m.box_round, colors.hover);
-    canvas.glyph(L("+"), plus, colors.text);
+    canvas.text(L("+")[0..1], plus, faces.glyph, colors.text);
 }
 
 /// What of a tab the pointer is over, for its highlight.
@@ -1301,11 +1232,24 @@ fn drawTab(
     shown: bool,
     hover: Hover,
     colors: Colors,
+    faces: Faces,
 ) void {
     if (r.right <= 0 or r.left >= l.width) return;
     const back = if (shown) colors.shown else if (hover != .none) colors.hover else colors.bar;
-    if (shown or hover != .none) canvas.tab(r, l.m.tab_round, back);
-    if (t.color) |color| canvas.mark(markIn(l.m, r), color, back);
+    if (shown or hover != .none) {
+        // It stands on the bar's bottom edge: only its upper corners are
+        // round, the lower ones drawn below the edge.
+        var whole = r;
+        if (canvas == .layer) whole.bottom += l.m.tab_round;
+        canvas.round(whole, l.m.tab_round, back);
+    }
+    if (t.color) |color| switch (canvas) {
+        .gdi => |hdc| drawMark(hdc, markIn(l.m, r), color, back),
+        .layer => |painter| {
+            const rgb = color.rgb();
+            painter.disc(markIn(l.m, r), win32.rgb(rgb[0], rgb[1], rgb[2]));
+        },
+    };
 
     const close = closeIn(l.m, r);
     const alloc = window.app.core_app.alloc;
@@ -1313,11 +1257,11 @@ fn drawTab(
     defer if (title) |w| alloc.free(w);
     if (title) |w| {
         Chrome.oneLine(w);
-        canvas.title(w, labelIn(l.m, r, t.color != null), if (shown) colors.text else colors.dim);
+        canvas.text(w, labelIn(l.m, r, t.color != null), faces.title, if (shown) colors.text else colors.dim);
     }
 
     if (hover == .close) canvas.round(close, l.m.box_round, colors.shown);
-    canvas.glyph(L("\u{00D7}"), close, colors.dim);
+    canvas.text(L("\u{00D7}")[0..1], close, faces.glyph, colors.dim);
 }
 
 /// The most pixels across a tab's colour mark is drawn: past any scale
@@ -1347,12 +1291,6 @@ pub fn drawMark(hdc: win32.HDC, r: RECT, color: TabColor, back: win32.COLORREF) 
     const side: i32 = @intCast(size);
     const header = Dib.headerOf(side, side);
     _ = win32.StretchDIBits(hdc, r.left, r.top, side, side, 0, 0, side, side, &pixels, &header, win32.DIB_RGB_COLORS, win32.SRCCOPY);
-}
-
-fn fillGdi(hdc: win32.HDC, r: RECT, color: win32.COLORREF) void {
-    const brush = win32.CreateSolidBrush(color) orelse return;
-    defer _ = win32.DeleteObject(brush);
-    _ = win32.FillRect(hdc, &r, brush);
 }
 
 /// The bar's sizes at a DPI, from their values at 96 DPI.
