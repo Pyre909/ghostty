@@ -49,6 +49,7 @@ const RenderWindow = @import("RenderWindow.zig");
 const FrameColors = @import("FrameColors.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const MenuMode = @import("MenuMode.zig");
+const MessageDialog = @import("MessageDialog.zig");
 const TabOverview = @import("TabOverview.zig");
 const BellBadge = @import("BellBadge.zig");
 const About = @import("About.zig");
@@ -316,6 +317,11 @@ title_prompt: TitleDialog.Prompt,
 /// terminals, while it is open (`ClipboardDialog.ask`), whose title bar
 /// `applyTheme` gives the frame's mode.
 clipboard_prompt: ?win32.HWND,
+
+/// The dark question or message over the window, while one is open, and
+/// through it those under it (`MessageDialog`), which `applyTheme` gives
+/// the frame's mode.
+message: ?*MessageDialog = null,
 
 /// The window's command palette, open or not (`CommandPalette`).
 palette: CommandPalette.Palette,
@@ -4441,6 +4447,20 @@ pub fn frameDark(
     };
 }
 
+/// The colours a frame's title bar is to have now: null for the system's,
+/// as under a contrast theme.
+fn colorsAsked(app: *const App) ?FrameColors {
+    if (SystemColors.contrast() != null) return null;
+    return FrameColors.of(&app.config, app.window_theme_override);
+}
+
+/// Whether a frame is to be dark now (`applyTheme`): by its own colours,
+/// or by `frameDark`.
+pub fn nextDark(app: *const App) bool {
+    if (colorsAsked(app)) |colors| return colors.dark();
+    return frameDark(&app.config, app.system_scheme, app.window_theme_override);
+}
+
 /// Give the frame the title bar `window-theme` asks for: under `ghostty`
 /// its colours (`FrameColors`) and the mode they ask for, else, and under
 /// a contrast theme, the system's colours in the mode `frameDark` asks
@@ -4454,8 +4474,8 @@ pub fn applyTheme(self: *Window) void {
         Mica.apply(self);
         self.syncCaption();
     }
-    const colors = if (SystemColors.contrast() == null) FrameColors.of(&self.app.config, self.app.window_theme_override) else null;
-    const dark = if (colors) |c| c.dark() else frameDark(&self.app.config, self.app.system_scheme, self.app.window_theme_override);
+    const colors = colorsAsked(self.app);
+    const dark = nextDark(self.app);
     MenuMode.follow(dark and SystemColors.contrast() == null);
     const recolor = !std.meta.eql(colors, self.frame_colors) and
         setCaptionColors(self.hwnd, asShown(colors, self.caption_active));
@@ -4485,14 +4505,15 @@ pub fn applyTheme(self: *Window) void {
 }
 
 /// Every control of the frame is drawn again, its palette and its tab
-/// overview too, and its title prompt and Kitty clipboard prompt, if they
-/// are open, as a colour they are drawn in changed.
+/// overview too, and its title prompt, Kitty clipboard prompt and dark
+/// questions, if they are open, as a colour they are drawn in changed.
 pub fn invalidateControls(self: *Window) void {
     self.invalidateChrome();
     CommandPalette.invalidate(self);
     TabOverview.invalidate(self);
     TitleDialog.followWindow(self);
     if (self.clipboard_prompt) |prompt| ClipboardDialog.followWindow(prompt);
+    MessageDialog.followWindow(self);
 }
 
 /// For tests: how many times a frame's child windows were drawn again

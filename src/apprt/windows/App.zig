@@ -19784,6 +19784,799 @@ test "win32: the menus are dark in a dark window" {
     }
 }
 
+/// For tests: the dark question that is open (`MessageDialog.test_run`),
+/// as the test found it, and what the user does.
+const TestQuestion = struct {
+    const MessageDialog = @import("MessageDialog.zig");
+
+    extern "user32" fn GetDlgCtrlID(win32.HWND) callconv(.winapi) c_int;
+    const BM_CLICK: win32.UINT = 0x00F5;
+
+    var app: *App = undefined;
+    var window: ?*Window = null;
+    /// What the user does, given the dialog.
+    var act: *const fn (win32.HWND) anyerror!void = undefined;
+    var times: usize = 0;
+    var failed: ?anyerror = null;
+
+    var owner: ?win32.HWND = null;
+    var caption: [64:0]u16 = undefined;
+    var text: [512:0]u16 = undefined;
+    /// The buttons' ids and labels, from the left.
+    var ids: [2]u16 = undefined;
+    var labels: [2][64:0]u16 = undefined;
+    var count: usize = 0;
+
+    fn reset(to: *App, over: ?*Window, does: *const fn (win32.HWND) anyerror!void) void {
+        app = to;
+        window = over;
+        act = does;
+        times = 0;
+        failed = null;
+        count = 0;
+    }
+
+    fn run(dialog: win32.HWND) void {
+        times += 1;
+        look(dialog) catch |err| {
+            failed = err;
+        };
+    }
+
+    fn look(dialog: win32.HWND) !void {
+        owner = win32.GetWindow(dialog, win32.GW_OWNER);
+        _ = win32.GetWindowTextW(dialog, &caption, caption.len + 1);
+        // By the id its text has in Windows' message box.
+        _ = win32.GetWindowTextW(win32.GetDlgItem(dialog, 0xffff).?, &text, text.len + 1);
+        if (window) |w| try std.testing.expectEqual(dialog, w.message.?.hwnd.?);
+        try std.testing.expect(app.prompt_depth > 0);
+        const message = message: {
+            const self: *const MessageDialog = @ptrFromInt(@as(usize, @bitCast(win32.GetWindowLongPtrW(dialog, win32.GWLP_USERDATA))));
+            break :message self.message;
+        };
+        count = message.buttons.len;
+        for (message.buttons, 0..) |button, i| {
+            ids[i] = button.id;
+            _ = win32.GetWindowTextW(win32.GetDlgItem(dialog, button.id).?, &labels[i], labels[i].len + 1);
+        }
+        try act(dialog);
+    }
+
+    fn says(at: *const [64:0]u16, what: [:0]const u16) !void {
+        try std.testing.expectEqualSlices(u16, what, std.mem.sliceTo(at, 0));
+    }
+
+    /// `vk` pressed in the control `id`, as the dialog's loop gives it.
+    fn key(dialog: win32.HWND, id: c_int, vk: win32.WPARAM) !void {
+        for ([_]win32.UINT{ win32.WM_KEYDOWN, win32.WM_KEYUP }) |msg| {
+            var m: win32.MSG = std.mem.zeroes(win32.MSG);
+            m.hwnd = win32.GetDlgItem(dialog, id).?;
+            m.message = msg;
+            m.wParam = vk;
+            if (!win32.IsDialogMessageW(dialog, &m).toBool()) return error.TestUnexpectedResult;
+        }
+    }
+
+    fn enter(dialog: win32.HWND) !void {
+        try key(dialog, TestQuestion.GetDlgCtrlID(win32.GetFocus().?), win32.VK_RETURN);
+    }
+    fn escape(dialog: win32.HWND) !void {
+        try key(dialog, TestQuestion.GetDlgCtrlID(win32.GetFocus().?), win32.VK_ESCAPE);
+    }
+    fn close(dialog: win32.HWND) !void {
+        _ = win32.SendMessageW(dialog, win32.WM_CLOSE, 0, 0);
+    }
+    fn first(dialog: win32.HWND) !void {
+        _ = win32.SendMessageW(win32.GetDlgItem(dialog, ids[0]).?, TestQuestion.BM_CLICK, 0, 0);
+    }
+    fn last(dialog: win32.HWND) !void {
+        _ = win32.SendMessageW(win32.GetDlgItem(dialog, ids[count - 1]).?, TestQuestion.BM_CLICK, 0, 0);
+    }
+    /// Nothing: the loop ended, as by WM_QUIT.
+    fn nothing(_: win32.HWND) !void {}
+};
+
+const Q = TestQuestion;
+
+test "win32: a question over a dark window is our own dialog, answered as a message box is" {
+    const alloc = std.testing.allocator;
+    const W = std.unicode.utf8ToUtf16LeStringLiteral;
+    const MessageDialog = @import("MessageDialog.zig");
+    const dialog = @import("dialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+    const text = L("It goes.\n\nFor good.");
+
+    const Kind = enum { ok, cancel, retry, notice };
+    const cases = [_]struct { act: *const fn (win32.HWND) anyerror!void, wants: [4]bool }{
+        // Whether the answer is the first button's: with OK for the
+        // default button, with Cancel, with Retry.
+        .{ .act = &Q.enter, .wants = .{ true, false, true, true } },
+        .{ .act = &Q.escape, .wants = .{ false, false, false, true } },
+        .{ .act = &Q.close, .wants = .{ false, false, false, true } },
+        .{ .act = &Q.first, .wants = .{ true, true, true, true } },
+        .{ .act = &Q.last, .wants = .{ false, false, false, true } },
+        .{ .act = &Q.nothing, .wants = .{ false, false, false, true } },
+    };
+    for (cases, 0..) |case, n| {
+        for (std.enums.values(Kind), &case.wants) |kind, want| {
+            errdefer std.debug.print("case {d}, {t}\n", .{ n, kind });
+            Q.reset(&app, window, case.act);
+            MessageDialog.test_beeps = 0;
+            const got = switch (kind) {
+                .ok => confirm(&app, window.hwnd, text, .ok),
+                .cancel => confirm(&app, window.hwnd, text, .cancel),
+                .retry => retry(&app, window.hwnd, text),
+                .notice => got: {
+                    notice(&app, window.hwnd, text);
+                    break :got true;
+                },
+            };
+            if (Q.failed) |err| return err;
+            try std.testing.expectEqual(1, Q.times);
+            try std.testing.expectEqual(want, got);
+            try std.testing.expectEqual(null, window.message);
+            try std.testing.expectEqual(1, MessageDialog.test_beeps);
+            try std.testing.expectEqual(@as(?win32.HWND, window.hwnd), Q.owner);
+            try Q.says(&Q.caption, W("Ghostty"));
+            try std.testing.expectEqualSlices(u16, std.mem.span(text), std.mem.sliceTo(&Q.text, 0));
+            try std.testing.expectEqual(@as(usize, if (kind == .notice) 1 else 2), Q.count);
+            try Q.says(&Q.labels[0], if (kind == .retry) W("&Retry") else W("OK"));
+            if (kind != .notice) try Q.says(&Q.labels[1], W("Cancel"));
+        }
+    }
+
+    // Windows' own box where that is what fits, or all there is: over a
+    // light window, under a contrast theme, for a question of others'
+    // buttons, or if ours cannot be made.
+    const show = struct {
+        fn show(to: *App, over: ?win32.HWND, buttons: win32.UINT) !?c_int {
+            Q.times = 0;
+            to.beginPrompt(over);
+            defer to.endPrompt();
+            const answer = MessageDialog.box(to, over, L("Ghostty"), L("It goes."), buttons, win32.MB_ICONINFORMATION);
+            if (Q.failed) |err| return err;
+            try std.testing.expectEqual(answer != null, Q.times == 1);
+            return answer;
+        }
+    }.show;
+    Q.reset(&app, window, &Q.enter);
+    MessageDialog.test_beeps = 0;
+    try std.testing.expectEqual(win32.IDOK, try show(&app, window.hwnd, win32.MB_OK));
+    try std.testing.expectEqual(1, MessageDialog.test_beeps);
+    try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_YESNO));
+    MessageDialog.test_fail = true;
+    try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_OK));
+    MessageDialog.test_fail = false;
+    try std.testing.expectEqual(null, window.message);
+    SystemColors.test_contrast = SystemColors.test_contrasts[0];
+    SystemColors.forget();
+    try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_OK));
+    SystemColors.test_contrast = null;
+    SystemColors.forget();
+
+    // One of no window goes by the mode a window would open in.
+    Q.window = null;
+    try std.testing.expectEqual(win32.IDOK, try show(&app, null, win32.MB_OK));
+    app.window_theme_override = .light;
+    try std.testing.expectEqual(null, try show(&app, null, win32.MB_OK));
+    window.applyTheme();
+    try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_OK));
+    // And asked there, the box of Windows' own.
+    dialog.test_message_box = &TestDecline.box;
+    defer dialog.test_message_box = null;
+    try std.testing.expect(!confirm(&app, window.hwnd, text, .ok));
+    try std.testing.expectEqual(0, Q.times);
+}
+
+test "win32: a dark question's link opens, its text is copied, and one asked over a title prompt or another is its window's too" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    const clipboard = @import("clipboard.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{pane});
+    window.tab().focused = pane;
+    const saved = try clipboard.TestSaved.save(pane.hwnd);
+    defer saved.restore(pane.hwnd);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+    var keyboard: [256]u8 = undefined;
+    _ = win32.GetKeyboardState(&keyboard);
+    defer _ = win32.SetKeyboardState(&keyboard);
+
+    const seen = struct {
+        var opened: usize = 0;
+        var opened_url: []const u8 = "";
+        var over: *Window = undefined;
+        var below: ?*MessageDialog = null;
+
+        fn open(url: []const u8) void {
+            opened += 1;
+            opened_url = url;
+        }
+
+        fn ask(dialog: win32.HWND) !void {
+            const link = win32.GetDlgItem(dialog, MessageDialog.link_id).?;
+            _ = win32.SendMessageW(link, TestQuestion.BM_CLICK, 0, 0);
+            try std.testing.expectEqual(1, opened);
+            _ = win32.SetFocus(link);
+            try Q.key(dialog, MessageDialog.link_id, win32.VK_RETURN);
+            try std.testing.expectEqual(2, opened);
+            try Q.key(dialog, MessageDialog.link_id, win32.VK_SPACE);
+            try std.testing.expectEqual(3, opened);
+            // Still open, as none of these is an answer.
+            try std.testing.expectEqual(@as(?*MessageDialog, over.message), Q.app.windows.items[0].message);
+            try std.testing.expect(win32.GetFocus().? == link);
+
+            // Ctrl+C in any of its controls, and C alone nothing.
+            for ([_]c_int{ MessageDialog.link_id, 100, win32.IDCANCEL }, 0..) |id, i| {
+                try clipboard.writeClipboard(std.testing.allocator, dialog, .text("before"));
+                try Q.key(dialog, id, 'C');
+                try expectCopied(dialog, "before");
+                var keys: [256]u8 = @splat(0);
+                keys[win32.VK_CONTROL] = 0x80;
+                _ = win32.SetKeyboardState(&keys);
+                try Q.key(dialog, id, 'C');
+                keys[win32.VK_CONTROL] = 0;
+                _ = win32.SetKeyboardState(&keys);
+                errdefer std.debug.print("control {d}\n", .{i});
+                try expectCopied(dialog, "---------------------------\r\nGhostty\r\n---------------------------\r\n" ++
+                    "An update\r\nOne.\r\nTwo.\r\nhttps://example.com/notes\r\n" ++
+                    "---------------------------\r\nInstall   Later   \r\n---------------------------\r\n");
+            }
+            _ = win32.SendMessageW(win32.GetDlgItem(dialog, 100).?, TestQuestion.BM_CLICK, 0, 0);
+        }
+
+        fn expectCopied(dialog: win32.HWND, want: []const u8) !void {
+            const got = (try clipboard.readClipboardText(std.testing.allocator, dialog)) orelse return error.TestUnexpectedResult;
+            defer std.testing.allocator.free(got);
+            try std.testing.expectEqualStrings(want, got);
+        }
+
+        /// Another asked while one is open: both are the window's.
+        fn nested(dialog: win32.HWND) !void {
+            below = over.message;
+            Q.act = &inner;
+            try std.testing.expect(!confirm(Q.app, over.hwnd, L("Another?"), .ok));
+            try std.testing.expectEqual(dialog, over.message.?.hwnd.?);
+        }
+
+        fn inner(dialog: win32.HWND) !void {
+            try std.testing.expect(over.message.? != below.?);
+            try std.testing.expectEqual(below, over.message.?.below);
+            over.app.window_theme_override = .light;
+            over.applyTheme();
+            defer {
+                over.app.window_theme_override = .dark;
+                over.applyTheme();
+            }
+            try std.testing.expect(!over.message.?.look.dark and !below.?.look.dark);
+            // Asked beside another, Enter is Cancel's.
+            try Q.enter(dialog);
+        }
+    };
+    seen.over = window;
+
+    Q.reset(&app, window, &seen.ask);
+    app.beginPrompt(window.hwnd);
+    const answer = MessageDialog.show(&app, window.hwnd, &.{
+        .caption = L("Ghostty"),
+        .icon = .app,
+        .heading = L("An update"),
+        .text = L("One.\nTwo."),
+        .link = .{ .words = "Release notes", .url = "https://example.com/notes", .open = &seen.open },
+        .buttons = &.{ .{ .id = 100, .words = "&Install" }, .{ .id = win32.IDCANCEL, .words = "Later" } },
+        .default = 100,
+        .cancel = win32.IDCANCEL,
+    });
+    app.endPrompt();
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(100, answer);
+    try std.testing.expectEqualStrings("https://example.com/notes", seen.opened_url);
+
+    Q.reset(&app, window, &seen.nested);
+    try std.testing.expect(!confirm(&app, window.hwnd, L("It goes."), .ok));
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(2, Q.times);
+    try std.testing.expectEqual(null, window.message);
+
+    const title = try testPrompt(&app, pane, .surface);
+    defer TitleDialog.close(window);
+    Q.reset(&app, window, &Q.enter);
+    try std.testing.expect(confirm(&app, pane.hwnd, L("It goes."), .ok));
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(1, Q.times);
+    try std.testing.expectEqual(@as(?win32.HWND, title), Q.owner);
+}
+
+test "win32: a dark question is as large as what it says" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+
+    const seen = struct {
+        fn measured(control: win32.HWND, font: win32.HGDIOBJ, text: win32.LPCWSTR, width: i32, format: win32.UINT) !win32.RECT {
+            const dc = win32.GetDC(control) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(control, dc);
+            const old = win32.SelectObject(dc, font);
+            defer _ = win32.SelectObject(dc, old.?);
+            var r: win32.RECT = .{ .left = 0, .top = 0, .right = width, .bottom = 0 };
+            _ = win32.DrawTextW(dc, text, -1, &r, format | win32.DT_CALCRECT);
+            return r;
+        }
+
+        fn fits(dialog: win32.HWND) !void {
+            const message = Q.app.windows.items[0].message.?.message;
+            var client: win32.RECT = undefined;
+            _ = win32.GetClientRect(dialog, &client);
+            var bottom: i32 = 0;
+            var before: ?win32.RECT = null;
+            var next = win32.GetWindow(dialog, win32.GW_CHILD);
+            while (next) |control| : (next = win32.GetWindow(control, win32.GW_HWNDNEXT)) {
+                const id = TestQuestion.GetDlgCtrlID(control);
+                errdefer std.debug.print("control {d}\n", .{id});
+                var r: win32.RECT = undefined;
+                _ = win32.GetWindowRect(control, &r);
+                var corners = [2]win32.POINT{ .{ .x = r.left, .y = r.top }, .{ .x = r.right, .y = r.bottom } };
+                for (&corners) |*p| _ = win32.ScreenToClient(dialog, p);
+                const at: win32.RECT = .{ .left = corners[0].x, .top = corners[0].y, .right = corners[1].x, .bottom = corners[1].y };
+                errdefer std.debug.print("at {any} in {any}\n", .{ at, client });
+                // In the dialog, with a margin, and over no other.
+                try std.testing.expect(at.left > 4 and at.top > 4 and at.right < client.right - 4 and at.bottom < client.bottom - 4);
+                if (before) |b| try std.testing.expect(at.left >= b.right or at.top >= b.bottom);
+                before = at;
+                bottom = @max(bottom, at.bottom);
+
+                const font: win32.HGDIOBJ = @ptrFromInt(@as(usize, @bitCast(win32.SendMessageW(control, win32.WM_GETFONT, 0, 0))));
+                const width = at.right - at.left;
+                const height = at.bottom - at.top;
+                switch (id) {
+                    MessageDialog.icon_id => {
+                        const size = win32.GetSystemMetricsForDpi(win32.SM_CXICON, win32.GetDpiForWindow(dialog));
+                        errdefer std.debug.print("an icon of {d}\n", .{size});
+                        try std.testing.expect(width >= size and height >= size);
+                    },
+                    MessageDialog.heading_id => {
+                        const large = MessageDialog.headingFont(@intCast(win32.GetDpiForWindow(dialog))).?;
+                        defer _ = win32.DeleteObject(large);
+                        const need = try measured(control, large, message.heading.?, 0, win32.DT_SINGLELINE | win32.DT_NOPREFIX);
+                        errdefer std.debug.print("a heading of {any}\n", .{need});
+                        try std.testing.expect(width >= need.right and height >= need.bottom);
+                    },
+                    MessageDialog.text_id => {
+                        const need = try measured(control, font, message.text, width, MessageDialog.text_format);
+                        errdefer std.debug.print("a text of {any}\n", .{need});
+                        try std.testing.expect(width >= need.right and height >= need.bottom);
+                    },
+                    else => {
+                        var words: [64]u16 = undefined;
+                        const len = win32.GetWindowTextW(control, &words, words.len);
+                        try std.testing.expect(len > 0);
+                        const need = try measured(control, font, @ptrCast(&words), 0, win32.DT_SINGLELINE);
+                        errdefer std.debug.print("a label of {any}\n", .{need});
+                        const beside: i32 = if (id == MessageDialog.link_id) 0 else 8;
+                        try std.testing.expect(width >= need.right + beside and height >= need.bottom);
+                    },
+                }
+            }
+            // No empty stretch under the buttons.
+            try std.testing.expect(client.bottom - bottom < 40);
+        }
+    };
+    for ([_]struct { []const u8, usize }{
+        .{ "Short.", 1 },
+        .{ "Close Window?\n\nAll terminal sessions in this window will be terminated.", 1 },
+        .{ "word ", 60 },
+        .{ "x", 400 },
+        .{ "\tTabs\there\nand\tthere", 1 },
+        .{ "theme: a line of a config's error\n", 20 },
+        .{ "word ", 240 },
+    }, 0..) |case, i| {
+        var utf8: std.ArrayList(u8) = .empty;
+        defer utf8.deinit(alloc);
+        for (0..case[1]) |_| try utf8.appendSlice(alloc, case[0]);
+        const text = try std.unicode.utf8ToUtf16LeAllocZ(alloc, utf8.items);
+        defer alloc.free(text);
+        for ([_]?win32.LPCWSTR{ null, L("An update is available") }) |heading| {
+            errdefer std.debug.print("text {d}, heading {}\n", .{ i, heading != null });
+            Q.reset(&app, window, &seen.fits);
+            app.beginPrompt(window.hwnd);
+            defer app.endPrompt();
+            _ = MessageDialog.show(&app, window.hwnd, &.{
+                .caption = L("Ghostty"),
+                .icon = .warning,
+                .heading = heading,
+                .text = text,
+                .link = if (heading != null) .{ .words = "Release notes", .url = "", .open = undefined } else null,
+                .buttons = &.{ .{ .id = 100, .words = "Open Release Page of this one" }, .{ .id = win32.IDCANCEL, .words = "Later" } },
+                .default = 100,
+                .cancel = win32.IDCANCEL,
+            });
+            if (Q.failed) |err| return err;
+            try std.testing.expectEqual(1, Q.times);
+        }
+    }
+}
+
+test "win32: a dark question's text still fits on a monitor of another scale" {
+    // The dialog is made for the scale of its owner's monitor, and Windows
+    // scales it on another by the ratio of the two, in which its font's
+    // letters and lines are not.
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    const scales = [_]i32{ 96, 120, 144, 168, 192, 216, 240, 288, 384 };
+    for ([_]struct { []const u8, usize }{
+        .{ "Short.", 1 },
+        .{ "Close Window?\n\nAll terminal sessions in this window will be terminated.", 1 },
+        .{ "One.\nTwo.\nThree.", 1 },
+        .{ "word ", 60 },
+        .{ "theme: a line of a config's error\n", 20 },
+    }, 0..) |case, n| {
+        var utf8: std.ArrayList(u8) = .empty;
+        defer utf8.deinit(alloc);
+        for (0..case[1]) |_| try utf8.appendSlice(alloc, case[0]);
+        const text = try std.unicode.utf8ToUtf16LeAllocZ(alloc, utf8.items);
+        defer alloc.free(text);
+        const message: MessageDialog.Message = .{
+            .caption = L("Ghostty"),
+            .icon = .warning,
+            .text = text,
+            .buttons = &.{},
+            .default = win32.IDOK,
+            .cancel = win32.IDOK,
+        };
+        const dialog: MessageDialog = .{ .app = undefined, .message = &message, .window = null, .answer = 0 };
+        for (scales) |from| {
+            var items: [MessageDialog.max_items]TitleDialog.Item = undefined;
+            const spec = dialog.layout(from, &items) orelse return error.TestUnexpectedResult;
+            const item = for (spec.items) |item| {
+                if (item.id == MessageDialog.text_id) break item;
+            } else return error.TestUnexpectedResult;
+            const made: win32.SIZE = made: {
+                var units = MessageDialog.Units.init(from) orelse return error.TestUnexpectedResult;
+                defer units.deinit();
+                break :made .{ .cx = @divTrunc(item.cx * units.x, 4), .cy = @divTrunc(item.cy * units.y, 8) };
+            };
+            for (scales) |to| {
+                errdefer std.debug.print("text {d}, from {d} to {d}\n", .{ n, from, to });
+                const width = @divTrunc(made.cx * to, from);
+                const height = @divTrunc(made.cy * to, from);
+                var units = MessageDialog.Units.init(to) orelse return error.TestUnexpectedResult;
+                defer units.deinit();
+                _ = win32.SelectObject(units.dc, units.font);
+                var r: win32.RECT = .{ .left = 0, .top = 0, .right = width, .bottom = 0 };
+                _ = win32.DrawTextW(units.dc, text.ptr, -1, &r, MessageDialog.text_format | win32.DT_CALCRECT);
+                errdefer std.debug.print("{d}x{d} for {any}\n", .{ width, height, r });
+                try std.testing.expect(r.right <= width and r.bottom <= height);
+            }
+        }
+    }
+}
+
+test "win32: a dark question is drawn in its window's mode, and leaves no GDI object behind" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+
+    const seen = struct {
+        const WM_CHANGEUISTATE: win32.UINT = 0x0127;
+        const UIS_CLEAR: win32.WPARAM = 2;
+        const UISF_HIDEFOCUS: win32.WPARAM = 1;
+
+        fn drawn(dialog: win32.HWND) !void {
+            _ = win32.ShowWindow(dialog, win32.SW_SHOWNA);
+            const link = win32.GetDlgItem(dialog, MessageDialog.link_id).?;
+            const dark: SearchBar.Colors = .of(true);
+            const steps = [_]struct { mode: apprt.action.WindowTheme, contrast: ?SystemColors.Contrast = null }{
+                .{ .mode = .dark },
+                .{ .mode = .light },
+                .{ .mode = .dark },
+                .{ .mode = .dark, .contrast = SystemColors.test_contrasts[0] },
+                .{ .mode = .dark },
+            };
+            for (steps, 0..) |step, n| {
+                errdefer std.debug.print("step {d}\n", .{n});
+                if (n > 0) {
+                    _ = win32.UpdateWindow(dialog);
+                    Q.app.window_theme_override = step.mode;
+                    Q.window.?.applyTheme();
+                    SystemColors.test_contrast = step.contrast;
+                    _ = win32.SendMessageW(Q.window.?.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+                    // All of it is to be drawn again.
+                    var update: win32.RECT = undefined;
+                    try std.testing.expect(win32.GetUpdateRect(dialog, &update, .FALSE).toBool());
+                    try std.testing.expectEqual(try clientRect(dialog), update);
+                }
+                const is_dark = step.mode == .dark and step.contrast == null;
+                const ground = if (is_dark) dark.bar else win32.GetSysColor(win32.COLOR_BTNFACE);
+                const ink = if (is_dark) dark.text else win32.GetSysColor(win32.COLOR_BTNTEXT);
+                const body = try Printed.shownBy(dialog);
+                defer body.deinit();
+                try std.testing.expectEqual(ground, body.at(1, 1));
+                try std.testing.expectEqual(ground, body.at(body.width - 2, body.height - 2));
+
+                const icon = try Printed.shownBy(win32.GetDlgItem(dialog, MessageDialog.icon_id).?);
+                defer icon.deinit();
+                try std.testing.expectEqual(ground, icon.at(icon.width - 1, icon.height - 1));
+                const inked = icon.inked(ground);
+                const size = win32.GetSystemMetricsForDpi(win32.SM_CXICON, win32.GetDpiForWindow(dialog));
+                try std.testing.expect(inked.right - inked.left > @divTrunc(size, 2) and inked.right <= size);
+
+                for ([_]struct { c_int, win32.COLORREF }{
+                    .{ MessageDialog.heading_id, SystemColors.on(ground, ink) },
+                    .{ MessageDialog.text_id, ink },
+                    .{ MessageDialog.link_id, SystemColors.on(ground, SystemColors.accent().on(is_dark).text) },
+                }) |part| {
+                    errdefer std.debug.print("control {d}\n", .{part[0]});
+                    const shown_part = try Printed.shownBy(win32.GetDlgItem(dialog, part[0]).?);
+                    defer shown_part.deinit();
+                    try shown_part.expectBetween(try clientRect(win32.GetDlgItem(dialog, part[0]).?), ground, part[1]);
+                }
+
+                // The link has a line under it, and a frame only while it
+                // has the focus and the keyboard is used.
+                _ = win32.SendMessageW(dialog, WM_CHANGEUISTATE, UIS_CLEAR | (UISF_HIDEFOCUS << 16), 0);
+                for ([_]c_int{ MessageDialog.link_id, 100 }) |id| {
+                    _ = win32.SetFocus(win32.GetDlgItem(dialog, id));
+                    _ = win32.InvalidateRect(link, null, .FALSE);
+                    const shown_link = try Printed.shownBy(link);
+                    defer shown_link.deinit();
+                    var top: i32 = 0;
+                    var longest: i32 = 0;
+                    var y: i32 = 0;
+                    while (y < shown_link.height - 1) : (y += 1) {
+                        var x: i32 = 0;
+                        var inks: i32 = 0;
+                        while (x < shown_link.width) : (x += 1) {
+                            if (shown_link.at(x, y) != ground) inks += 1;
+                        }
+                        if (y == 0) top = inks else longest = @max(longest, inks);
+                    }
+                    errdefer std.debug.print("focus {d}: {d} above, {d} at most, of {d}\n", .{ id, top, longest, shown_link.width });
+                    try std.testing.expectEqual(id == MessageDialog.link_id, top > @divTrunc(shown_link.width, 4));
+                    try std.testing.expect(longest > @divTrunc(shown_link.width * 3, 4));
+                }
+            }
+            // The accent colour changes alone.
+            defer SystemColors.test_accent = SystemColors.test_default;
+            SystemColors.test_accent.on_dark.text = win32.rgb(0x20, 0xff, 0x20);
+            _ = win32.SendMessageW(Q.window.?.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+            const shown_link = try Printed.shownBy(link);
+            defer shown_link.deinit();
+            try shown_link.expectBetween(try clientRect(link), dark.bar, win32.rgb(0x20, 0xff, 0x20));
+        }
+    };
+    var before: win32.DWORD = 0;
+    const rounds = 12;
+    for (0..rounds + 2) |n| {
+        // The first ones fill caches of Windows' own.
+        if (n == 2) before = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+        Q.reset(&app, window, &seen.drawn);
+        app.beginPrompt(window.hwnd);
+        defer app.endPrompt();
+        _ = MessageDialog.show(&app, window.hwnd, &.{
+            .caption = L("Ghostty"),
+            .icon = .warning,
+            .heading = L("An update is available"),
+            .text = L("Close Window?\n\nAll terminal sessions in this window will be terminated."),
+            .link = .{ .words = "Release notes", .url = "", .open = undefined },
+            .buttons = &.{ .{ .id = 100, .words = "Install" }, .{ .id = win32.IDCANCEL, .words = "Later" } },
+            .default = 100,
+            .cancel = win32.IDCANCEL,
+        });
+        if (Q.failed) |err| return err;
+        try std.testing.expectEqual(1, Q.times);
+    }
+    const after = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+    errdefer std.debug.print("{d} GDI objects, then {d}\n", .{ before, after });
+    try std.testing.expect(after < before + rounds);
+}
+
+test "win32: a dark question's sign is made for its size, and let go" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+
+    const Sign = struct {
+        const color = win32.rgb(0xd0, 0x20, 0x40);
+        var result: win32.HRESULT = win32.S_OK;
+        var asked: ?struct { ?win32.HINSTANCE, usize, c_int, c_int } = null;
+
+        /// In place of LoadIconWithScaleDown: a square all of one colour.
+        fn load(inst: ?win32.HINSTANCE, name: win32.ResourceW, cx: c_int, cy: c_int, icon: *?win32.HICON) callconv(.winapi) win32.HRESULT {
+            asked = .{ inst, @intFromPtr(name), cx, cy };
+            icon.* = null;
+            if (result < 0) return result;
+            const dib = Dib.init(null, cx, cy) orelse return win32.E_FAIL;
+            defer dib.deinit();
+            @memset(dib.pixels, .{ 0x40, 0x20, 0xd0, 0xff });
+            const zeros: [128 * 128 / 8]u8 = @splat(0);
+            const mask = win32.CreateBitmap(cx, cy, 1, 1, &zeros) orelse return win32.E_FAIL;
+            defer _ = win32.DeleteObject(mask);
+            icon.* = win32.CreateIconIndirect(&.{ .fIcon = .TRUE, .hbmMask = mask, .hbmColor = dib.bitmap });
+            return if (icon.* == null) win32.E_FAIL else win32.S_OK;
+        }
+
+        fn look(dialog: win32.HWND) !void {
+            _ = win32.ShowWindow(dialog, win32.SW_SHOWNA);
+            const control = win32.GetDlgItem(dialog, MessageDialog.icon_id).?;
+            const size = win32.GetSystemMetricsForDpi(win32.SM_CXICON, win32.GetDpiForWindow(dialog));
+            {
+                asked = null;
+                const printed = try Printed.shownBy(control);
+                defer printed.deinit();
+                const inked = printed.inked(SearchBar.Colors.of(true).bar);
+                if (result < 0) {
+                    // An older sign shows instead.
+                    try std.testing.expect(inked.right - inked.left > @divTrunc(size, 2));
+                    try std.testing.expect(printed.at(1, 1) != color);
+                } else {
+                    try std.testing.expectEqual(win32.RECT{ .left = 0, .top = 0, .right = size, .bottom = size }, inked);
+                    var y: i32 = 0;
+                    while (y < size) : (y += 1) {
+                        var x: i32 = 0;
+                        while (x < size) : (x += 1) try std.testing.expectEqual(color, printed.at(x, y));
+                    }
+                }
+            }
+            const message = @as(*const MessageDialog, @ptrFromInt(@as(usize, @bitCast(win32.GetWindowLongPtrW(dialog, win32.GWLP_USERDATA))))).message;
+            const from: ?win32.HINSTANCE, const name: usize = switch (message.icon) {
+                .warning => .{ null, 32515 },
+                .information => .{ null, 32516 },
+                .app => .{ Q.app.hinstance, icon_resource_id },
+            };
+            try std.testing.expectEqual(.{ from, name, size, size }, asked.?);
+
+            const before = win32.GetGuiResources(win32.current_process, win32.GR_USEROBJECTS);
+            for (0..5) |_| {
+                asked = null;
+                _ = win32.InvalidateRect(control, null, .FALSE);
+                _ = win32.UpdateWindow(control);
+                try std.testing.expect(asked != null);
+            }
+            try std.testing.expectEqual(before, win32.GetGuiResources(win32.current_process, win32.GR_USEROBJECTS));
+        }
+    };
+    MessageDialog.test_load_icon = &Sign.load;
+    defer MessageDialog.test_load_icon = null;
+    for ([_]win32.HRESULT{ win32.S_OK, win32.E_FAIL }) |result| {
+        Sign.result = result;
+        for ([_]MessageDialog.Message.Icon{ .warning, .information, .app }) |icon| {
+            errdefer std.debug.print("{t}, answer {d}\n", .{ icon, result });
+            // The test program has no icon of its own to show.
+            if (icon == .app and result < 0) continue;
+            Q.reset(&app, window, &Sign.look);
+            app.beginPrompt(window.hwnd);
+            defer app.endPrompt();
+            _ = MessageDialog.show(&app, window.hwnd, &.{
+                .caption = L("Ghostty"),
+                .icon = icon,
+                .text = L("Close Window?"),
+                .buttons = &.{.{ .id = win32.IDOK, .words = "OK" }},
+                .default = win32.IDOK,
+                .cancel = win32.IDOK,
+            });
+            if (Q.failed) |err| return err;
+            try std.testing.expectEqual(1, Q.times);
+        }
+    }
+}
+
+test "win32: About Ghostty over a dark window is our own dialog" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    TestAbout.reset(&app, window.hwnd);
+    About.test_record = .{ .task_dialog = TestAbout.taskDialog };
+    defer About.test_record = .{};
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+    MessageDialog.test_beeps = 0;
+
+    const seen = struct {
+        fn about(dialog: win32.HWND) !void {
+            var heading: [32:0]u16 = undefined;
+            _ = win32.GetWindowTextW(win32.GetDlgItem(dialog, MessageDialog.heading_id).?, &heading, heading.len + 1);
+            try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"), std.mem.sliceTo(&heading, 0));
+            _ = win32.SendMessageW(win32.GetDlgItem(dialog, MessageDialog.link_id).?, Q.BM_CLICK, 0, 0);
+            try std.testing.expectEqualStrings(About.website, About.test_record.opened.?);
+            try Q.enter(dialog);
+        }
+    };
+    for ([_]apprt.action.WindowTheme{ .dark, .light }) |mode| {
+        app.window_theme_override = mode;
+        window.applyTheme();
+        Q.reset(&app, window, &seen.about);
+        _ = win32.SendMessageW(window.hwnd, win32.WM_SYSCOMMAND, About.about_id, 0);
+        app.createRequested();
+        if (Q.failed) |err| return err;
+        try std.testing.expectEqual(@as(usize, if (mode == .dark) 1 else 0), Q.times);
+        try std.testing.expectEqual(@as(usize, if (mode == .dark) 0 else 1), TestAbout.shown_count);
+        if (mode == .light) break;
+        try Q.says(&Q.caption, std.unicode.utf8ToUtf16LeStringLiteral("About Ghostty"));
+        const version = try std.unicode.utf8ToUtf16LeAlloc(alloc, @import("../../build_config.zig").version_string);
+        defer alloc.free(version);
+        try std.testing.expect(std.mem.startsWith(u16, std.mem.sliceTo(&Q.text, 0), version));
+        try std.testing.expectEqual(1, Q.count);
+        // No sound: nothing is asked and nothing went wrong.
+        try std.testing.expectEqual(0, MessageDialog.test_beeps);
+    }
+}
+
 test "win32: set_window_theme themes every title bar for the session" {
     // Over `window-theme = light`, through a reload of the configuration
     // (the action's documentation: until another set_window_theme), and
@@ -27318,6 +28111,37 @@ test "win32: an offered update installs its package with msiexec, or opens its r
     try std.testing.expectEqual(asked + 2, TestUpdate.boxes);
     try std.testing.expect(TestUpdate.says("could not be installed (HttpStatus)"));
     try std.testing.expectEqual(8, TestOffer.installs);
+
+    // In the dark the offer is our own dialog, as About's is.
+    routes[TestUpdate.package_route].response = http_testing.okResponse(package);
+    const MessageDialog = @import("MessageDialog.zig");
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+    About.test_record.task_dialog = TestOffer.taskDialog;
+    app.window_theme_override = .dark;
+    SystemColors.forget();
+    defer SystemColors.forget();
+    for ([_]struct { *const fn (win32.HWND) anyerror!void, bool, [:0]const u16, usize }{
+        .{ &TestQuestion.last, true, W("Install"), 0 },
+        .{ &TestQuestion.first, true, W("Install"), 1 },
+        .{ &TestQuestion.first, false, W("Open Release Page"), 0 },
+    }) |case| {
+        app.updater.installed = case[1];
+        Updater.test_opened = null;
+        TestQuestion.reset(&app, null, case[0]);
+        const installs = TestOffer.installs;
+        _ = try app.performAction(.app, .check_for_updates, {});
+        try TestUpdate.finish(&app);
+        if (case[3] > 0) try TestUpdate.finish(&app);
+        if (TestQuestion.failed) |err| return err;
+        try std.testing.expectEqual(1, TestQuestion.times);
+        try TestQuestion.says(&TestQuestion.labels[0], case[2]);
+        try TestQuestion.says(&TestQuestion.labels[1], W("Later"));
+        try std.testing.expect(std.mem.indexOf(u16, std.mem.sliceTo(&TestQuestion.text, 0), W("999.0.0")) != null);
+        try std.testing.expectEqual(installs + case[3], TestOffer.installs);
+        try std.testing.expectEqual(!case[1], Updater.test_opened != null);
+    }
+    try std.testing.expectEqual(offers + 3, TestOffer.offers);
 }
 
 test "win32: progress_report shows the focused terminal's progress on the taskbar button" {

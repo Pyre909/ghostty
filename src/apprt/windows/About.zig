@@ -17,7 +17,8 @@
 //! without the manifest, such as the test runner, would get version 5,
 //! which lacks it, and the loader would then refuse to start the whole
 //! process. Without it, or if the dialog fails, the same text shows in a
-//! message box, the link as a plain address.
+//! message box, the link as a plain address. In a dark window the dialog is
+//! our own (`MessageDialog`), as a task dialog is always light.
 //!
 //! The item's command comes from the window menu's own loop, so the
 //! dialog is queued for `run` (`App.Request.about`), which shows it
@@ -33,6 +34,7 @@ const i18n = @import("../../os/main.zig").i18n;
 const win32 = @import("win32.zig");
 const dialog = @import("dialog.zig");
 const ContextMenu = @import("ContextMenu.zig");
+const MessageDialog = @import("MessageDialog.zig");
 const App = @import("App.zig").App;
 const openLink = @import("App.zig").openLink;
 const icon_resource_id = @import("App.zig").icon_resource_id;
@@ -116,8 +118,9 @@ fn open(url: []const u8) void {
     _ = openLink(.html, url); // logs its own failures
 }
 
-/// The dialog, modal to every window, as a prompt is: a task dialog, or a
-/// message box without TaskDialogIndirect or if that fails. An unframed
+/// The dialog, modal to every window, as a prompt is: our own in a dark
+/// window, else a task dialog, or a message box without
+/// TaskDialogIndirect or if that fails. An unframed
 /// prompt (`App.beginUnframedPrompt`), as `run` shows it outside any core
 /// frame (`showQueued`), so its loop ticks the core. None once the app
 /// quits or its windows close for good, as the Save dialog has none then
@@ -135,6 +138,26 @@ fn show(app: *App, hwnd: HWND) void {
     app.beginUnframedPrompt(owner);
     defer app.endPrompt();
 
+    {
+        const text = std.fmt.allocPrintSentinel(app.core_app.alloc, "{s}\n{s}", .{
+            build_config.version_string,
+            developers,
+        }, 0) catch return oom();
+        defer app.core_app.alloc.free(text);
+        const wide = wideZ(app.core_app.alloc, text) orelse return oom();
+        defer app.core_app.alloc.free(wide);
+        if (MessageDialog.show(app, owner, &.{
+            .caption = caption,
+            .icon = .app,
+            .heading = L("Ghostty"),
+            .text = wide.ptr,
+            .link = .{ .words = website["https://".len..], .url = website, .open = open },
+            .buttons = &.{.{ .id = win32.IDOK, .words = "OK" }},
+            .default = win32.IDOK,
+            .cancel = win32.IDOK,
+        }) != null) return;
+    }
+
     if (taskDialog()) |task_dialog| {
         if (showTaskDialog(app, task_dialog, owner, caption, developers)) return;
     }
@@ -147,7 +170,7 @@ fn show(app: *App, hwnd: HWND) void {
     defer app.core_app.alloc.free(content);
     const wide = wideZ(app.core_app.alloc, content) orelse return oom();
     defer app.core_app.alloc.free(wide);
-    _ = dialog.box(owner, caption, wide.ptr, win32.MB_OK, win32.MB_ICONINFORMATION);
+    _ = dialog.box(app, owner, caption, wide.ptr, win32.MB_OK, win32.MB_ICONINFORMATION);
 }
 
 /// The task dialog; false if it failed, for the message box to show
@@ -300,7 +323,7 @@ pub const TestRecord = struct {
 pub var test_record: if (builtin.is_test) TestRecord else void =
     if (builtin.is_test) .{} else {};
 
-/// TaskDialogIndirect, looked up once (`lookUp`).
+/// TaskDialogIndirect, looked up once (`comctl6`).
 pub fn taskDialog() ?TaskDialogIndirectFn {
     if (builtin.is_test) return test_record.task_dialog;
     const State = struct {
@@ -309,23 +332,22 @@ pub fn taskDialog() ?TaskDialogIndirectFn {
     };
     if (!State.looked_up) {
         State.looked_up = true;
-        State.found = lookUp();
+        if (comctl6("TaskDialogIndirect")) |proc| State.found = @ptrCast(@alignCast(proc));
     }
     return State.found;
 }
 
-/// TaskDialogIndirect, or null where the comctl32 this process gets is
-/// not version 6.
-fn lookUp() ?TaskDialogIndirectFn {
+/// `name`, a function of comctl32's that only its version 6 has, or null
+/// where this process gets another.
+pub fn comctl6(name: [:0]const u8) ?*const anyopaque {
     const module = win32.LoadLibraryExW(L("comctl32.dll"), null, win32.LOAD_LIBRARY_SEARCH_SYSTEM32) orelse {
         log.warn("cannot load comctl32 err={}", .{win32.GetLastError()});
         return null;
     };
-    const proc = win32.GetProcAddress(module, "TaskDialogIndirect") orelse {
-        log.warn("comctl32 has no TaskDialogIndirect: not version 6", .{});
+    return win32.GetProcAddress(module, name) orelse {
+        log.warn("comctl32 has no {s}: not version 6", .{name});
         return null;
     };
-    return @ptrCast(@alignCast(proc));
 }
 
 test "win32: the task dialog's config is the header's size" {
@@ -341,10 +363,11 @@ test "win32: a menu label doubles its ampersands" {
     try std.testing.expectEqualSlices(u16, L("Fish && Chips"), ContextMenu.labelText(&buf, "Fish & Chips"));
 }
 
-test "win32: the test runner, with no manifest, has no TaskDialogIndirect" {
-    // The message box's path, which `lookUp` takes for an executable
-    // without dist/windows/ghostty.manifest: comctl32 version 5.
-    try std.testing.expect(lookUp() == null);
+test "win32: the test runner, with no manifest, has nothing of comctl32's version 6" {
+    // The paths `comctl6` leaves an executable without
+    // dist/windows/ghostty.manifest: the message box, and its signs.
+    try std.testing.expect(comctl6("TaskDialogIndirect") == null);
+    try std.testing.expect(comctl6("LoadIconWithScaleDown") == null);
 }
 
 test "win32: the items' ids are the app's, not the system's" {

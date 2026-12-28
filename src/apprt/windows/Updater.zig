@@ -26,6 +26,7 @@ const http = @import("http.zig");
 const update_feed = @import("update_feed.zig");
 const win32 = @import("win32.zig");
 const dialog = @import("dialog.zig");
+const MessageDialog = @import("MessageDialog.zig");
 const About = @import("About.zig");
 const IpcClient = @import("IpcClient.zig");
 const i18n = internal_os.i18n;
@@ -603,7 +604,7 @@ pub fn report(app: *App, job: *const Job) void {
         .failed, .install_failed => win32.MB_ICONWARNING,
         else => win32.MB_ICONINFORMATION,
     };
-    _ = dialog.box(owner, win32.L("Ghostty"), wide.ptr, win32.MB_OK, icon);
+    _ = dialog.box(app, owner, win32.L("Ghostty"), wide.ptr, win32.MB_OK, icon);
 }
 
 /// The offer's buttons, besides Later (IDCANCEL).
@@ -638,11 +639,28 @@ fn offer(app: *App, found: update_feed.Update, path: ?[:0]const u16) void {
 }
 
 /// The offer's dialog: the button chosen, or null without the memory for
-/// it. A task dialog, or a message box without TaskDialogIndirect or if
-/// that fails, as About's.
+/// it. As About's: our own in a dark window, else a task dialog, or a
+/// message box without TaskDialogIndirect or if that fails.
 fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8, can_install: bool) ?c_int {
     const alloc = app.core_app.alloc;
     const action = if (can_install) install_id else release_page_id;
+    {
+        const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, available) catch return null;
+        defer alloc.free(wide);
+        if (MessageDialog.show(app, owner, &.{
+            .caption = win32.L("Ghostty"),
+            .icon = .app,
+            .heading = win32.L("An update is available"),
+            .text = wide.ptr,
+            .link = if (notes) |url| .{ .words = "Release notes", .url = url, .open = openPage } else null,
+            .buttons = &.{
+                .{ .id = @intCast(action), .words = if (can_install) "Install" else "Open Release Page" },
+                .{ .id = win32.IDCANCEL, .words = "Later" },
+            },
+            .default = @intCast(action),
+            .cancel = win32.IDCANCEL,
+        })) |chosen| return chosen;
+    }
     if (About.taskDialog()) |task_dialog| task: {
         const content = if (notes) |url|
             alloc.print("{s}\n\n<a href=\"{s}\">Release notes</a>", .{ available, url }) catch return null
@@ -690,7 +708,7 @@ fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8,
     defer alloc.free(question);
     const wide = std.unicode.utf8ToUtf16LeAllocZ(alloc, question) catch return null;
     defer alloc.free(wide);
-    const answer = dialog.box(owner, win32.L("Ghostty"), wide.ptr, win32.MB_YESNO, win32.MB_ICONINFORMATION);
+    const answer = dialog.box(app, owner, win32.L("Ghostty"), wide.ptr, win32.MB_YESNO, win32.MB_ICONINFORMATION);
     return if (answer == win32.IDYES) action else win32.IDCANCEL;
 }
 

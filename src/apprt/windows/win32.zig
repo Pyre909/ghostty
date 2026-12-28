@@ -278,6 +278,8 @@ pub const WM_NCACTIVATE: UINT = 0x0086;
 pub const WM_GETDLGCODE: UINT = 0x0087;
 /// WM_GETDLGCODE's answer from a button of any kind.
 pub const DLGC_BUTTON: LRESULT = 0x2000;
+/// WM_GETDLGCODE's answer for a key a control wants itself.
+pub const DLGC_WANTMESSAGE: LRESULT = 0x0004;
 /// And from a field.
 pub const DLGC_HASSETSEL: LRESULT = 0x0008;
 /// https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize
@@ -567,6 +569,7 @@ pub const MB_ICONERROR: UINT = 0x00000010;
 pub const MB_DEFBUTTON1: UINT = 0x00000000;
 pub const MB_DEFBUTTON2: UINT = 0x00000100;
 pub const MB_DEFMASK: UINT = 0x00000F00;
+pub const MB_TYPEMASK: UINT = 0x0000000F;
 /// The text right-justified, and read from right to left.
 pub const MB_RIGHT: UINT = 0x00080000;
 pub const MB_RTLREADING: UINT = 0x00100000;
@@ -791,6 +794,7 @@ pub const SM_CXDRAG: c_int = 68;
 pub const SM_CYDRAG: c_int = 69;
 /// A small icon's width at the system DPI: the taskbar's overlay size.
 pub const SM_CXSMICON: c_int = 49;
+pub const SM_CXICON: c_int = 11;
 pub extern "user32" fn SystemParametersInfoW(
     action: UINT,
     param: UINT,
@@ -893,6 +897,10 @@ pub const LR_DEFAULTCOLOR: UINT = 0x0000;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-drawiconex
 pub extern "user32" fn DrawIconEx(hdc: HDC, x: c_int, y: c_int, icon: HICON, cx: c_int, cy: c_int, step: UINT, brush: ?HBRUSH, flags: UINT) callconv(.winapi) BOOL;
 pub const DI_NORMAL: UINT = 0x0003;
+/// Not mirrored in a mirrored window.
+pub const DI_NOMIRROR: UINT = 0x0010;
+pub const IDI_WARNING: ResourceW = @ptrFromInt(32515);
+pub const IDI_INFORMATION: ResourceW = @ptrFromInt(32516);
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-destroyicon
 pub extern "user32" fn DestroyIcon(icon: HICON) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-assocquerystringw
@@ -1527,6 +1535,7 @@ pub extern "user32" fn BeginPaint(hwnd: HWND, paint: *PAINTSTRUCT) callconv(.win
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endpaint
 pub extern "user32" fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-fillrect
+pub extern "user32" fn DrawFocusRect(hdc: HDC, rect: *const RECT) callconv(.winapi) BOOL;
 pub extern "user32" fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) callconv(.winapi) c_int;
 /// A colour as GDI takes it: 0x00BBGGRR.
 pub const COLORREF = w.COLORREF;
@@ -1834,6 +1843,11 @@ pub const BS_PUSHBUTTON: DWORD = 0x0000;
 pub const BS_DEFPUSHBUTTON: DWORD = 0x0001;
 /// A static control shows its text with no "&" mnemonic.
 pub const SS_NOPREFIX: DWORD = 0x0080;
+/// Its owner draws the button (WM_DRAWITEM).
+pub const BS_OWNERDRAW: DWORD = 0x000B;
+/// A static control breaks a word longer than its line, and leaves out a
+/// last line there is no room for.
+pub const SS_EDITCONTROL: DWORD = 0x2000;
 
 // The Kitty clipboard prompt (`ClipboardDialog`): a modal dialog box made
 // from a template in memory, its parts in a combo box, the one picked
@@ -2049,10 +2063,17 @@ pub const LB_ITEMFROMPOINT: UINT = 0x01A9;
 pub const LB_ERR: LRESULT = -1;
 /// DRAWITEMSTRUCT's itemState: the item is selected.
 pub const ODS_SELECTED: UINT = 0x0001;
+/// The control has the keyboard focus; and shows it only once a key is
+/// used.
+pub const ODS_FOCUS: UINT = 0x0010;
+pub const ODS_NOFOCUSRECT: UINT = 0x0200;
 /// DrawTextW measures the text into the rect and draws nothing.
 pub const DT_CALCRECT: UINT = 0x0400;
 /// DrawTextW breaks lines between words to fit the rect's width.
 pub const DT_WORDBREAK: UINT = 0x0010;
+pub const DT_EXPANDTABS: UINT = 0x0040;
+/// As SS_EDITCONTROL has a static control draw.
+pub const DT_EDITCONTROL: UINT = 0x2000;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-drawitemstruct
 pub const DRAWITEMSTRUCT = extern struct {
     CtlType: UINT,

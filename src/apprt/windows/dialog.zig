@@ -4,6 +4,7 @@ const builtin = @import("builtin");
 const win32 = @import("win32.zig");
 const L = win32.L;
 const App = @import("App.zig").App;
+const MessageDialog = @import("MessageDialog.zig");
 const i18n = @import("../../os/main.zig").i18n;
 
 const log = std.log.scoped(.win32);
@@ -81,9 +82,9 @@ pub const ConfirmDefault = enum {
     }
 };
 
-/// A modal yes/no prompt, a message box. The Kitty clipboard prompt, which
-/// shows what a program would read or write, is a dialog of its own
-/// (`ClipboardDialog`), run as this one is.
+/// A modal yes/no prompt, a message box (`box`). The Kitty clipboard
+/// prompt, which shows what a program would read or write, is a dialog of
+/// its own (`ClipboardDialog`), run as this one is.
 pub fn confirm(
     app: *App,
     hwnd: ?win32.HWND,
@@ -109,7 +110,7 @@ pub fn notice(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR) void {
     _ = messageBox(app, hwnd, text, win32.MB_OK);
 }
 
-/// For tests: answers in place of MessageBoxW in `messageBox` and
+/// For tests: answers in place of the box in `messageBox` and
 /// `fatalNotice`, given its owner, its text and its buttons, as `Overlays.test_make` stands for
 /// CreateWindowExW, so that a test sees what a prompt says and what each
 /// answer does without a modal loop.
@@ -147,14 +148,16 @@ fn messageBox(app: *App, hwnd: ?win32.HWND, text: win32.LPCWSTR, buttons: win32.
     const owner = app.promptOwner(hwnd);
     app.beginPrompt(owner);
     defer app.endPrompt();
-    return box(owner, L("Ghostty"), text, buttons, win32.MB_ICONWARNING);
+    return box(app, owner, L("Ghostty"), text, buttons, win32.MB_ICONWARNING);
 }
 
-/// MessageBoxW itself, for a caller inside a prompt of its own
-/// (`App.beginPrompt`), as `messageBox` is: `buttons` set in the user's
-/// reading order, and in tests answered by `test_message_box`, which is
-/// given them without `icon`.
+/// The box itself, for a caller inside a prompt of its own
+/// (`App.beginPrompt`), as `messageBox` is: MessageBoxW, or in a dark
+/// window a dialog like it (`MessageDialog`), as MessageBoxW has none but
+/// light ones. `buttons` are set in the user's reading order, and in tests
+/// answered by `test_message_box`, which is given them without `icon`.
 pub fn box(
+    app: *App,
     owner: ?win32.HWND,
     caption: win32.LPCWSTR,
     text: win32.LPCWSTR,
@@ -167,10 +170,9 @@ pub fn box(
         win32.MB_RTLREADING | win32.MB_RIGHT
     else
         0;
-    if (builtin.is_test) return if (test_message_box) |answer|
-        answer(owner, text, flags)
-    else
-        unanswered();
+    if (builtin.is_test) if (test_message_box) |answer| return answer(owner, text, flags);
+    if (MessageDialog.box(app, owner, caption, text, buttons, icon)) |answer| return answer;
+    if (builtin.is_test) return unanswered();
     return win32.MessageBoxW(owner, text, caption, flags | icon);
 }
 
