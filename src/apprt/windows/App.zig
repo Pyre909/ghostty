@@ -35612,6 +35612,38 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         try std.testing.expectEqual(other.bottom - other.top, row.height);
         try std.testing.expectEqual(@as(usize, @intCast(row.width * row.height)), row.dib.pixels.len);
     }
+
+    // With no bitmap, a row is still drawn where the list asks and nowhere
+    // else, its text on its tint, whose corners are square.
+    {
+        CommandPalette.test_no_row_bitmap = true;
+        defer CommandPalette.test_no_row_bitmap = false;
+        SystemColors.test_contrast = null;
+        SystemColors.forget();
+        const look = CommandPalette.lookOf(window);
+        SearchBar.fill(dc, all, outside);
+        const narrow: win32.RECT = .{ .left = item.left, .top = item.top, .right = item.right - 1, .bottom = item.bottom };
+        try send(window, full, dc, narrow, 1, win32.ODS_SELECTED);
+        try std.testing.expect(p.row == null);
+        const row = CommandPalette.Row.init(m, narrow, p.heights, 0);
+        try std.testing.expectEqual(look.selected, win32.GetPixel(dc, row.fill.left, row.fill.top));
+        try std.testing.expectEqual(look.selected, win32.GetPixel(dc, row.fill.right - 1, row.fill.bottom - 1));
+        try std.testing.expectEqual(look.back, win32.GetPixel(dc, narrow.left, narrow.top));
+        for ([_]win32.POINT{
+            .{ .x = narrow.left - 1, .y = narrow.top },
+            .{ .x = narrow.right, .y = narrow.top },
+            .{ .x = narrow.left, .y = narrow.top - 1 },
+            .{ .x = narrow.left, .y = narrow.bottom },
+        }) |at| try std.testing.expectEqual(outside, win32.GetPixel(dc, at.x, at.y));
+        var written: usize = 0;
+        var y = row.title.top;
+        while (y < row.title.bottom) : (y += 1) {
+            var x = row.title.left;
+            while (x < row.title.right) : (x += 1) written += @intFromBool(win32.GetPixel(dc, x, y) != look.selected);
+        }
+        try std.testing.expect(written > 0);
+    }
+    try send(window, full, dc, item, 1, 0);
     const last = p.row.?;
     CommandPalette.close(window);
     try std.testing.expect(p.row == null);

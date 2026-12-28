@@ -2131,11 +2131,24 @@ fn drawRow(window: *Window, dis: *const win32.DRAWITEMSTRUCT) void {
         row.deinit();
         p.row = null;
     };
-    const row = p.row orelse RowBitmap.init(dis.hDC, width, height) orelse return;
+    const row = p.row orelse RowBitmap.init(dis.hDC, width, height) orelse {
+        // Where the list asks, then, its tint square.
+        if (!row_failed_logged) {
+            row_failed_logged = true;
+            log.warn("the command palette's rows are drawn as they show: no bitmap could be made for one", .{});
+        }
+        return drawRowIn(window, dis, dis.hDC, null, item, look);
+    };
     p.row = row;
     drawRowIn(window, dis, row.hdc, row.dib, .{ .left = 0, .top = 0, .right = width, .bottom = height }, look);
     _ = win32.BitBlt(dis.hDC, item.left, item.top, width, height, row.hdc, 0, 0, win32.SRCCOPY);
 }
+
+/// Whether `drawRow` has said once that a row had no bitmap.
+var row_failed_logged = false;
+
+/// For tests: no bitmap can be made for a row.
+pub var test_no_row_bitmap: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
 /// What a row is drawn into before it shows, and the DC that has it. Kept
 /// while the palette is open (`Palette.row`), as making one for each row
@@ -2148,6 +2161,7 @@ const RowBitmap = struct {
     height: i32,
 
     fn init(like: win32.HDC, width: i32, height: i32) ?RowBitmap {
+        if (builtin.is_test) if (test_no_row_bitmap) return null;
         const hdc = win32.CreateCompatibleDC(like) orelse return null;
         if (Dib.init(hdc, width, height)) |dib| {
             if (win32.SelectObject(hdc, dib.bitmap)) |old|
@@ -2165,8 +2179,9 @@ const RowBitmap = struct {
     }
 };
 
-/// `drawRow`'s row, `item` big, drawn into `dib`, which `hdc` has.
-fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, dib: Dib, item: RECT, look: Look) void {
+/// `drawRow`'s row, `item` big, drawn into `hdc`: into its bitmap, `dib`,
+/// or, without one, where the list has it, the corners of its tint square.
+fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, dib: ?Dib, item: RECT, look: Look) void {
     const p = &window.palette;
     SearchBar.fill(hdc, item, look.back);
     // An empty list's focus rect has no item.
@@ -2196,10 +2211,12 @@ fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, 
         SearchBar.fill(hdc, row.fill, line orelse ground);
         const inside = SearchBar.inset(row.fill, m.line);
         if (line != null) SearchBar.fill(hdc, inside, ground);
-        // What GDI drew is in the bitmap only once it is flushed.
-        _ = win32.GdiFlush();
-        if (line) |c| roundIn(dib, item.right, inside, m.row_corner - m.line, c);
-        roundIn(dib, item.right, row.fill, m.row_corner, look.back);
+        if (dib) |d| {
+            // What GDI drew is in the bitmap only once it is flushed.
+            _ = win32.GdiFlush();
+            if (line) |c| roundIn(d, item.right, inside, m.row_corner - m.line, c);
+            roundIn(d, item.right, row.fill, m.row_corner, look.back);
+        }
     }
     const text = SystemColors.on(ground, look.text);
     const dim = SystemColors.on(ground, look.dim);
