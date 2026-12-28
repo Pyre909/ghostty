@@ -23,7 +23,6 @@ const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
-const CommandPalette = @import("CommandPalette.zig");
 const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 

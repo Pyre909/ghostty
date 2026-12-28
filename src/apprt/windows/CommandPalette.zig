@@ -21,7 +21,6 @@ const i18n = @import("../../os/main.zig").i18n;
 const default_terminal = @import("default_terminal.zig");
 const uucode = @import("uucode");
 const unicode = @import("../../unicode/main.zig");
-const terminal = @import("../../terminal/main.zig");
 
 /// Whether this runtime carries out `key`, and so lists a command with
 /// it. An exhaustive switch, as `actionCommands` in src/input/command.zig

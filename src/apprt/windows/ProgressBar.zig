@@ -31,7 +31,6 @@ const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
-const CommandPalette = @import("CommandPalette.zig");
 const SystemColors = @import("SystemColors.zig");
 const taskbar = @import("taskbar.zig");
 
