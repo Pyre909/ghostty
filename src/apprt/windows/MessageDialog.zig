@@ -87,7 +87,7 @@ pub const link_id = 202;
 pub const details_id = 203;
 
 const max_buttons = 2;
-pub const max_items = 5 + max_buttons;
+const max_items = 5 + max_buttons;
 /// No control's text is in the template (`init`), so the largest has room.
 const template_capacity = 256;
 
@@ -262,7 +262,7 @@ const min_width = 120;
 /// A dialog's units as Windows takes them from its font, and texts
 /// measured in them.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapdialogrect
-pub const Units = struct {
+const Units = struct {
     dc: win32.HDC,
     saved: c_int,
     font: win32.HGDIOBJ,
@@ -273,7 +273,7 @@ pub const Units = struct {
 
     const Size = struct { cx: i32, cy: i32 };
 
-    pub fn init(dialog: *const MessageDialog, dpi: u32) ?Units {
+    fn init(dialog: *const MessageDialog, dpi: u32) ?Units {
         const dc = win32.GetDC(null) orelse return null;
         const font = dialog.font.make(dpi);
         const heading_font = dialog.headingFont(dpi);
@@ -304,7 +304,7 @@ pub const Units = struct {
         return self;
     }
 
-    pub fn deinit(self: *Units) void {
+    fn deinit(self: *Units) void {
         _ = win32.RestoreDC(self.dc, self.saved);
         _ = win32.DeleteObject(self.font);
         _ = win32.DeleteObject(self.heading_font);
@@ -313,7 +313,7 @@ pub const Units = struct {
 
     /// The units `text` takes in `font`, broken into lines no longer than
     /// `width` units.
-    pub fn size(self: *const Units, font: win32.HGDIOBJ, text: win32.LPCWSTR, width: i32, format: win32.UINT) Size {
+    fn size(self: *const Units, font: win32.HGDIOBJ, text: win32.LPCWSTR, width: i32, format: win32.UINT) Size {
         _ = win32.SelectObject(self.dc, font);
         var r: win32.RECT = .{ .left = 0, .top = 0, .right = @divTrunc(width * self.x, 4), .bottom = 0 };
         _ = win32.DrawTextW(self.dc, text, -1, &r, format | win32.DT_CALCRECT);
@@ -350,7 +350,7 @@ pub const text_format = win32.DT_WORDBREAK | win32.DT_EXPANDTABS | win32.DT_NOPR
 /// The dialog's template: the icon, the heading, the text, the details and
 /// the link beside it, then the buttons, in the dialog units of `dpi`. Null without
 /// the fonts to measure them by.
-pub fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?TitleDialog.Spec {
+fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?TitleDialog.Spec {
     var units = Units.init(self, dpi) orelse return null;
     defer units.deinit();
     const message = self.message;
@@ -753,4 +753,91 @@ fn testDialog(self: *MessageDialog, owner: ?win32.HWND, template: []align(4) con
         _ = win32.DispatchMessageW(&msg);
     }
     return @intFromBool(!quit);
+}
+
+test "win32: a dark question's text still fits on a monitor of another scale" {
+    // The dialog is made for the scale of its owner's monitor, and Windows
+    // scales it on another by the ratio of the two, in which its font's
+    // letters and lines are not.
+    const alloc = std.testing.allocator;
+    const scales = [_]i32{ 96, 120, 144, 168, 192, 216, 240, 288, 384 };
+    for ([_]struct { []const u8, usize }{
+        .{ "Short.", 1 },
+        .{ "Close Window?\n\nAll terminal sessions in this window will be terminated.", 1 },
+        .{ "One.\nTwo.\nThree.", 1 },
+        .{ "word ", 60 },
+        .{ "theme: a line of a config's error\n", 20 },
+    }, 0..) |case, n| {
+        var utf8: std.ArrayList(u8) = .empty;
+        defer utf8.deinit(alloc);
+        for (0..case[1]) |_| try utf8.appendSlice(alloc, case[0]);
+        const text = try std.unicode.utf8ToUtf16LeAllocZ(alloc, utf8.items);
+        defer alloc.free(text);
+        const message: Message = .{
+            .caption = L("Ghostty"),
+            .icon = .warning,
+            .text = text,
+            .buttons = &.{},
+            .default = win32.IDOK,
+            .cancel = win32.IDOK,
+        };
+        const dialog: MessageDialog = .{ .app = undefined, .message = &message, .window = null, .font = .system(), .answer = 0 };
+        for (scales) |from| {
+            var items: [max_items]Item = undefined;
+            const spec = dialog.layout(@intCast(from), &items) orelse return error.TestUnexpectedResult;
+            const text_item = for (spec.items) |it| {
+                if (it.id == text_id) break it;
+            } else return error.TestUnexpectedResult;
+            const made: win32.SIZE = made: {
+                var units = Units.init(&dialog, @intCast(from)) orelse return error.TestUnexpectedResult;
+                defer units.deinit();
+                break :made .{ .cx = @divTrunc(text_item.cx * units.x, 4), .cy = @divTrunc(text_item.cy * units.y, 8) };
+            };
+            for (scales) |to| {
+                errdefer std.debug.print("text {d}, from {d} to {d}\n", .{ n, from, to });
+                const width = @divTrunc(made.cx * to, from);
+                const height = @divTrunc(made.cy * to, from);
+                var units = Units.init(&dialog, @intCast(to)) orelse return error.TestUnexpectedResult;
+                defer units.deinit();
+                _ = win32.SelectObject(units.dc, units.font);
+                var r: win32.RECT = .{ .left = 0, .top = 0, .right = width, .bottom = 0 };
+                _ = win32.DrawTextW(units.dc, text.ptr, -1, &r, text_format | win32.DT_CALCRECT);
+                errdefer std.debug.print("{d}x{d} for {any}\n", .{ width, height, r });
+                try std.testing.expect(r.right <= width and r.bottom <= height);
+            }
+        }
+    }
+}
+
+test "win32: the largest message box's template has room" {
+    // Everything one can have, in the font with the longest name.
+    const open = struct {
+        fn open(_: []const u8) void {}
+    }.open;
+    const words = "Reload Configuration";
+    const message: Message = .{
+        .caption = L("Ghostty"),
+        .icon = .warning,
+        .heading = L("Configuration Errors"),
+        .text = L("Some."),
+        .details = L("One.\r\nTwo.\r\n"),
+        .link = .{ .words = words, .url = "", .open = &open },
+        .buttons = &@as([max_buttons]Message.Button, @splat(.{ .id = win32.IDOK, .words = words })),
+        .default = win32.IDOK,
+        .cancel = win32.IDOK,
+    };
+    const dialog: MessageDialog = .{
+        .app = undefined,
+        .message = &message,
+        .window = null,
+        .font = .system(),
+        .labels = @splat(.of(words)),
+        .link = .of(words),
+        .answer = 0,
+    };
+    var items: [max_items]Item = undefined;
+    const spec = dialog.layout(96, &items) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(max_items, spec.items.len);
+    var buf: [template_capacity]u16 align(4) = undefined;
+    _ = try TitleDialog.build(&buf, spec, TitleDialog.longest_font);
 }

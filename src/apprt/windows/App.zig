@@ -20506,61 +20506,6 @@ test "win32: a dark question is as large as what it says" {
     }
 }
 
-test "win32: a dark question's text still fits on a monitor of another scale" {
-    // The dialog is made for the scale of its owner's monitor, and Windows
-    // scales it on another by the ratio of the two, in which its font's
-    // letters and lines are not.
-    const alloc = std.testing.allocator;
-    const MessageDialog = @import("MessageDialog.zig");
-    const scales = [_]i32{ 96, 120, 144, 168, 192, 216, 240, 288, 384 };
-    for ([_]struct { []const u8, usize }{
-        .{ "Short.", 1 },
-        .{ "Close Window?\n\nAll terminal sessions in this window will be terminated.", 1 },
-        .{ "One.\nTwo.\nThree.", 1 },
-        .{ "word ", 60 },
-        .{ "theme: a line of a config's error\n", 20 },
-    }, 0..) |case, n| {
-        var utf8: std.ArrayList(u8) = .empty;
-        defer utf8.deinit(alloc);
-        for (0..case[1]) |_| try utf8.appendSlice(alloc, case[0]);
-        const text = try std.unicode.utf8ToUtf16LeAllocZ(alloc, utf8.items);
-        defer alloc.free(text);
-        const message: MessageDialog.Message = .{
-            .caption = L("Ghostty"),
-            .icon = .warning,
-            .text = text,
-            .buttons = &.{},
-            .default = win32.IDOK,
-            .cancel = win32.IDOK,
-        };
-        const dialog: MessageDialog = .{ .app = undefined, .message = &message, .window = null, .font = .system(), .answer = 0 };
-        for (scales) |from| {
-            var items: [MessageDialog.max_items]TitleDialog.Item = undefined;
-            const spec = dialog.layout(@intCast(from), &items) orelse return error.TestUnexpectedResult;
-            const item = for (spec.items) |item| {
-                if (item.id == MessageDialog.text_id) break item;
-            } else return error.TestUnexpectedResult;
-            const made: win32.SIZE = made: {
-                var units = MessageDialog.Units.init(&dialog, @intCast(from)) orelse return error.TestUnexpectedResult;
-                defer units.deinit();
-                break :made .{ .cx = @divTrunc(item.cx * units.x, 4), .cy = @divTrunc(item.cy * units.y, 8) };
-            };
-            for (scales) |to| {
-                errdefer std.debug.print("text {d}, from {d} to {d}\n", .{ n, from, to });
-                const width = @divTrunc(made.cx * to, from);
-                const height = @divTrunc(made.cy * to, from);
-                var units = MessageDialog.Units.init(&dialog, @intCast(to)) orelse return error.TestUnexpectedResult;
-                defer units.deinit();
-                _ = win32.SelectObject(units.dc, units.font);
-                var r: win32.RECT = .{ .left = 0, .top = 0, .right = width, .bottom = 0 };
-                _ = win32.DrawTextW(units.dc, text.ptr, -1, &r, MessageDialog.text_format | win32.DT_CALCRECT);
-                errdefer std.debug.print("{d}x{d} for {any}\n", .{ width, height, r });
-                try std.testing.expect(r.right <= width and r.bottom <= height);
-            }
-        }
-    }
-}
-
 test "win32: a dark question is drawn in its window's mode, and leaves no GDI object behind" {
     const alloc = std.testing.allocator;
     const MessageDialog = @import("MessageDialog.zig");

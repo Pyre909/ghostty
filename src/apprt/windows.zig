@@ -441,6 +441,7 @@ test {
     _ = @import("windows/Inspector.zig");
     _ = @import("windows/KeyState.zig");
     _ = @import("windows/LinkPreview.zig");
+    _ = @import("windows/MessageDialog.zig");
     _ = @import("windows/Mica.zig");
     _ = @import("windows/Overlays.zig");
     _ = @import("windows/ProgressBar.zig");
