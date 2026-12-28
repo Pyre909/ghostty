@@ -314,8 +314,8 @@ prompt_lowered: bool,
 title_prompt: TitleDialog.Prompt,
 
 /// The Kitty clipboard prompt asked for from one of the window's
-/// terminals, while it is open (`ClipboardDialog.ask`), whose title bar
-/// `applyTheme` gives the frame's mode.
+/// terminals, while it is open (`ClipboardDialog.ask`), which
+/// `invalidateControls` gives the frame's mode.
 clipboard_prompt: ?win32.HWND,
 
 /// The dark question or message over the window, while one is open, and

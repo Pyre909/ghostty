@@ -4,11 +4,11 @@
 //! bar's mode is; a dark one is made of two parts:
 //!
 //! - A dialog asks what its body, texts and fields are drawn in
-//!   (WM_CTLCOLORDLG and the messages like it), and gets the palette's
-//!   colours (`color`).
+//!   (WM_CTLCOLORDLG and the messages like it), and gets the search bar's
+//!   dark colours (`color`).
 //!   https://learn.microsoft.com/en-us/windows/win32/dlgbox/wm-ctlcolordlg
 //! - Its buttons, its list and its scroll bars are drawn by the visual
-//!   style, which has dark ones under classes of their own (`themeOf`).
+//!   style, which has dark ones under classes of their own (`setTheme`).
 //!   The classes are not documented, as `CommandPalette.applyListTheme`
 //!   says of the one it takes. A Windows without one draws that control
 //!   light, in black on white, still to be read; all but a check box, whose
