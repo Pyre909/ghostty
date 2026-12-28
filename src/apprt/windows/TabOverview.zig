@@ -753,19 +753,21 @@ pub fn place(window: *Window) bool {
     const m: Metrics = .init(dpi);
     var client: RECT = undefined;
     if (!win32.GetClientRect(window.hwnd, &client).toBool()) return false;
-    const l = Layout.init(m, o.kept.items.len, client.right, client.bottom, o.scroll) orelse {
+    // Over the bar, but not one that is the title bar.
+    const top = if (window.titleTabs()) window.barBottom() else 0;
+    const l = Layout.init(m, o.kept.items.len, client.right, client.bottom - top, o.scroll) orelse {
         log.info("no room for the tab overview", .{});
         close(window);
         return false;
     };
     o.scroll = l.scroll;
-    _ = win32.SetWindowPos(hwnd, win32.HWND_TOP, 0, 0, client.right, client.bottom, win32.SWP_NOACTIVATE | win32.SWP_SHOWWINDOW);
+    _ = win32.SetWindowPos(hwnd, win32.HWND_TOP, 0, top, client.right, client.bottom - top, win32.SWP_NOACTIVATE | win32.SWP_SHOWWINDOW);
     if (o.edit) |edit| {
         // A line of text, centred down the field's box.
         const box = l.fieldRect();
         const height = @min(o.text_height, box.bottom - box.top);
-        const top = box.top + @divTrunc(box.bottom - box.top - height, 2);
-        _ = win32.SetWindowPos(edit, null, box.left + m.inset, top, @max(0, box.right - box.left - 2 * m.inset), height, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE);
+        const line = box.top + @divTrunc(box.bottom - box.top - height, 2);
+        _ = win32.SetWindowPos(edit, null, box.left + m.inset, line, @max(0, box.right - box.left - 2 * m.inset), height, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE);
     }
     invalidate(window);
     return true;

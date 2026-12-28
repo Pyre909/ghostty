@@ -39,39 +39,50 @@ const log = std.log.scoped(.win32);
 /// kept while the frame is opaque, with buffered painting for its bar
 /// (`Transparency.startBufferedPaint`): a frame that never does keeps the
 /// default. The extension follows the bar. A failed call leaves
-/// `Window.backdrop` and `Window.mica_top` as they were, so the next
+/// `Window.backdrop` and `Window.reach` as they were, so the next
 /// layout tries again, and is said once for the process: a DWM that
 /// refuses would refuse at every WM_SIZE of a resize. Called after every
 /// layout and theme change.
 pub fn apply(window: *Window) void {
-    if (window.transparent) return;
     // Only in tests that answer for DWM: the others' frames keep the
     // default, as they did before.
     if (builtin.is_test and test_extend == null) return;
-    if (Transparency.build() < Transparency.backdrop_build) return;
-    const top = wanted(window);
+    // As the title bar the bar is reached over whatever is behind it
+    // (TitleBar.zig).
+    const title = window.titleTabs();
+    if (window.transparent and !title) return;
+    const want = wanted(window);
+    const had = window.backdrop == .mica;
+    const mica = want and (had or ask(window));
+    if (want and !mica and !title) return;
+    const top = if (mica or title) window.barBottom() else 0;
     // As it is, unless left extended under another backdrop: a frame
     // DWM would not take the reach from as it turned transparent
     // (`leave`) asks for Mica again on turning opaque.
-    if (top == window.mica_top and (top == 0 or window.backdrop == .mica)) return;
-    if (window.backdrop != .mica) {
-        if (!Transparency.startBufferedPaint(window)) return;
-        const hr = Transparency.askBackdrop(window.hwnd, .mica);
-        if (hr < 0) {
-            refused("set a window's backdrop to Mica", hr);
-            return;
-        }
-        window.backdrop = .mica;
-    }
-    if (extend(window.hwnd, top)) reaches(window, top);
+    if (top == window.reach and mica == window.over_mica and (had or !mica)) return;
+    if (extend(window.hwnd, top)) reaches(window, top, mica);
 }
 
-/// DWM took `top` as the reach of `window`'s frame over its bar: record
-/// it, and draw the bar again, over Mica or not.
-fn reaches(window: *Window, top: i32) void {
-    window.mica_top = top;
+/// Ask DWM for Mica as `window`'s backdrop, and start the buffered
+/// painting its bar needs over it; whether it has both.
+fn ask(window: *Window) bool {
+    if (!Transparency.startBufferedPaint(window)) return false;
+    const hr = Transparency.askBackdrop(window.hwnd, .mica);
+    if (hr < 0) {
+        refused("set a window's backdrop to Mica", hr);
+        return false;
+    }
+    window.backdrop = .mica;
+    return true;
+}
+
+/// DWM took `top` as the reach of `window`'s frame over its bar, with
+/// Mica behind it if `mica`: record it, and draw the bar again.
+fn reaches(window: *Window, top: i32, mica: bool) void {
+    window.reach = top;
+    window.over_mica = mica;
     // A field open in the bar as Mica comes would show added to it.
-    if (top > 0) if (window.bar.editor.edit) |edit| {
+    if (mica) if (window.bar.editor.edit) |edit| {
         _ = Transparency.layer(edit);
     };
     window.bar.invalidate();
@@ -85,16 +96,18 @@ fn reaches(window: *Window, top: i32) void {
 /// be asked again. Until it gives the reach back the bar is drawn without
 /// Mica, and the next layout asks as well (`apply`).
 pub fn composedAgain(window: *Window) win32.HRESULT {
-    if (window.transparent or window.backdrop != .mica) return win32.S_OK;
-    if (window.mica_top != 0) {
+    const title = window.titleTabs();
+    if (!title and (window.transparent or window.backdrop != .mica)) return win32.S_OK;
+    if (window.reach != 0) {
         const hr = askExtend(window.hwnd, 0);
         if (hr < 0) return hr;
-        reaches(window, 0);
+        reaches(window, 0, false);
     }
-    const top = wanted(window);
-    if (top == 0) return win32.S_OK;
+    const mica = wanted(window) and window.backdrop == .mica;
+    if (!mica and !title) return win32.S_OK;
+    const top = window.barBottom();
     const hr = askExtend(window.hwnd, top);
-    if (hr >= 0) reaches(window, top);
+    if (hr >= 0) reaches(window, top, mica);
     return hr;
 }
 
@@ -105,7 +118,13 @@ pub fn composedAgain(window: *Window) win32.HRESULT {
 /// extended, logged, if DWM refuses; the next turn to opaque applies
 /// Mica again.
 pub fn leave(window: *Window) void {
-    if (window.mica_top != 0 and extend(window.hwnd, 0)) window.mica_top = 0;
+    if (window.over_mica) {
+        const top = if (window.titleTabs()) window.reach else 0;
+        if (top == window.reach or extend(window.hwnd, top)) {
+            window.reach = top;
+            window.over_mica = false;
+        }
+    }
     if (window.bar.editor.edit) |edit| _ = Transparency.unlayer(edit);
 }
 
@@ -118,18 +137,18 @@ fn refused(what: []const u8, hr: win32.HRESULT) void {
     log.warn("cannot {s}, so the tab bar shows no Mica behind it hr=0x{x}", .{ what, @as(u32, @bitCast(hr)) });
 }
 
-/// How far the frame is to reach into the client area: over the tab bar
-/// while it shows and Mica is wanted, else not at all. The quick
-/// terminal is a pop-up with no title bar, whatever `window-decoration`
-/// says (`Window.isDecorated` reads only that).
-fn wanted(window: *const Window) i32 {
-    if (window.frame_colors != null or window.quick) return 0;
+/// Whether Mica is to show behind the tab bar. The quick terminal is a
+/// pop-up with no title bar, whatever `window-decoration` says
+/// (`Window.isDecorated` reads only that). The tab overview covers the
+/// bar, but not one that is the title bar.
+fn wanted(window: *const Window) bool {
+    if (window.transparent or Transparency.build() < Transparency.backdrop_build) return false;
+    if (window.frame_colors != null or window.quick) return false;
     // A contrast theme has nothing see-through, and DWM fills the frame
     // over the bar in the caption's colour, which is no pair with the bar's.
-    if (SystemColors.contrast() != null) return 0;
-    if (!window.isDecorated() or window.overview.open) return 0;
-    if (window.bar.hwnd == null) return 0;
-    return window.barHeight();
+    if (SystemColors.contrast() != null) return false;
+    if (!window.isDecorated() or (window.overview.open and !window.titleTabs())) return false;
+    return window.barHeight() > 0;
 }
 
 /// For tests: answers in place of DwmExtendFrameIntoClientArea, given the

@@ -62,6 +62,7 @@ const DropPreview = @import("DropPreview.zig");
 const TitleDialog = @import("TitleDialog.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const TabOverview = @import("TabOverview.zig");
+const TitleBar = @import("TitleBar.zig");
 const Transparency = @import("Transparency.zig");
 const RenderWindow = @import("RenderWindow.zig");
 const DropTarget = @import("DropTarget.zig");
@@ -7076,7 +7077,8 @@ fn testFrameOf(app: *App, transparent: bool) !*Window {
         .transparent = false,
         .buffered_paint = false,
         .backdrop = .default,
-        .mica_top = 0,
+        .reach = 0,
+        .over_mica = false,
         .fullscreen = null,
         .decoration = null,
         .quick = false,
@@ -17097,7 +17099,8 @@ fn testBarLayout(window: *Window) TabBar.Layout {
     const bar = window.bar.hwnd.?;
     var client: win32.RECT = undefined;
     if (!win32.GetClientRect(bar, &client).toBool()) client.right = 0;
-    return .init(.init(Window.dpiOf(window.app, bar)), window.tabs.items.len, client.right, window.bar.scroll);
+    const m: TabBar.Metrics = .init(Window.dpiOf(window.app, bar));
+    return .init(m, window.tabs.items.len, @max(0, client.right - TitleBar.grip(window, m)), window.bar.scroll);
 }
 
 /// For tests: run the teardowns posted so far.
@@ -19165,7 +19168,7 @@ test "win32: a contrast theme shows at once in every frame, with neither Mica no
                 const window = t.window;
                 try std.testing.expect(win32.GetUpdateRect(window.bar.hwnd.?, null, .FALSE).toBool());
                 try std.testing.expectEqual(own and contrast == null, window.frame_colors != null);
-                try std.testing.expectEqual(!own and contrast == null, window.mica_top > 0);
+                try std.testing.expectEqual(!own and contrast == null, window.reach > 0);
                 try std.testing.expect(window.dark_frame);
             }
             // The configured background, darkened in a frame that is not
@@ -24745,9 +24748,9 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
             return win32.GetPixel(dc, client.right - 2, 1);
         }
     }.f;
-    try std.testing.expect(window.mica_top > 0 and bar.layer.bound.?.clear);
+    try std.testing.expect(window.reach > 0 and bar.layer.bound.?.clear);
     try std.testing.expectEqual(0, try under(bar));
-    const reach = window.mica_top;
+    const reach = window.reach;
     for ([_]bool{ true, false, true, false }, [_]bool{ false, false, true, false }) |on, refuse| {
         dwm.refuse = refuse;
         try std.testing.expect(window.setTransparent(on));
@@ -24763,7 +24766,7 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
         try std.testing.expectEqual(if (on) color else 0, try under(bar));
         // The title field is layered for the layer, not only over Mica.
         if (!on) continue;
-        try std.testing.expectEqual(if (refuse) reach else 0, window.mica_top);
+        try std.testing.expectEqual(if (refuse) reach else 0, window.reach);
         layered = TestClear.layered_count;
         TabTitleEditor.begin(window, 0, label);
         const field = bar.editor.edit orelse return error.TestUnexpectedResult;
@@ -24938,7 +24941,7 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         bar.scroll = c.scroll;
         bar.invalidate();
         _ = win32.UpdateWindow(hwnd);
-        try std.testing.expectEqual(mica, window.mica_top > 0);
+        try std.testing.expectEqual(mica, window.reach > 0);
         try std.testing.expectEqual(mica, bar.layer.bound.?.clear);
         const ground = TabBar.Colors.of(window).bar;
         const width: usize = bar.layer.bound.?.width;
@@ -25045,7 +25048,7 @@ test "win32: Mica leaves a frame turned transparent at a reload, and comes back"
     const window = t.window;
     const height = window.barHeight();
     try std.testing.expect(height > 0);
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     try std.testing.expect(window.backdrop == .mica);
     // Buffered painting, started for Mica, is not started again for the
     // frame however often it turns transparent and back to Mica: each
@@ -25058,13 +25061,13 @@ test "win32: Mica leaves a frame turned transparent at a reload, and comes back"
         try std.testing.expect(window.setTransparent(true));
         try std.testing.expectEqual(paints, Transparency.test_buffered_paints);
         dwm.refuse = false;
-        try std.testing.expectEqual(if (refuse) height else 0, window.mica_top);
+        try std.testing.expectEqual(if (refuse) height else 0, window.reach);
         try std.testing.expect(window.backdrop != .mica);
         try std.testing.expect(window.setTransparent(false));
         window.relayout();
         try std.testing.expect(window.backdrop == .mica);
         try std.testing.expectEqual(height, dwm.top);
-        try std.testing.expectEqual(height, window.mica_top);
+        try std.testing.expectEqual(height, window.reach);
         try std.testing.expectEqual(paints, Transparency.test_buffered_paints);
     }
 }
@@ -25139,11 +25142,11 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     const window = t.window;
     const height = window.barHeight();
     try std.testing.expect(height > 0);
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     const backdrops = TestClear.backdrop_count;
     try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
     try std.testing.expectEqual(null, dwm.timed(window.hwnd));
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     // The backdrop itself is still there.
     try std.testing.expectEqual(backdrops, TestClear.backdrop_count);
     try std.testing.expectEqual(0, TestClear.asked);
@@ -25158,18 +25161,18 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     dwm.refuse = 0;
     try std.testing.expectEqualSlices(i32, &.{0}, dwm.asked(window.hwnd));
     try std.testing.expectEqualSlices(i32, &.{0}, dwm.timed(window.hwnd).?);
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     dwm.refuse = height;
     _ = win32.ValidateRect(bar, null);
     try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.timed(window.hwnd).?);
-    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expectEqual(0, window.reach);
     try std.testing.expect(win32.GetUpdateRect(bar, null, .FALSE).toBool());
     try std.testing.expectEqualSlices(i32, &.{height}, dwm.timed(window.hwnd).?);
     dwm.refuse = null;
     _ = win32.ValidateRect(bar, null);
     try std.testing.expectEqualSlices(i32, &.{height}, dwm.timed(window.hwnd).?);
     try std.testing.expectEqual(null, dwm.timed(window.hwnd));
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     try std.testing.expect(win32.GetUpdateRect(bar, null, .FALSE).toBool());
 
     // DWM's second message, which it takes, comes while the timer of the
@@ -25188,25 +25191,25 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
         while (dwm.timed(window.hwnd)) |_| refusals += 1;
         try std.testing.expectEqual(Window.dwm_refusals_max, refusals);
     }
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
 
     // Given up on with the reach gone, the next layout asks for it.
     dwm.refuse = height;
     _ = dwm.asked(window.hwnd);
     while (dwm.timed(window.hwnd)) |_| {}
-    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expectEqual(0, window.reach);
     dwm.refuse = null;
     dwm.count = 0;
     window.relayout();
     try std.testing.expectEqualSlices(i32, &.{height}, dwm.tops[0..dwm.count]);
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
 
     // A frame turned transparent asks for its transparency alone, one DWM
     // left reaching over its bar as well (`Mica.leave`).
     dwm.refuse = 0;
     try std.testing.expect(window.setTransparent(true));
     dwm.refuse = null;
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     try std.testing.expectEqual(1, TestClear.asked);
     try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(window.hwnd));
     try std.testing.expectEqual(2, TestClear.asked);
@@ -25218,6 +25221,530 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     try std.testing.expectEqual(4, TestClear.asked);
     try std.testing.expectEqual(null, dwm.timed(window.hwnd));
     try std.testing.expect(window.transparent);
+}
+
+/// For tests: a frame with the tabs in its title bar (TitleBar.zig).
+const TitledSeen = struct {
+    /// How wide the buttons' place is, for DWM's answer, which a frame that
+    /// never showed has at 96 DPI.
+    const buttons = 150;
+
+    /// Where `window`'s client area starts, below its frame's top.
+    fn clientTop(window: *const Window) !i32 {
+        const outer = try windowRect(window.hwnd);
+        var origin: win32.POINT = .{ .x = 0, .y = 0 };
+        if (!win32.ClientToScreen(window.hwnd, &origin).toBool()) return error.TestUnexpectedResult;
+        return origin.y - outer.top;
+    }
+
+    /// `hwnd`, a child of `window`'s, in the frame's client area.
+    fn inClient(window: *const Window, hwnd: win32.HWND) !win32.RECT {
+        var r = try windowRect(hwnd);
+        if (!window.toClient(&r)) return error.TestUnexpectedResult;
+        return r;
+    }
+
+    /// `window`'s bar is its title bar, `top` down its client area, which
+    /// starts at the frame's top; `pane` fills the rest.
+    fn expect(window: *const Window, pane: *const Surface, top: i32) !void {
+        const client = try clientRect(window.hwnd);
+        const height = TabBar.Metrics.init(Window.dpiOf(window.app, window.hwnd)).height;
+        try std.testing.expect(window.titleTabs());
+        try std.testing.expectEqual(0, try clientTop(window));
+        try std.testing.expect(shown(window.bar.hwnd.?));
+        try std.testing.expectEqual(
+            win32.RECT{ .left = 0, .top = top, .right = client.right - buttons, .bottom = top + height },
+            try inClient(window, window.bar.hwnd.?),
+        );
+        try std.testing.expectEqual(
+            win32.RECT{ .left = 0, .top = top + height, .right = client.right, .bottom = client.bottom },
+            try paneRect(window, pane),
+        );
+    }
+
+    /// What `hwnd` answers for the point `x`, `y` of its client area.
+    fn hit(hwnd: win32.HWND, x: i32, y: i32) !win32.LRESULT {
+        var at: win32.POINT = .{ .x = x, .y = y };
+        if (!win32.ClientToScreen(hwnd, &at).toBool()) return error.TestUnexpectedResult;
+        return win32.SendMessageW(hwnd, win32.WM_NCHITTEST, 0, testPoint(at.x, at.y));
+    }
+};
+
+test "win32: with the tabs in the title bar the client area takes the caption's place, the bar beside Windows' buttons" {
+    // `windows-titlebar-style = tabs`, given by a reload and taken away by
+    // one, the window's rect kept: the bar shows whatever
+    // `window-show-tab-bar` says, up to the buttons' place, with the
+    // terminals under it. Not while the window covers its monitor nor
+    // without decorations. A maximized frame's bar starts at the work
+    // area's top, though its client area reaches over it.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    window.relayout();
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    const placed = try windowRect(window.hwnd);
+    const caption = try TitledSeen.clientTop(window);
+    try std.testing.expect(caption > 0);
+    try std.testing.expect(!window.titleTabs());
+    try std.testing.expect(!window.barShown());
+
+    // `app.config` is a copy of the one given.
+    var tabs: Config = try .default(alloc);
+    defer tabs.deinit();
+    tabs.@"windows-titlebar-style" = .tabs;
+    tabs.@"window-show-tab-bar" = .never;
+    var native: Config = try .default(alloc);
+    defer native.deinit();
+    native.@"window-show-tab-bar" = .never;
+    const reload = struct {
+        fn f(a: *App, config: *const Config) !void {
+            try std.testing.expect(try a.performAction(.app, .config_change, .{ .config = config }));
+            a.createRequested();
+        }
+    }.f;
+
+    try reload(&app, &tabs);
+    try std.testing.expectEqual(placed, try windowRect(window.hwnd));
+    try TitledSeen.expect(window, pane, 0);
+
+    // The buttons' place changed, as DWM first answers for 96 DPI: the bar
+    // follows as the frame paints.
+    TitleBar.test_buttons = TitledSeen.buttons + 40;
+    _ = win32.InvalidateRect(window.hwnd, null, .FALSE);
+    _ = win32.UpdateWindow(window.hwnd);
+    const client = try clientRect(window.hwnd);
+    try std.testing.expectEqual(client.right - TitledSeen.buttons - 40, (try TitledSeen.inClient(window, window.bar.hwnd.?)).right);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    window.relayout();
+    try TitledSeen.expect(window, pane, 0);
+
+    // What the bar leaves shows the caption: painted black, whose alpha
+    // is 0 as GDI writes it.
+    {
+        _ = win32.InvalidateRect(window.hwnd, null, .FALSE);
+        _ = win32.UpdateWindow(window.hwnd);
+        const dc = win32.GetDC(window.hwnd) orelse return error.TestUnexpectedResult;
+        defer _ = win32.ReleaseDC(window.hwnd, dc);
+        const color = Window.dividerColor(&app.config);
+        try std.testing.expect(win32.rgb(color.r, color.g, color.b) != 0);
+        try std.testing.expectEqual(0, win32.GetPixel(dc, client.right - @divTrunc(TitledSeen.buttons, 2), 2));
+    }
+
+    // Covering its monitor it has neither, and both back after; also
+    // when its decorations went meanwhile, and came back.
+    window.toggleFullscreen();
+    try std.testing.expect(!window.titleTabs());
+    try std.testing.expect(!window.barShown());
+    try std.testing.expectEqual(try clientRect(window.hwnd), try paneRect(window, pane));
+    window.toggleFullscreen();
+    try std.testing.expectEqual(placed, try windowRect(window.hwnd));
+    try TitledSeen.expect(window, pane, 0);
+    window.toggleDecorations();
+    try std.testing.expect(!window.titleTabs());
+    try std.testing.expect(!captioned(window.hwnd));
+    try std.testing.expect(!window.barShown());
+    try std.testing.expect(try TitledSeen.clientTop(window) > 0);
+    window.toggleFullscreen();
+    window.toggleDecorations();
+    try std.testing.expect(!window.titleTabs());
+    window.toggleFullscreen();
+    try std.testing.expect(captioned(window.hwnd));
+    try TitledSeen.expect(window, pane, 0);
+
+    // Maximized, given the option or given up on it, as Windows places a
+    // frame with a caption.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWMAXIMIZED);
+    const work = (try monitorOf(window.hwnd)).rcWork;
+    const zoomed = try windowRect(window.hwnd);
+    try std.testing.expect(zoomed.top < work.top);
+    try TitledSeen.expect(window, pane, work.top - zoomed.top);
+    try reload(&app, &native);
+    try std.testing.expect(!window.titleTabs());
+    try std.testing.expect(!window.barShown());
+    try std.testing.expectEqual(zoomed, try windowRect(window.hwnd));
+    try std.testing.expect(try TitledSeen.clientTop(window) > work.top - zoomed.top);
+    try reload(&app, &tabs);
+    try std.testing.expectEqual(zoomed, try windowRect(window.hwnd));
+    try TitledSeen.expect(window, pane, work.top - zoomed.top);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try TitledSeen.expect(window, pane, 0);
+
+    // The title bar again, as it was.
+    try reload(&app, &native);
+    try std.testing.expectEqual(placed, try windowRect(window.hwnd));
+    try std.testing.expectEqual(caption, try TitledSeen.clientTop(window));
+    try std.testing.expect(!window.barShown());
+    try std.testing.expectEqual(try clientRect(window.hwnd), try paneRect(window, pane));
+}
+
+test "win32: a window made with the tabs in the title bar has them there before its terminal is made, the quick terminal none" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    app.config.@"windows-titlebar-style" = .tabs;
+
+    for ([_]Window.Kind{ .normal, .quick }) |kind| {
+        const window = try Window.createBare(&app, kind, false);
+        defer window.discard();
+        const titled = kind == .normal;
+        try std.testing.expectEqual(titled, window.titleTabs());
+        try std.testing.expectEqual(titled, window.barShown());
+        if (!titled) continue;
+        try std.testing.expectEqual(0, try TitledSeen.clientTop(window));
+        const area = window.layoutArea() orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(window.barHeight(), area.top);
+    }
+
+    // Nor a frame whose bar could not be made: the tabs would be nowhere.
+    const window = try testFrame(&app);
+    const bar = window.bar.hwnd;
+    window.bar.hwnd = null;
+    window.applyDecorations();
+    try std.testing.expect(!window.titleTabs());
+    window.bar.hwnd = bar;
+}
+
+test "win32: a frame with the tabs in its title bar is wide enough for its buttons, a tab, + and a place to drag it by" {
+    // Windows' own least is about the buttons alone, which the tabs would
+    // have no room beside. A program's or a border's smaller size is held
+    // to it, and the bar's tabs end short of the buttons at any width.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    app.config.@"windows-titlebar-style" = .tabs;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    window.applyDecorations();
+    window.relayout();
+    try std.testing.expect(window.titleTabs());
+    const m: TabBar.Metrics = .init(Window.dpiOf(&app, window.hwnd));
+    _ = win32.SetWindowPos(window.hwnd, null, 0, 0, 10, 10, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE | win32.SWP_NOMOVE);
+    const client = try clientRect(window.hwnd);
+    try std.testing.expectEqual(TitledSeen.buttons + m.plus + m.plus + m.tab_min, client.right);
+    try std.testing.expect(client.bottom > m.height);
+
+    // The tabs are squeezed and scrolled as in a bar that much narrower,
+    // with "+" at their end and room for a hand after it.
+    for ([_]i32{ client.right, 500, 1400 }) |width| {
+        testResize(window, width, 400);
+        window.relayout();
+        const layout = testBarLayout(window);
+        const bar = try clientRect(window.bar.hwnd.?);
+        try std.testing.expect(layout.plusRect().right <= bar.right - m.plus);
+        try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(window.bar.hwnd.?, bar.right - @divTrunc(m.plus, 2), @divTrunc(m.height, 2)));
+    }
+}
+
+test "win32: the title bar's empty part is the caption, a tab and + are not, and the border along the top sizes the frame" {
+    // The bar lets the pointer through (HTTRANSPARENT) where it has
+    // nothing, and the frame answers the caption there, by which Windows
+    // drags and maximizes the window; not to a tab being dragged, which
+    // finds the bar by its window (`TabBar.Bar.barAt`). A bar under the
+    // normal title bar keeps all of itself.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    const bar = window.bar.hwnd.?;
+    const m: TabBar.Metrics = .init(Window.dpiOf(&app, window.hwnd));
+    const mid = @divTrunc(m.height, 2);
+    const right = (try clientRect(bar)).right;
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, right - 4, mid));
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, 4, 1));
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(window.hwnd, right - 4, mid));
+
+    app.config.@"windows-titlebar-style" = .tabs;
+    window.applyDecorations();
+    window.relayout();
+    const layout = testBarLayout(window);
+    const tab = layout.tabRect(1);
+    const plus = layout.plusRect();
+    const empty = (try clientRect(bar)).right - 4;
+    const tab_mid = @divTrunc(tab.left + tab.right, 2);
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, tab_mid, mid));
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, @divTrunc(plus.left + plus.right, 2), mid));
+    try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(bar, empty, mid));
+    try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(bar, tab_mid, 1));
+    try std.testing.expectEqual(win32.HTCAPTION, try TitledSeen.hit(window.hwnd, empty, mid));
+    try std.testing.expectEqual(win32.HTTOP, try TitledSeen.hit(window.hwnd, empty, 1));
+    // The bar's last row, and the terminals' first.
+    try std.testing.expectEqual(win32.HTCAPTION, try TitledSeen.hit(window.hwnd, empty, m.height - 1));
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(window.hwnd, empty, m.height));
+
+    // A tab dragged: the bar is under the pointer wherever it is.
+    _ = win32.SetCapture(bar);
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, empty, mid));
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, tab_mid, 1));
+    _ = win32.ReleaseCapture();
+
+    // Maximized there is no border to size it by: the tabs reach up to the
+    // screen's edge, and the frame's part over it is the caption.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWMAXIMIZED);
+    const wide = (try clientRect(bar)).right - 4;
+    try std.testing.expectEqual(win32.HTCLIENT, try TitledSeen.hit(bar, tab_mid, 0));
+    try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(bar, wide, 0));
+    try std.testing.expectEqual(win32.HTCAPTION, try TitledSeen.hit(window.hwnd, wide, TitleBar.top(window)));
+}
+
+test "win32: a right click on the title bar's empty part opens the window's menu, whose choice the frame carries out" {
+    // Windows opens it only over a caption it draws. Its items are as the
+    // frame is: a maximized one is not moved, sized nor maximized.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    app.config.@"windows-titlebar-style" = .tabs;
+    const seen = struct {
+        const items = [_]win32.WPARAM{ win32.SC_RESTORE, win32.SC_MOVE, win32.SC_SIZE, win32.SC_MINIMIZE, win32.SC_MAXIMIZE, win32.SC_CLOSE };
+        var choose: win32.WPARAM = 0;
+        var grayed: [items.len]bool = undefined;
+        var owner: ?win32.HWND = null;
+        var at: win32.POINT = undefined;
+        fn track(menu: win32.HMENU, o: win32.HWND, pt: win32.POINT) u32 {
+            owner = o;
+            at = pt;
+            for (items, &grayed) |id, *g| g.* = win32.GetMenuState(menu, @intCast(id), 0) & win32.MF_GRAYED != 0;
+            return @intCast(choose);
+        }
+        /// Carry out what was posted to `hwnd`; whether anything was.
+        fn carryOut(hwnd: win32.HWND) bool {
+            var msg: win32.MSG = undefined;
+            if (!win32.PeekMessageW(&msg, hwnd, win32.WM_SYSCOMMAND, win32.WM_SYSCOMMAND, win32.PM_REMOVE).toBool()) return false;
+            _ = win32.DispatchMessageW(&msg);
+            return true;
+        }
+    };
+    ContextMenu.test_track = &seen.track;
+    defer ContextMenu.test_track = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 700, 300);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    window.applyDecorations();
+    window.relayout();
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try std.testing.expect(window.titleTabs());
+
+    const click = testPoint(300, 40);
+    seen.choose = win32.SC_MAXIMIZE;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_NCRBUTTONUP, win32.HTCAPTION, click);
+    try std.testing.expect(seen.owner == window.hwnd);
+    try std.testing.expectEqual(win32.POINT{ .x = 300, .y = 40 }, seen.at);
+    try std.testing.expectEqual([_]bool{ true, false, false, false, false, false }, seen.grayed);
+    try std.testing.expect(!win32.IsZoomed(window.hwnd).toBool());
+    try std.testing.expect(seen.carryOut(window.hwnd));
+    try std.testing.expect(win32.IsZoomed(window.hwnd).toBool());
+
+    seen.choose = win32.SC_RESTORE;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_NCRBUTTONUP, win32.HTCAPTION, click);
+    try std.testing.expectEqual([_]bool{ false, true, true, false, true, false }, seen.grayed);
+    try std.testing.expect(seen.carryOut(window.hwnd));
+    try std.testing.expect(!win32.IsZoomed(window.hwnd).toBool());
+
+    // Dismissed, nothing.
+    seen.choose = 0;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_NCRBUTTONUP, win32.HTCAPTION, click);
+    try std.testing.expect(!seen.carryOut(window.hwnd));
+}
+
+test "win32: with the tabs in the title bar the caption has the bar's colours, or Mica behind both" {
+    // The caption shows beside the bar, under Windows' buttons. Without
+    // Mica it is given the bar's colours, as they are now; under
+    // `window-theme = ghostty` both have the configured ones, and under a
+    // contrast theme it keeps the system's, on which Windows' buttons are
+    // drawn. The frame reaches over the bar in every case, or the caption
+    // would not be there, and a transparent frame's too.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    const dwm = struct {
+        var reach: i32 = 0;
+        var caption: win32.COLORREF = win32.DWMWA_COLOR_DEFAULT;
+        var text: win32.COLORREF = win32.DWMWA_COLOR_DEFAULT;
+        fn extend(_: win32.HWND, t: i32) bool {
+            reach = t;
+            return true;
+        }
+        fn color(_: win32.HWND, a: win32.DWORD, value: win32.COLORREF) bool {
+            if (a == win32.DWMWA_CAPTION_COLOR) caption = value else text = value;
+            return true;
+        }
+        fn expect(window: *const Window, top: i32, mica: bool, colors: ?TabBar.Colors) !void {
+            try std.testing.expectEqual(top, reach);
+            try std.testing.expectEqual(top, window.reach);
+            try std.testing.expectEqual(mica, window.over_mica);
+            try std.testing.expectEqual(if (colors) |c| c.bar else win32.DWMWA_COLOR_DEFAULT, caption);
+            try std.testing.expectEqual(if (colors) |c| c.text else win32.DWMWA_COLOR_DEFAULT, text);
+        }
+    };
+    TestClear.start(4);
+    defer TestClear.stop();
+    // Before the backdrop there was: no Mica.
+    Transparency.test_build = Transparency.backdrop_build - 1;
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.color;
+    defer Window.test_caption = null;
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    FocusSeen.last = null;
+    defer SystemColors.test_contrast = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 700, 300);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    window.relayout();
+    try dwm.expect(window, 0, false, null);
+
+    var config: Config = try .default(alloc);
+    defer config.deinit();
+    config.@"windows-titlebar-style" = .tabs;
+    const reload = struct {
+        fn f(a: *App, to: *const Config) !void {
+            try std.testing.expect(try a.performAction(.app, .config_change, .{ .config = to }));
+            a.createRequested();
+        }
+    }.f;
+    var before: ?win32.COLORREF = null;
+    for ([_]Config.WindowTheme{ .dark, .light }) |theme| {
+        config.@"window-theme" = theme;
+        try reload(&app, &config);
+        const colors: TabBar.Colors = .of(window);
+        try std.testing.expect(before == null or before.? != colors.bar);
+        before = colors.bar;
+        try dwm.expect(window, window.barHeight(), false, colors);
+    }
+
+    // The configured ones, and after them the bar's own again.
+    config.@"window-theme" = .ghostty;
+    config.background = .{ .r = 0x10, .g = 0x20, .b = 0x30 };
+    try reload(&app, &config);
+    for ([_]win32.WPARAM{ 1, 0 }) |active| {
+        _ = win32.SendMessageW(window.hwnd, win32.WM_NCACTIVATE, active, 0);
+        try std.testing.expectEqual(active != 0, dwm.caption == win32.rgb(0x10, 0x20, 0x30));
+        try dwm.expect(window, window.barHeight(), false, .of(window));
+    }
+    config.@"window-theme" = .light;
+    try reload(&app, &config);
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+
+    // A contrast theme, and none again.
+    SystemColors.test_contrast = SystemColors.test_contrasts[0];
+    app.systemColorsChanged();
+    try dwm.expect(window, window.barHeight(), false, null);
+    {
+        // The line under the bar goes on to the buttons, past the tabs.
+        const printed = try Printed.of(window.bar.hwnd.?);
+        defer printed.deinit();
+        const right = (try clientRect(window.bar.hwnd.?)).right;
+        for ([_]i32{ testBarLayout(window).width, right - 1 }) |x| {
+            try std.testing.expectEqual(SystemColors.test_contrasts[0].highlight, printed.at(x, window.barHeight() - 1));
+            try std.testing.expectEqual(SystemColors.test_contrasts[0].face, printed.at(x, 0));
+        }
+    }
+    SystemColors.test_contrast = null;
+    app.systemColorsChanged();
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+
+    // Mica, which needs a newer build: behind both, with the caption's
+    // colour out of its way; and still there with the tab overview open,
+    // which leaves this bar in sight.
+    Transparency.test_build = Transparency.backdrop_build;
+    window.relayout();
+    try dwm.expect(window, window.barHeight(), true, null);
+    TabOverview.toggle(pane);
+    try std.testing.expect(window.overview.open);
+    try dwm.expect(window, window.barHeight(), true, null);
+    const client = try clientRect(window.hwnd);
+    try std.testing.expectEqual(
+        win32.RECT{ .left = 0, .top = window.barHeight(), .right = client.right, .bottom = client.bottom },
+        try TitledSeen.inClient(window, window.overview.hwnd.?),
+    );
+    TabOverview.close(window);
+
+    // DWM starting again: asked for anew.
+    dwm.reach = -1;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_DWMCOMPOSITIONCHANGED, 0, 0);
+    try dwm.expect(window, window.barHeight(), true, null);
+
+    // Transparent, it has no Mica, and the reach stays.
+    try std.testing.expect(window.setTransparent(true));
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+    dwm.reach = -1;
+    _ = win32.SendMessageW(window.hwnd, win32.WM_DWMCOMPOSITIONCHANGED, 0, 0);
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+    try std.testing.expect(window.setTransparent(false));
+    window.relayout();
+    try dwm.expect(window, window.barHeight(), true, null);
+
+    // Covering its monitor, and with the normal title bar: nothing left.
+    window.toggleFullscreen();
+    try dwm.expect(window, 0, false, null);
+    window.toggleFullscreen();
+    try dwm.expect(window, window.barHeight(), true, null);
+    Transparency.test_build = Transparency.backdrop_build - 1;
+    window.relayout();
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+    config.@"windows-titlebar-style" = .native;
+    try reload(&app, &config);
+    try dwm.expect(window, 0, false, null);
 }
 
 test "win32: an opaque frame's tab bar shows its Mica, but not under window-theme = ghostty" {
@@ -25278,7 +25805,7 @@ test "win32: an opaque frame's tab bar shows its Mica, but not under window-them
     try std.testing.expectEqual(Transparency.Backdrop.mica, TestClear.backdrops[0]);
     try std.testing.expect(window.backdrop == .mica);
     try std.testing.expectEqual(height, dwm.top);
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     // Laid out again as it is: nothing asked of DWM.
     const calls = dwm.calls;
     window.relayout();
@@ -25307,7 +25834,7 @@ test "win32: an opaque frame's tab bar shows its Mica, but not under window-them
     changed.@"window-theme" = .ghostty;
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     try std.testing.expectEqual(0, dwm.top);
-    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expectEqual(0, window.reach);
     changed.@"window-theme" = .dark;
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     try std.testing.expectEqual(height, dwm.top);
@@ -25345,11 +25872,11 @@ test "win32: an opaque frame's tab bar shows its Mica, but not under window-them
     dwm.refuse = true;
     app.config.@"window-show-tab-bar" = .never;
     window.relayout();
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqual(height, window.reach);
     dwm.refuse = false;
     window.relayout();
     try std.testing.expectEqual(0, dwm.top);
-    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expectEqual(0, window.reach);
 
     // A transparent frame: its backdrop is background-blur's, none of
     // this, though its bar shows (else nothing would be asked anyway).
@@ -25362,7 +25889,7 @@ test "win32: an opaque frame's tab bar shows its Mica, but not under window-them
     try std.testing.expect(clear.bar.hwnd != null);
     try std.testing.expectEqual(1, TestClear.backdrop_count);
     try std.testing.expect(clear.backdrop == .default);
-    try std.testing.expectEqual(0, clear.mica_top);
+    try std.testing.expectEqual(0, clear.reach);
 
     // Nor on a build of Windows before the backdrop.
     Transparency.test_build = Transparency.backdrop_build - 1;

@@ -110,6 +110,11 @@ pub fn colorref(c: RGB) win32.COLORREF {
     return win32.rgb(c.r, c.g, c.b);
 }
 
+/// The colour of `c`, whose bytes are red, green and blue from the lowest.
+pub fn rgbOf(c: win32.COLORREF) RGB {
+    return .{ .r = @truncate(c), .g = @truncate(c >> 8), .b = @truncate(c >> 16) };
+}
+
 /// The background moved `t` thousandths of the way to the foreground
 /// (`win32.lerp`, per channel in sRGB).
 pub fn toward(self: FrameColors, t: u32) win32.COLORREF {

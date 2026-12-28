@@ -280,6 +280,21 @@ pub const WM_GETDLGCODE: UINT = 0x0087;
 pub const DLGC_BUTTON: LRESULT = 0x2000;
 /// And from a field.
 pub const DLGC_HASSETSEL: LRESULT = 0x0008;
+/// https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize
+pub const WM_NCCALCSIZE: UINT = 0x0083;
+/// WM_NCCALCSIZE with wParam TRUE: the window's rect as it is to be, which
+/// becomes its client area's; the window's and its client area's before.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nccalcsize_params
+pub const NCCALCSIZE_PARAMS = extern struct {
+    rgrc: [3]RECT,
+    lppos: *WINDOWPOS,
+};
+/// https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncmousemove
+pub const WM_NCMOUSEMOVE: UINT = 0x00A0;
+/// https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncmouseleave
+pub const WM_NCMOUSELEAVE: UINT = 0x02A2;
+/// https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-ncrbuttonup
+pub const WM_NCRBUTTONUP: UINT = 0x00A5;
 pub const WM_KEYFIRST: UINT = 0x0100;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_KEYUP: UINT = 0x0101;
@@ -402,6 +417,9 @@ pub const MA_NOACTIVATE: LRESULT = 3;
 /// WM_SYSCOMMAND: the system uses wParam's low four bits internally; mask
 /// them before comparing.
 pub const SC_MASK: WPARAM = 0xFFF0;
+pub const SC_SIZE: WPARAM = 0xF000;
+pub const SC_MOVE: WPARAM = 0xF010;
+pub const SC_MINIMIZE: WPARAM = 0xF020;
 pub const SC_MAXIMIZE: WPARAM = 0xF030;
 pub const SC_CLOSE: WPARAM = 0xF060;
 pub const SC_KEYMENU: WPARAM = 0xF100;
@@ -1047,6 +1065,13 @@ pub extern "dwmapi" fn DwmGetWindowAttribute(
 /// The frame's visible bounds, a RECT in screen coordinates, without the
 /// invisible resize borders GetWindowRect includes (dwmapi.h).
 pub const DWMWA_EXTENDED_FRAME_BOUNDS: DWORD = 9;
+/// The place of the caption's buttons, a RECT in the window's own
+/// coordinates (dwmapi.h).
+pub const DWMWA_CAPTION_BUTTON_BOUNDS: DWORD = 5;
+/// DWM's part of a frame that draws in its own caption: true if it handled
+/// the message, with the answer in `result`.
+/// https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmdefwindowproc
+pub extern "dwmapi" fn DwmDefWindowProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM, result: *LRESULT) callconv(.winapi) BOOL;
 /// A BOOL to set: DWM stops showing the window, which stays visible to
 /// every other API (dwmapi.h). The app cloaks nothing; tests do.
 pub const DWMWA_CLOAK: DWORD = 13;
@@ -2155,6 +2180,8 @@ pub const TOOLINFOW = extern struct {
 /// AppendMenuW's flags. MF_STRING is 0: an item of text, enabled and not
 /// checked.
 pub const MF_STRING: UINT = 0x0000;
+/// EnableMenuItem's, with the item given by its id.
+pub const MF_ENABLED: UINT = 0x0000;
 pub const MF_GRAYED: UINT = 0x0001;
 pub const MF_CHECKED: UINT = 0x0008;
 /// The id is a submenu's HMENU, which the menu then owns.
@@ -2216,6 +2243,7 @@ pub extern "user32" fn GetMenuItemInfoW(menu: HMENU, item: UINT, by_position: BO
 /// The window menu's copy that `hwnd` may change; `revert` puts the
 /// system's own back.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmenu
+pub extern "user32" fn EnableMenuItem(menu: HMENU, item: UINT, enable: UINT) callconv(.winapi) BOOL;
 pub extern "user32" fn GetSystemMenu(hwnd: HWND, revert: BOOL) callconv(.winapi) ?HMENU;
 pub extern "user32" fn GetMenuStringW(menu: HMENU, item: UINT, text: ?[*]u16, max: c_int, flags: UINT) callconv(.winapi) c_int;
 /// GetGuiResources' count of the process's USER objects, menus among them.
@@ -2557,6 +2585,15 @@ pub const WM_NCHITTEST: UINT = 0x0084;
 /// WM_NCHITTEST: the message is sent on to the windows under this one in
 /// the same thread, until one of them returns another code.
 pub const HTTRANSPARENT: LRESULT = -1;
+/// The caption, by which Windows moves the window, and the sizing border
+/// along its top.
+pub const HTCAPTION: u16 = 2;
+pub const HTTOP: u16 = 12;
+/// The sizing border's height, less the padding around it, which
+/// SM_CXPADDEDBORDER is; a caption button's width.
+pub const SM_CYSIZEFRAME: c_int = 33;
+pub const SM_CXPADDEDBORDER: c_int = 92;
+pub const SM_CXSIZE: c_int = 30;
 /// https://learn.microsoft.com/en-us/windows/win32/gdi/wm-printclient
 pub const WM_PRINTCLIENT: UINT = 0x0318;
 /// WM_PRINTCLIENT: draw the client area.

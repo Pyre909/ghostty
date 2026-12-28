@@ -31,6 +31,7 @@ const fillGdi = @import("Canvas.zig").fillGdi;
 const FrameColors = @import("FrameColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
+const TitleBar = @import("TitleBar.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const DragHandle = @import("DragHandle.zig");
 const SearchBar = @import("SearchBar.zig");
@@ -734,6 +735,12 @@ pub const Colors = struct {
     /// for none, as the shown tab's own ground shows it.
     line: ?win32.COLORREF = null,
 
+    /// The caption's, for one that shows beside the bar
+    /// (`Window.syncCaption`).
+    pub fn caption(self: Colors) FrameColors {
+        return .{ .background = FrameColors.rgbOf(self.bar), .foreground = FrameColors.rgbOf(self.text) };
+    }
+
     pub fn of(window: *const Window) Colors {
         // As WinUI's TabView, but for the shown tab's title: there it is in
         // the highlight on the window's colour, which are no pair, and may
@@ -812,6 +819,13 @@ pub fn wndProc(
             const font = window.bar.fontFor(Window.dpiOf(window.app, hwnd), window.app.config.@"window-title-font-family");
             drawGdi(window, hwnd, hdc, client, Colors.of(window), font);
             return 0;
+        },
+
+        // As the title bar, its empty part is the frame's caption.
+        win32.WM_NCHITTEST => {
+            var at: win32.POINT = pointAt(lparam);
+            if (win32.ScreenToClient(hwnd, &at).toBool() and
+                TitleBar.through(window, at, layoutOf(window, hwnd).hit(at.x, at.y))) return win32.HTTRANSPARENT;
         },
 
         win32.WM_MOUSEMOVE => {
@@ -1025,7 +1039,8 @@ pub fn wndProc(
 fn layoutOf(window: *Window, hwnd: win32.HWND) Layout {
     var client: RECT = undefined;
     const width = if (win32.GetClientRect(hwnd, &client).toBool()) client.right else 0;
-    return .init(Metrics.init(Window.dpiOf(window.app, hwnd)), window.tabs.items.len, width, window.bar.scroll);
+    const m: Metrics = .init(Window.dpiOf(window.app, hwnd));
+    return .init(m, window.tabs.items.len, @max(0, width - TitleBar.grip(window, m)), window.bar.scroll);
 }
 
 /// What a mouse message's `lparam` points at in the bar.
@@ -1064,7 +1079,7 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
     if (paintLayer(window, hwnd, hdc, client, colors)) return;
     // Not in a transparent frame, which a refusal can leave extended
     // (`Mica.leave`): its bar is layered, not over Mica.
-    if (window.mica_top > 0 and !window.transparent and paintOverMica(window, hwnd, hdc, client, colors, font)) return;
+    if (window.over_mica and !window.transparent and paintOverMica(window, hwnd, hdc, client, colors, font)) return;
 
     // Drawn off the screen, then copied at once, so that it never flickers.
     const mem = win32.CreateCompatibleDC(hdc) orelse return;
@@ -1095,7 +1110,7 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, c
     };
 
     // Not clear in a transparent frame, whose bar is layered (`paint`).
-    const clear = window.mica_top > 0 and !window.transparent;
+    const clear = window.over_mica and !window.transparent;
     const made = bar.layer.bound == null;
     const painter = bar.layer.begin(
         alloc,
@@ -1208,7 +1223,7 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces
     // A dragged tab is drawn last, over the others, under the pointer;
     // nothing is highlighted meanwhile.
     const drag: ?Drag = if (window.bar.drag) |d| (if (d.active) d else null) else null;
-    if (colors.line) |c| canvas.fill(underIn(.{ .left = 0, .top = 0, .right = l.width, .bottom = l.m.height }, l.m), c);
+    if (colors.line) |c| canvas.fill(underIn(.{ .left = 0, .top = 0, .right = l.width + TitleBar.grip(window, l.m), .bottom = l.m.height }, l.m), c);
     for (window.tabs.items, 0..) |t, index| {
         if (drag) |d| if (d.index == index) continue;
         const hover: Hover = if (drag != null)

@@ -34,6 +34,7 @@ const App = @import("App.zig").App;
 const Surface = @import("Surface.zig").Surface;
 pub const Tab = @import("Tab.zig");
 const TabBar = @import("TabBar.zig");
+const TitleBar = @import("TitleBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
 const SearchBar = @import("SearchBar.zig");
 const SystemColors = @import("SystemColors.zig");
@@ -196,9 +197,23 @@ buffered_paint: bool,
 backdrop: Transparency.Backdrop,
 
 /// How far the frame was last extended into the client area, over the tab
-/// bar, for its Mica to show there (`Mica.apply`); 0 for not at all, as a
-/// new frame is. The bar draws over Mica while it is above 0.
-mica_top: i32,
+/// bar, for its Mica to show there or for its caption to be there
+/// (`Mica.apply`, `titleTabs`); 0 for not at all, as a new frame is.
+reach: i32,
+
+/// Whether it reaches over the bar with Mica behind it, which the bar
+/// draws over.
+over_mica: bool,
+
+/// Whether the frame's client area was last worked out with the tab bar
+/// as its title bar (TitleBar.zig): `titleTabs`, but for a frame that
+/// covers its monitor. Set only just before the frame is worked out
+/// again, so that the two never differ.
+title_tabs: bool = false,
+
+/// The colours the caption was last given for the bar's sake
+/// (`syncCaption`), null for none.
+bar_caption: ?FrameColors = null,
 
 /// How often DWM has refused `askDwmAgain` since it last said it started
 /// again.
@@ -586,7 +601,7 @@ fn layoutAreaFor(self: *const Window, count: usize) ?win32.RECT {
     var client: win32.RECT = undefined;
     if (!win32.GetClientRect(self.hwnd, &client).toBool()) return null;
     if (!win32.IsIconic(self.hwnd).toBool()) {
-        client.top = @min(client.bottom, client.top + self.barHeightFor(count));
+        client.top = @min(client.bottom, client.top + self.barBottomFor(count));
         return client;
     }
     var area: ?win32.RECT = null;
@@ -1510,7 +1525,8 @@ pub fn createBare(app: *App, kind: Kind, transparent: bool) !*Window {
         .transparent = false,
         .buffered_paint = false,
         .backdrop = .default,
-        .mica_top = 0,
+        .reach = 0,
+        .over_mica = false,
         .fullscreen = null,
         .decoration = null,
         .quick = kind == .quick,
@@ -1571,6 +1587,9 @@ pub fn createBare(app: *App, kind: Kind, transparent: bool) !*Window {
     // Before the bar, which is layered in a transparent frame.
     if (transparent) self.makeTransparent();
     self.bar.create(self);
+    // Before the frame is measured or shown, and only once there is a bar
+    // to have in it.
+    if (TitleBar.wanted(self)) self.frameAgain();
 
     // Windows announces a change of its app mode and its colours only to
     // the top-level windows there are, so one made before this frame
@@ -1697,6 +1716,7 @@ pub fn setTransparent(self: *Window, on: bool) bool {
             if (RenderWindow.create(surface)) |made| surface.setRenderTarget(made, true);
         }
     }
+    self.syncCaption();
     _ = win32.RedrawWindow(self.hwnd, null, null, win32.RDW_INVALIDATE | win32.RDW_ERASE | win32.RDW_FRAME | win32.RDW_ALLCHILDREN);
     return true;
 }
@@ -2615,6 +2635,19 @@ fn handleMessage(
             return 0;
         },
 
+        // With the tab bar as the title bar, the client area reaches over
+        // the caption, and what the frame answers for the pointer there is
+        // DWM's or its own (TitleBar.zig). DefWindowProcW below otherwise.
+        win32.WM_NCCALCSIZE => if (wparam != 0 and self.titleTabs()) return TitleBar.calcSize(hwnd, wparam, lparam),
+        win32.WM_NCHITTEST => if (self.titleTabs()) return TitleBar.hitTest(self, wparam, lparam),
+        win32.WM_NCMOUSEMOVE, win32.WM_NCMOUSELEAVE => if (self.titleTabs()) {
+            if (TitleBar.forButtons(hwnd, msg, wparam, lparam)) |result| return result;
+        },
+        win32.WM_NCRBUTTONUP => if (wparam == win32.HTCAPTION and self.titleTabs()) {
+            TitleBar.menu(self, lparam);
+            return 0;
+        },
+
         // The least the frame may be made, by its borders or by
         // SetWindowPos, which DefWindowProcW holds to it in
         // WM_WINDOWPOSCHANGING.
@@ -2827,6 +2860,7 @@ fn handleMessage(
         // terminals, which their own swap chains draw. Opaque in a
         // transparent frame too (`Transparency.fillOpaque`).
         win32.WM_PAINT => {
+            TitleBar.follow(self);
             var paint: win32.PAINTSTRUCT = undefined;
             const hdc = win32.BeginPaint(hwnd, &paint) orelse return 0;
             defer _ = win32.EndPaint(hwnd, &paint);
@@ -2838,6 +2872,7 @@ fn handleMessage(
             } else {
                 _ = win32.FillRect(hdc, &paint.rcPaint, brush);
             }
+            TitleBar.paint(self, hdc);
             return 0;
         },
 
@@ -3012,9 +3047,16 @@ pub fn requestCloseTabs(self: *Window, at: usize, mode: apprt.action.CloseTabMod
     return true;
 }
 
+/// Whether the tab bar is the frame's title bar now (TitleBar.zig): not
+/// while the window covers its monitor, when it has neither.
+pub fn titleTabs(self: *const Window) bool {
+    return self.title_tabs and self.fullscreen == null;
+}
+
 /// Whether the tab bar shows: as `window-show-tab-bar` asks, `auto` with
-/// two tabs or more, and never while the window covers its monitor, as
-/// Windows Terminal hides its tabs then.
+/// two tabs or more, always as the title bar, as GTK shows its tabs in the
+/// header bar whatever the option says, and never while the window covers
+/// its monitor, as Windows Terminal hides its tabs then.
 pub fn barShown(self: *const Window) bool {
     return self.barShownFor(self.tabs.items.len);
 }
@@ -3022,6 +3064,7 @@ pub fn barShown(self: *const Window) bool {
 /// Whether the bar shows with `count` tabs (`barShown`).
 fn barShownFor(self: *const Window, count: usize) bool {
     if (self.bar.hwnd == null or self.fullscreen != null) return false;
+    if (self.titleTabs()) return true;
     return switch (self.app.config.@"window-show-tab-bar") {
         .always => true,
         .auto => count >= 2,
@@ -3040,13 +3083,25 @@ fn barHeightFor(self: *const Window, count: usize) i32 {
     return TabBar.Metrics.init(dpiOf(self.app, self.hwnd)).height;
 }
 
-/// Show the bar along the top of the client area, or hide it, scrolled
-/// to show the shown tab at its new width. A title field open in it ends
+/// How far down the client area the bar reaches while it shows, where the
+/// terminals start, else 0.
+pub fn barBottom(self: *const Window) i32 {
+    return self.barBottomFor(self.tabs.items.len);
+}
+
+/// How far the bar reaches with `count` tabs (`barShownFor`).
+fn barBottomFor(self: *const Window, count: usize) i32 {
+    return TitleBar.top(self) + self.barHeightFor(count);
+}
+
+/// Show the bar along the top of the client area, up to the frame's
+/// buttons if it is the title bar, or hide it, scrolled to show the shown
+/// tab at its new width. A title field open in it ends
 /// as the bar hides (one tab left, fullscreen, or the config), committed
 /// as the focus leaving it commits it: hidden, it would go on taking the
 /// keys. The focus it held goes to the shown tab's terminal, as a hidden
 /// search field gives it back.
-fn placeBar(self: *Window) void {
+pub fn placeBar(self: *Window) void {
     const hwnd = self.bar.hwnd orelse return;
     const height = self.barHeight();
     if (height == 0) if (self.bar.editor.edit) |edit| {
@@ -3058,7 +3113,8 @@ fn placeBar(self: *Window) void {
     if (!win32.GetClientRect(self.hwnd, &client).toBool()) return;
     const flags: win32.UINT = win32.SWP_NOZORDER | win32.SWP_NOACTIVATE |
         if (height > 0) win32.SWP_SHOWWINDOW else win32.SWP_HIDEWINDOW;
-    _ = win32.SetWindowPos(hwnd, null, 0, 0, client.right, height, flags);
+    const width = client.right - if (self.titleTabs()) TitleBar.buttons(self) else 0;
+    _ = win32.SetWindowPos(hwnd, null, 0, TitleBar.top(self), @max(0, width), height, flags);
     self.bar.scrollToShow(self, self.selected);
     self.bar.invalidate();
 }
@@ -3954,6 +4010,7 @@ pub fn relayout(self: *Window) void {
     _ = TabOverview.place(self);
     // Over the bar as it is now placed.
     Mica.apply(self);
+    self.syncCaption();
     // The terminals moved, and Win32 tells the one now under a still
     // pointer with a WM_MOUSEMOVE that is no move (`Surface.followMouse`).
     if (cursorScreenPos()) |pt| self.app.pointer = pt;
@@ -4393,7 +4450,10 @@ pub fn frameDark(
 /// next one tries again.
 pub fn applyTheme(self: *Window) void {
     // Mica behind the bar, but not under the configured colours.
-    defer Mica.apply(self);
+    defer {
+        Mica.apply(self);
+        self.syncCaption();
+    }
     const colors = if (SystemColors.contrast() == null) FrameColors.of(&self.app.config, self.app.window_theme_override) else null;
     const dark = if (colors) |c| c.dark() else frameDark(&self.app.config, self.app.system_scheme, self.app.window_theme_override);
     MenuMode.follow(dark and SystemColors.contrast() == null);
@@ -4489,6 +4549,24 @@ fn captionActivated(self: *Window, active: bool) void {
     self.bar.invalidate();
 }
 
+/// With the bar as the title bar and no Mica behind it, give the caption
+/// the bar's colours: it shows beside the bar, under Windows' buttons.
+/// Under `window-theme = ghostty` it has them already (`applyTheme`), and
+/// under a contrast theme it keeps the system's, which Windows' buttons
+/// are drawn to be read on. The system's come back when that ends.
+fn syncCaption(self: *Window) void {
+    if (self.frame_colors != null) {
+        self.bar_caption = null;
+        return;
+    }
+    const want: ?FrameColors = if (self.titleTabs() and !self.over_mica and SystemColors.contrast() == null)
+        TabBar.Colors.of(self).caption()
+    else
+        null;
+    if (std.meta.eql(want, self.bar_caption)) return;
+    if (setCaptionColors(self.hwnd, want)) self.bar_caption = want;
+}
+
 /// For tests: what answers in place of DwmSetWindowAttribute for the
 /// caption's colours, which DwmGetWindowAttribute does not read back
 /// (E_INVALIDARG, measured on build 26300).
@@ -4563,7 +4641,7 @@ pub fn applyInitialSize(self: *Window, surface: *const Surface, size: apprt.acti
     _ = resizeClient(
         self.hwnd,
         scaledSize(size.width, scale) +| ScrollBar.width(surface),
-        scaledSize(size.height, scale) +| self.barHeight(),
+        scaledSize(size.height, scale) +| self.barBottom(),
     );
 }
 
@@ -4596,8 +4674,8 @@ fn minTrackSize(self: *const Window, info: *win32.MINMAXINFO) void {
     const least = self.leastClient();
     const frame_w = (window.right - window.left) - (client.right - client.left);
     const frame_h = (window.bottom - window.top) - (client.bottom - client.top);
-    const width = @min(least.width +| frame_w, work.right - work.left);
-    const height = @min(least.height +| self.barHeight() +| frame_h, work.bottom - work.top);
+    const width = @min(@max(least.width, TitleBar.least(self)) +| frame_w, work.right - work.left);
+    const height = @min(least.height +| self.barBottom() +| frame_h, work.bottom - work.top);
     info.ptMinTrackSize.x = @max(info.ptMinTrackSize.x, width);
     info.ptMinTrackSize.y = @max(info.ptMinTrackSize.y, height);
 }
@@ -4706,8 +4784,8 @@ fn growToLeast(self: *Window) void {
         return;
     }
     const least = self.leastClient();
-    const width = @max(client.right, least.width);
-    const height = @max(client.bottom, least.height +| self.barHeight());
+    const width = @max(client.right, least.width, TitleBar.least(self));
+    const height = @max(client.bottom, least.height +| self.barBottom());
     if (width == client.right and height == client.bottom) return;
     _ = resizeClient(self.hwnd, width, height);
 }
@@ -4842,7 +4920,7 @@ pub fn resizeToTerminal(self: *Window, surface: *Surface, size: apprt.action.Res
     _ = resizeClient(
         self.hwnd,
         if (size.width > 0) scaledSize(size.width, scale.x) +| ScrollBar.width(surface) else area.right - area.left,
-        (if (size.height > 0) scaledSize(size.height, scale.y) else area.bottom - area.top) +| self.barHeight(),
+        (if (size.height > 0) scaledSize(size.height, scale.y) else area.bottom - area.top) +| self.barBottom(),
     );
 }
 
@@ -4947,6 +5025,7 @@ pub fn toggleFullscreen(self: *Window) void {
 
     if (self.fullscreen) |restore| {
         self.fullscreen = null;
+        self.title_tabs = TitleBar.wanted(self);
         // The bar comes back with the window's frame. Laid out here, not
         // only from WM_SIZE, which does not come when the client area keeps
         // its size (a monitor whose work area is all of it); terminals
@@ -5141,8 +5220,9 @@ pub fn toggleDecorations(self: *Window) void {
     self.applyDecorations();
 }
 
-/// Give the frame the styles `isDecorated` asks for, keeping its rect, or a
-/// maximized one the work area (`refitMaximized`). A window that covers its
+/// Give the frame the styles `isDecorated` asks for, and the title bar
+/// `windows-titlebar-style` does, keeping its rect, or a maximized one the
+/// work area (`frameAgain`). A window that covers its
 /// monitor has none of them, and takes them when it leaves
 /// (`toggleFullscreen`); the quick terminal never has them (`quick`). The
 /// client area grows or shrinks by the caption, and the terminals are laid
@@ -5153,12 +5233,19 @@ pub fn applyDecorations(self: *Window) void {
     const style = win32.GetWindowLongPtrW(self.hwnd, win32.GWL_STYLE);
     const overlapped: isize = win32.WS_OVERLAPPEDWINDOW;
     const want = (style & ~overlapped) | frameStyle(self.isDecorated());
-    if (want == style) return;
-    _ = win32.SetWindowLongPtrW(self.hwnd, win32.GWL_STYLE, want);
+    if (want == style and TitleBar.wanted(self) == self.title_tabs) return;
+    if (want != style) _ = win32.SetWindowLongPtrW(self.hwnd, win32.GWL_STYLE, want);
+    self.frameAgain();
+}
 
-    const reframe = win32.SWP_NOZORDER | win32.SWP_NOOWNERZORDER | win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED;
-    _ = win32.SetWindowPos(self.hwnd, null, 0, 0, 0, 0, win32.SWP_NOMOVE | win32.SWP_NOSIZE | reframe);
-    self.refitMaximized(reframe);
+/// Have Windows work the frame out again, with the tab bar as its title
+/// bar or not (`title_tabs`), at the rect it has, or a maximized one at the
+/// work area (`refitMaximized`).
+fn frameAgain(self: *Window) void {
+    self.title_tabs = TitleBar.wanted(self);
+    const flags = win32.SWP_NOZORDER | win32.SWP_NOOWNERZORDER | win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED;
+    _ = win32.SetWindowPos(self.hwnd, null, 0, 0, 0, 0, win32.SWP_NOMOVE | win32.SWP_NOSIZE | flags);
+    self.refitMaximized(flags);
 }
 
 /// Give each terminal of every tab the scroll bar the configuration asks

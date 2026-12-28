@@ -4066,6 +4066,26 @@ else
 /// The default style is `native`.
 @"gtk-titlebar-style": GtkTitlebarStyle = .native,
 
+/// The style of the title bar on Windows. Available values are `native`
+/// and `tabs`.
+///
+/// `native` is the system's title bar with the window's title. The tab bar,
+/// while it shows, is below it.
+///
+/// `tabs` puts the tab bar in the title bar, beside the system's minimize,
+/// maximize and close buttons, which leaves more of the window to the
+/// terminal. The tab bar then always shows, whatever `window-show-tab-bar`
+/// says. The window is dragged by the tab bar's empty part, where a double
+/// click maximizes it and a right click opens the window's menu.
+///
+/// A window without decorations (`window-decoration = none`) has no title
+/// bar, and its tab bar is as with `native`.
+///
+/// The default is `native`.
+///
+/// Windows only.
+@"windows-titlebar-style": WindowsTitlebarStyle = .native,
+
 /// If `true` (default), then the Ghostty GTK tabs will be "wide." Wide tabs
 /// are the new typical Gnome style where tabs fill their available space.
 /// If you set this to `false` then tabs will only take up space they need,
@@ -9650,6 +9670,12 @@ pub const GtkToolbarStyle = enum {
     flat,
     raised,
     @"raised-border",
+};
+
+/// See windows-titlebar-style
+pub const WindowsTitlebarStyle = enum {
+    native,
+    tabs,
 };
 
 /// See gtk-titlebar-style

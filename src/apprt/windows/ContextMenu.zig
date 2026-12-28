@@ -518,7 +518,7 @@ pub var test_track: if (builtin.is_test) ?*const fn (win32.HMENU, win32.HWND, wi
 /// Run `menu`, owned by `owner`, at `at` on the screen until an item is
 /// chosen, its id, or it is dismissed, 0. A menu Windows cannot show is
 /// logged and answers 0 as well.
-fn track(menu: win32.HMENU, owner: win32.HWND, at: win32.POINT) u32 {
+pub fn track(menu: win32.HMENU, owner: win32.HWND, at: win32.POINT) u32 {
     if (builtin.is_test) return if (test_track) |seen| seen(menu, owner, at) else 0;
     // TrackPopupMenuEx answers 0 both when the menu is dismissed and when
     // it fails, which sets the last error.
