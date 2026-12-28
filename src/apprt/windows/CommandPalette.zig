@@ -2214,8 +2214,9 @@ fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, 
         if (dib) |d| {
             // What GDI drew is in the bitmap only once it is flushed.
             _ = win32.GdiFlush();
-            if (line) |c| roundIn(d, item.right, inside, m.row_corner - m.line, c);
-            roundIn(d, item.right, row.fill, m.row_corner, look.back);
+            const width: usize = @intCast(item.right);
+            if (line) |c| Dib.roundIn(d.pixels, width, inside, m.row_corner - m.line, c);
+            Dib.roundIn(d.pixels, width, row.fill, m.row_corner, look.back);
         }
     }
     const text = SystemColors.on(ground, look.text);
@@ -2230,11 +2231,6 @@ fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, 
     const spans = entry.spans(p.query);
     drawSpanned(hdc, alloc, entry.subtitle(), spans.subtitle, row.subtitle, .{ .normal = p.fonts.small, .bold = p.fonts.small_bold }, dim, match_color);
     drawSpanned(hdc, alloc, entry.title, spans.title, row.title, .{ .normal = p.fonts.title, .bold = p.fonts.title_bold }, text, match_color);
-}
-
-/// `Dib.roundIn` for a `box` in a row's bitmap, `width` wide, on `back`.
-fn roundIn(dib: Dib, width: i32, box: RECT, radius: i32, back: win32.COLORREF) void {
-    Dib.roundIn(dib.pixels, @intCast(width), box, radius, .{ @truncate(back >> 16), @truncate(back >> 8), @truncate(back) });
 }
 
 /// Draw `text` on one line in `r`, in `fonts.normal` and `color`, but

@@ -63,6 +63,11 @@ pub fn discIn(size: u32, x: u32, y: u32, radius: f32) f32 {
     return discCoverage(@as(f32, @floatFromInt(x)) + 0.5 - c, @as(f32, @floatFromInt(y)) + 0.5 - c, radius);
 }
 
+/// `color` as a pixel has it: blue, green, red.
+fn bytesOf(color: win32.COLORREF) [3]u8 {
+    return .{ @truncate(color >> 16), @truncate(color >> 8), @truncate(color) };
+}
+
 /// The radii of a rectangle's corners in pixels, 0 for a square one, as CSS
 /// lists them: clockwise from the upper left.
 pub const Corners = struct {
@@ -78,10 +83,10 @@ pub const Corners = struct {
 
 /// Give what GDI drew into `pixels`, `width` wide, the alpha it leaves out,
 /// for UpdateLayeredWindow: opaque, but round at `corners`, with the frame,
-/// `line` pixels wide and `rgb` (blue, green, red), drawn round with them,
-/// and premultiplied. The pixels GDI drew inside the frame's curve stay,
-/// so text cut at a corner is cut by the curve.
-pub fn roundOff(pixels: [][4]u8, width: usize, line: i32, rgb: [3]u8, corners: Corners) void {
+/// `line` pixels wide in `color`, drawn round with them, and
+/// premultiplied. The pixels GDI drew inside the frame's curve stay, so
+/// text cut at a corner is cut by the curve.
+pub fn roundOff(pixels: [][4]u8, width: usize, line: i32, color: win32.COLORREF, corners: Corners) void {
     const height = pixels.len / width;
     std.debug.assert(pixels.len == width * height);
     for (pixels) |*p| p[3] = 255;
@@ -103,17 +108,17 @@ pub fn roundOff(pixels: [][4]u8, width: usize, line: i32, rgb: [3]u8, corners: C
             const inside = @min(covered, discCoverage(dx, dy, inner));
             const at = (if (lower) height - 1 - y else y) * width + if (right) width - 1 - x else x;
             const p = &pixels[at];
-            for (p[0..3], rgb) |*c, l| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * inside + @as(f32, @floatFromInt(l)) * (covered - inside)));
+            for (p[0..3], bytesOf(color)) |*c, l| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * inside + @as(f32, @floatFromInt(l)) * (covered - inside)));
             p[3] = @intFromFloat(@round(255 * covered));
         };
     }
 }
 
 /// Round the corners of a box GDI filled in `pixels`, `width` wide, to
-/// `radius`: past the curve they are `back` (blue, green, red), smooth
-/// between. The box, `left`, `top`, `right` and `bottom`, is cut to the
-/// bitmap's edges, its corners staying where they are.
-pub fn roundIn(pixels: [][4]u8, width: usize, box: win32.RECT, radius: i32, back: [3]u8) void {
+/// `radius`: past the curve they are `back`, smooth between. The box,
+/// `left`, `top`, `right` and `bottom`, is cut to the bitmap's edges, its
+/// corners staying where they are.
+pub fn roundIn(pixels: [][4]u8, width: usize, box: win32.RECT, radius: i32, back: win32.COLORREF) void {
     const height = pixels.len / width;
     std.debug.assert(pixels.len == width * height);
     const wide = box.right - box.left;
@@ -130,7 +135,7 @@ pub fn roundIn(pixels: [][4]u8, width: usize, box: win32.RECT, radius: i32, back
             for ([_]i32{ box.left + x, box.right - 1 - x }) |px| for ([_]i32{ box.top + y, box.bottom - 1 - y }) |py| {
                 if (px < 0 or py < 0 or px >= width or py >= height) continue;
                 const p = &pixels[@as(usize, @intCast(py)) * width + @as(usize, @intCast(px))];
-                for (p[0..3], back) |*c, b| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * covered + @as(f32, @floatFromInt(b)) * (1 - covered)));
+                for (p[0..3], bytesOf(back)) |*c, b| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * covered + @as(f32, @floatFromInt(b)) * (1 - covered)));
             };
         }
     }
@@ -152,7 +157,7 @@ test "win32: a box's corners are rounded into what is behind it, smoothly, and n
         p.* = .{ c[0], c[1], c[2], 7 };
     }
     var pixels = square;
-    roundIn(&pixels, width, box, 6, back);
+    roundIn(&pixels, width, box, 6, win32.rgb(back[2], back[1], back[0]));
     var taken: f64 = 0;
     var blended: usize = 0;
     for (0..height) |y| for (0..width) |x| {
@@ -180,18 +185,18 @@ test "win32: a box's corners are rounded into what is behind it, smoothly, and n
 
     // Cut by the bitmap's edges: only the corners that are in it.
     pixels = square;
-    roundIn(&pixels, width, .{ .left = -4, .top = -4, .right = 27, .bottom = 18 }, 4, back);
+    roundIn(&pixels, width, .{ .left = -4, .top = -4, .right = 27, .bottom = 18 }, 4, win32.rgb(back[2], back[1], back[0]));
     try testing.expectEqual(square[0], pixels[0]);
     try testing.expectEqualSlices(u8, &back, pixels[17 * width + 26][0..3]);
     // By one pixel, right and below: none goes to the next row.
     pixels = square;
-    roundIn(&pixels, width, .{ .left = 3, .top = 2, .right = width + 1, .bottom = height + 1 }, 6, back);
+    roundIn(&pixels, width, .{ .left = 3, .top = 2, .right = width + 1, .bottom = height + 1 }, 6, win32.rgb(back[2], back[1], back[0]));
     try testing.expectEqualSlices(u8, &back, pixels[2 * width + 3][0..3]);
     for (0..height) |y| try testing.expectEqual(square[y * width], pixels[y * width]);
     // No radius, and no box.
     pixels = square;
-    roundIn(&pixels, width, box, 0, back);
-    roundIn(&pixels, width, .{ .left = 5, .top = 5, .right = 5, .bottom = 9 }, 6, back);
+    roundIn(&pixels, width, box, 0, win32.rgb(back[2], back[1], back[0]));
+    roundIn(&pixels, width, .{ .left = 5, .top = 5, .right = 5, .bottom = 9 }, 6, win32.rgb(back[2], back[1], back[0]));
     try testing.expectEqualSlices([4]u8, &square, &pixels);
 }
 
@@ -211,11 +216,11 @@ test "win32: a label's pixels are opaque but for its round corners, where its fr
 
     // No round corner: only the alpha is new.
     var pixels = square;
-    roundOff(&pixels, width, 1, frame, .{});
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .{});
     for (pixels, square) |p, was| try testing.expectEqual([4]u8{ was[0], was[1], was[2], 255 }, p);
 
     pixels = square;
-    roundOff(&pixels, width, 1, frame, .all(8));
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .all(8));
     var clear: usize = 0;
     var blended: usize = 0;
     for (0..height) |y| for (0..width) |x| {
@@ -248,28 +253,28 @@ test "win32: a label's pixels are opaque but for its round corners, where its fr
 
     // One corner alone, as a link preview's: the other three stay square.
     pixels = square;
-    roundOff(&pixels, width, 1, frame, .{ .upper_right = 6 });
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .{ .upper_right = 6 });
     try testing.expectEqual(0, pixels[width - 1][3]);
     for ([_]usize{ 0, (height - 1) * width, height * width - 1 }) |i| try testing.expectEqual(255, pixels[i][3]);
     pixels = square;
-    roundOff(&pixels, width, 1, frame, .{ .upper_left = 6 });
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .{ .upper_left = 6 });
     try testing.expectEqual(0, pixels[0][3]);
     for ([_]usize{ width - 1, (height - 1) * width, height * width - 1 }) |i| try testing.expectEqual(255, pixels[i][3]);
 
     // Text cut at a corner: kept inside the curve, gone outside it.
     pixels = square;
     for (0..8) |i| pixels[(i + 1) * width + i + 1] = .{ 255, 255, 255, 0 };
-    roundOff(&pixels, width, 1, frame, .all(8));
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .all(8));
     try testing.expectEqual([4]u8{ 255, 255, 255, 255 }, pixels[7 * width + 7]);
     try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, pixels[0]);
 
     // Corners wider than the label meet in its middle, and one a pixel
     // high has none.
     pixels = square;
-    roundOff(&pixels, width, 1, frame, .all(100));
+    roundOff(&pixels, width, 1, win32.rgb(frame[2], frame[1], frame[0]), .all(100));
     try testing.expectEqual(0, pixels[0][3]);
     try testing.expect(pixels[(height / 2) * width][3] > 250);
-    roundOff(pixels[0..width], width, 1, frame, .all(8));
+    roundOff(pixels[0..width], width, 1, win32.rgb(frame[2], frame[1], frame[0]), .all(8));
     for (pixels[0..width]) |p| try testing.expectEqual(255, p[3]);
 }
 

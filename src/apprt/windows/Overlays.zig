@@ -665,7 +665,7 @@ fn give(surface: *Surface, hwnd: win32.HWND) bool {
             // What GDI drew is in the bitmap only once it is flushed.
             _ = win32.GdiFlush();
             const line = lookOf(o, colors, background).line;
-            Dib.roundOff(dib.pixels, @intCast(client.right), lineOf(dpi), .{ @truncate(line >> 16), @truncate(line >> 8), @truncate(line) }, o.corners(dpi));
+            Dib.roundOff(dib.pixels, @intCast(client.right), lineOf(dpi), line, o.corners(dpi));
             if (Transparency.setPixels(hwnd, dc, .{ .cx = client.right, .cy = client.bottom })) return true;
             allSquare(surface.app);
             return false;
