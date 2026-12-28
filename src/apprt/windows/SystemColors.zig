@@ -101,13 +101,19 @@ pub const Contrast = struct {
     highlight: win32.COLORREF,
     highlight_text: win32.COLORREF,
 
-    /// What is written on `ground`, if it is one of these; on the text's
-    /// colour, the window's.
-    fn on(self: Contrast, ground: win32.COLORREF) ?win32.COLORREF {
-        if (ground == self.highlight) return self.highlight_text;
-        if (ground == self.window) return self.text;
-        if (ground == self.face) return self.face_text;
-        if (ground == self.text) return self.window;
+    /// What is written on `ground` for `color`, if `ground` is one of
+    /// these; on the text's colour, the window's. `color` itself where the
+    /// two are a pair: a theme can give two grounds one colour, and each
+    /// its own text.
+    fn on(self: Contrast, ground: win32.COLORREF, color: win32.COLORREF) ?win32.COLORREF {
+        const pairs = [_][2]win32.COLORREF{
+            .{ self.highlight, self.highlight_text },
+            .{ self.window, self.text },
+            .{ self.face, self.face_text },
+            .{ self.text, self.window },
+        };
+        for (pairs) |p| if (ground == p[0] and color == p[1]) return color;
+        for (pairs) |p| if (ground == p[0]) return p[1];
         return null;
     }
 };
@@ -151,7 +157,7 @@ pub fn contrast() ?Contrast {
 /// the theme's.
 pub fn on(ground: win32.COLORREF, color: win32.COLORREF) win32.COLORREF {
     const c = contrast() orelse return color;
-    return c.on(ground) orelse color;
+    return c.on(ground, color) orelse color;
 }
 
 pub const Changed = struct { accent: bool = false, contrast: bool = false };
@@ -377,7 +383,7 @@ test "win32: no colour of the tests' contrast themes passes for another" {
     // A pixel of a colour that does not belong on `ground` is off it, in
     // some channel, away from the colour that does.
     for (test_contrasts) |c| for ([_]win32.COLORREF{ c.window, c.text, c.face, c.highlight }) |ground| {
-        const right = c.on(ground).?;
+        const right = c.on(ground, ground).?;
         for ([_]win32.COLORREF{ c.window, c.text, c.face, c.face_text, c.highlight, c.highlight_text }) |wrong| {
             if (wrong == ground or wrong == right) continue;
             var seen = false;
@@ -423,6 +429,16 @@ test "win32: what is on a contrast theme's colour is in the one that goes with i
     test_contrast = same;
     forget();
     try testing.expectEqual(same.highlight_text, on(same.face, other));
+
+    // One whose bar is its window's colour, as Windows' own dark one:
+    // each keeps its own text.
+    var flat = test_contrasts[0];
+    flat.face = flat.window;
+    test_contrast = flat;
+    forget();
+    try testing.expectEqual(flat.face_text, on(flat.face, flat.face_text));
+    try testing.expectEqual(flat.text, on(flat.window, flat.text));
+    try testing.expectEqual(flat.text, on(flat.window, other));
 }
 
 test "win32: a contrast theme is read once, and again as the system's colours change" {
