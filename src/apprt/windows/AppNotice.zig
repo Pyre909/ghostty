@@ -32,7 +32,6 @@ const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
 const Written = @import("clipboard.zig").Written;
 const SearchBar = @import("SearchBar.zig");
-const ResizeOverlay = @import("ResizeOverlay.zig");
 const HideTimer = @import("HideTimer.zig").HideTimer;
 
 const RECT = win32.RECT;
@@ -152,6 +151,13 @@ pub const Notice = struct {
         const m = Metrics.init(dpi);
         return .{ .left = m.pad_x, .top = m.pad_y, .right = m.pad_x + self.text_size.width, .bottom = m.pad_y + self.text_size.height };
     }
+
+    /// Its ends, round by half its height, as a toast's are by 150 pixels
+    /// (libadwaita's `toast`, `border-radius`).
+    pub fn corners(self: *const Notice, dpi: u32) Overlays.Corners {
+        _ = self;
+        return .all(SearchBar.Metrics.scale(150, dpi));
+    }
 };
 
 /// `utf8` in UTF-16 in `buf`; how many code units, or null if it is not
@@ -203,9 +209,9 @@ pub fn timer(surface: *Surface) void {
     if (self.timer.fired(surface, self.text != null)) self.hide();
 }
 
-/// The notice's sizes at a DPI: the padding of the terminal's other
-/// labels (`ResizeOverlay.Metrics`), and how far its bottom is from the
-/// terminal's.
+/// The notice's sizes at a DPI, from those of a toast at 96 (libadwaita's
+/// `toast`): the padding before its text, 12 pixels and the text's margin
+/// of 6, and over it, 6; and how far its bottom is from the terminal's.
 pub const Metrics = struct {
     /// Between the text and the notice's left and right edges.
     pad_x: i32,
@@ -215,10 +221,9 @@ pub const Metrics = struct {
     margin: i32,
 
     pub fn init(dpi: u32) Metrics {
-        const label = ResizeOverlay.Metrics.init(dpi);
         return .{
-            .pad_x = label.pad_x,
-            .pad_y = label.pad_y,
+            .pad_x = SearchBar.Metrics.scale(18, dpi),
+            .pad_y = SearchBar.Metrics.scale(6, dpi),
             .margin = SearchBar.Metrics.scale(24, dpi),
         };
     }
@@ -246,14 +251,14 @@ test "win32: a notice is low at its terminal's centre, inside a terminal too sma
     try testing.expectEqual(36, Metrics.init(144).margin);
 
     const text: Size = .{ .width = 100, .height = 16 };
-    // 116 by 24 with its padding; an odd remainder's extra pixel after it.
+    // 136 by 28 with its padding; an odd remainder's extra pixel after it.
     try testing.expectEqual(
-        RECT{ .left = 342, .top = 553, .right = 458, .bottom = 577 },
+        RECT{ .left = 332, .top = 549, .right = 468, .bottom = 577 },
         rectIn(m, .{ .width = 801, .height = 601 }, text).?,
     );
     // Too short for the margin: against the top. Smaller than the text:
     // as big as the terminal.
-    try testing.expectEqual(RECT{ .left = 342, .top = 0, .right = 458, .bottom = 24 }, rectIn(m, .{ .width = 801, .height = 40 }, text).?);
+    try testing.expectEqual(RECT{ .left = 332, .top = 0, .right = 468, .bottom = 28 }, rectIn(m, .{ .width = 801, .height = 40 }, text).?);
     try testing.expectEqual(RECT{ .left = 0, .top = 0, .right = 50, .bottom = 10 }, rectIn(m, .{ .width = 50, .height = 10 }, text).?);
     try testing.expect(rectIn(m, .{ .width = 0, .height = 600 }, text) == null);
     try testing.expect(rectIn(m, .{ .width = 800, .height = 0 }, text) == null);

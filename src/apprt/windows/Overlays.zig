@@ -35,9 +35,12 @@
 //! (`SearchBar.Colors.ofFrame`: under `window-theme = ghostty` the
 //! frame's, as GTK gives these overlays its header bar's), framed as
 //! GTK's labels are, or in its own (`Look`); the banner draws two
-//! (`draw`). The bell border has no text: it shows by a flag of its own
-//! (`shows`), draws itself, and its window is shaped to what it draws
-//! (`shape`).
+//! (`draw`). Those whose corners GTK rounds (`corners`) are drawn into a
+//! bitmap their windows get their pixels from (`give`), its corners cut
+//! away: as sharp as a layer of Direct2D's (Chrome.zig), measured at the
+//! cost of the square ones, with no graphics memory. The bell border has
+//! no text: it shows by a flag of its own (`shows`), draws itself, and
+//! its window is shaped to what it draws (`shape`).
 
 const Overlays = @This();
 
@@ -46,6 +49,7 @@ const builtin = @import("builtin");
 
 const win32 = @import("win32.zig");
 const App = @import("App.zig").App;
+const Dib = @import("Dib.zig");
 const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const Transparency = @import("Transparency.zig");
@@ -139,8 +143,9 @@ background: ?terminal.color.RGB = null,
 /// and `textIn` or `draw`. It may have `look`, `measureMore` (more than
 /// its text to measure), `shape` (its window's region, or its pixels),
 /// `handle` (messages of its own), `hidden` (what it does as its
-/// window is hidden) and `own_layering` (layered by itself in any frame,
-/// which `chromeAgain` leaves as it is).
+/// window is hidden), `own_layering` (layered by itself in any frame,
+/// which `chromeAgain` leaves as it is) and `corners` (its round ones at a
+/// DPI: its window is layered for its pixels, unless `square`).
 pub const stack = [_][]const u8{ "readonly", "progress_bar", "bell_border", "child_exited", "resize_overlay", "link_preview", "renderer_health", "key_state", "dim", "drag_handle", "drop_preview", "app_notice" };
 
 /// Each overlay's window class, all with `wndProc`: one for each, so that
@@ -164,6 +169,14 @@ pub const Placed = struct { in: RECT, redraw: bool };
 /// overlay says otherwise (`look`), from those or its terminal's
 /// background (`lookOf`).
 pub const Look = struct { line: win32.COLORREF, fill: win32.COLORREF, text: win32.COLORREF };
+
+/// The radii of an overlay's round corners (`corners`).
+pub const Corners = Dib.Corners;
+
+/// Whether an overlay with round corners could not be given its pixels:
+/// then all of them are drawn square by GDI, from then on in this process
+/// (`allSquare`).
+pub var square = false;
 
 /// One line, `&` drawn as itself: CR and LF in the text break nothing.
 const text_format = win32.DT_SINGLELINE | win32.DT_NOPREFIX;
@@ -215,13 +228,15 @@ pub fn deinit(self: *Overlays, alloc: std.mem.Allocator) void {
 
 /// Layer them, or take it off, as their window turned transparent or
 /// opaque (`Transparency.chromeAgain`); not those layered for their own
-/// alpha or pixels whatever the frame (`own_layering`). `window` is
-/// their terminal's.
+/// alpha or pixels whatever the frame (`own_layering`, `corners`).
+/// `window` is their terminal's.
 pub fn chromeAgain(self: *const Overlays, window: *const Window) void {
     inline for (stack) |name| {
         const o = &@field(self, name);
-        if (comptime !@hasDecl(@TypeOf(o.*), "own_layering"))
-            Transparency.chromeAgain(window, o.hwnd);
+        const T = @TypeOf(o.*);
+        if (comptime @hasDecl(T, "own_layering")) continue;
+        const own_pixels = comptime @hasDecl(T, "corners");
+        if (!own_pixels or square) Transparency.chromeAgain(window, o.hwnd);
     }
 }
 
@@ -294,8 +309,8 @@ pub var test_make: if (builtin.is_test) ?*const fn ([]const u8) ?win32.HWND else
 
 /// A hidden window of the overlay class `class` in `surface`'s frame,
 /// whose procedure finds `surface` from its WM_NCCREATE, layered if the
-/// window is transparent (`Transparency.chrome`); null if it cannot be
-/// made.
+/// window is transparent (`Transparency.chrome`), or as it shows if its
+/// corners are round (`place`); null if it cannot be made.
 pub fn make(surface: *Surface, comptime class: []const u8) ?win32.HWND {
     if (builtin.is_test) if (test_make) |answer| return answer(class);
     const hwnd = win32.CreateWindowExW(
@@ -312,8 +327,37 @@ pub fn make(surface: *Surface, comptime class: []const u8) ?win32.HWND {
         surface.app.hinstance,
         surface,
     ) orelse return null;
+    if (comptime isRound(class)) if (!square) return hwnd;
     Transparency.chrome(surface.window, hwnd);
     return hwnd;
+}
+
+/// Whether the overlay whose window class is `class` has round corners.
+fn isRound(comptime class: []const u8) bool {
+    for (stack, classes) |name, c| {
+        if (std.mem.eql(u8, c, class)) return @hasDecl(@FieldType(Overlays, name), "corners");
+    }
+    @compileError("no overlay's class: " ++ class);
+}
+
+/// An overlay could not be given its pixels, as GetLastError says: said
+/// once, and it and all others with round corners are square from now on,
+/// layered as other chrome is (`Transparency.chromeAgain`) and drawn by GDI.
+fn allSquare(app: *App) void {
+    const err = win32.GetLastError();
+    if (square) return;
+    square = true;
+    log.warn("a terminal's labels have square corners: one could not be given its pixels err={}", .{err});
+    for (app.surfaces.items) |surface| {
+        inline for (stack) |name| {
+            const o = &@field(surface.overlays, name);
+            if (comptime @hasDecl(@TypeOf(o.*), "corners")) if (o.hwnd) |hwnd| {
+                _ = Transparency.unlayer(hwnd);
+                Transparency.chrome(surface.window, hwnd);
+                _ = win32.InvalidateRect(hwnd, null, .FALSE);
+            };
+        }
+    }
 }
 
 /// Place `surface`'s overlays over its terminal, each where its own file
@@ -369,6 +413,10 @@ pub fn place(surface: *Surface) void {
                 if (@hasDecl(@TypeOf(o.*), "shape") and !o.shape(hwnd, dpi, at)) {
                     hide(o);
                 } else {
+                    // Nothing, not what it showed last, until it is painted.
+                    if (comptime @hasDecl(@TypeOf(o.*), "corners")) {
+                        if (!square and !SearchBar.visibleStyle(hwnd) and !Transparency.layerForPixels(hwnd)) allSquare(surface.app);
+                    }
                     const moved = put(window, hwnd, under, at);
                     if (moved or p.redraw) _ = win32.InvalidateRect(hwnd, null, .FALSE);
                     under = hwnd;
@@ -528,7 +576,7 @@ pub fn wndProc(
             var ps: win32.PAINTSTRUCT = undefined;
             const hdc = win32.BeginPaint(hwnd, &ps) orelse return 0;
             defer _ = win32.EndPaint(hwnd, &ps);
-            draw(surface, hwnd, hdc);
+            if (!give(surface, hwnd)) draw(surface, hwnd, hdc);
             return 0;
         },
 
@@ -589,6 +637,47 @@ fn draw(surface: *Surface, hwnd: win32.HWND, hdc: win32.HDC) void {
     _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
 }
 
+/// Give `hwnd` the pixels of its overlay (`drawOverlay`), its corners
+/// round, if they are; false for one that has none, or once one was
+/// refused (`square`), which `draw` draws then. One whose bitmap cannot be
+/// made keeps what it shows, as in `draw`.
+fn give(surface: *Surface, hwnd: win32.HWND) bool {
+    if (square) return false;
+    inline for (stack) |name| {
+        const o = &@field(surface.overlays, name);
+        if (comptime @hasDecl(@TypeOf(o.*), "corners")) if (o.hwnd == hwnd) {
+            var client: RECT = undefined;
+            if (!win32.GetClientRect(hwnd, &client).toBool()) return true;
+            if (client.right <= 0 or client.bottom <= 0) return true;
+            const dc = win32.CreateCompatibleDC(null) orelse return true;
+            defer _ = win32.DeleteDC(dc);
+            const dib = Dib.init(dc, client.right, client.bottom) orelse return true;
+            defer dib.deinit();
+            const old = win32.SelectObject(dc, dib.bitmap) orelse return true;
+            defer _ = win32.SelectObject(dc, old);
+
+            const window = surface.window;
+            const dpi = Window.dpiOf(surface.app, hwnd);
+            const background = terminalBackground(surface);
+            const colors = SearchBar.Colors.ofFrame(window);
+            drawOverlay(o, dc, client, dpi, window.dark_frame, colors, background, surface.overlays.font);
+            // What GDI drew is in the bitmap only once it is flushed.
+            _ = win32.GdiFlush();
+            const line = lookOf(o, colors, background).line;
+            Dib.roundOff(dib.pixels, @intCast(client.right), lineOf(dpi), .{ @truncate(line >> 16), @truncate(line >> 8), @truncate(line) }, o.corners(dpi));
+            if (Transparency.setPixels(hwnd, dc, .{ .cx = client.right, .cy = client.bottom })) return true;
+            allSquare(surface.app);
+            return false;
+        };
+    }
+    return false;
+}
+
+/// How wide the line around an overlay is at `dpi`.
+fn lineOf(dpi: u32) i32 {
+    return @max(1, SearchBar.Metrics.scale(1, dpi));
+}
+
 /// The overlay `o`, `client` big, drawn into `hdc` at `dpi` over a
 /// terminal whose background is `background`: as it draws itself
 /// (`draw`), by whether the title bar is `dark`, or its text in `font`,
@@ -597,9 +686,8 @@ fn draw(surface: *Surface, hwnd: win32.HWND, hdc: win32.HDC) void {
 fn drawOverlay(o: anytype, hdc: win32.HDC, client: RECT, dpi: u32, dark: bool, colors: SearchBar.Colors, background: win32.COLORREF, font: ?win32.HGDIOBJ) void {
     if (@hasDecl(@TypeOf(o.*), "draw")) return o.draw(hdc, client, dpi, dark, background, font);
     const look = lookOf(o, colors, background);
-    const line = @max(1, SearchBar.Metrics.scale(1, dpi));
     SearchBar.fill(hdc, client, look.line);
-    SearchBar.fill(hdc, SearchBar.inset(client, line), look.fill);
+    SearchBar.fill(hdc, SearchBar.inset(client, lineOf(dpi)), look.fill);
     const text = o.text orelse return;
     drawText(hdc, font, text, o.textIn(dpi, client.right), look.text, text_format);
 }

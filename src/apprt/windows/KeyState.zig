@@ -144,6 +144,12 @@ pub const Indicator = struct {
         const m = Metrics.init(dpi);
         return .{ .left = m.pad_x, .top = m.pad_y, .right = m.pad_x + self.text_size.width, .bottom = m.pad_y + self.text_size.height };
     }
+
+    /// Its corners, round by GTK's 8 pixels (`.key-state-overlay`).
+    pub fn corners(self: *const Indicator, dpi: u32) Overlays.Corners {
+        _ = self;
+        return .all(SearchBar.Metrics.scale(8, dpi));
+    }
 };
 
 /// `key_sequence` on `surface`: `.trigger` adds its key, `.end` clears

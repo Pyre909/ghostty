@@ -111,6 +111,16 @@ pub const Preview = struct {
     pub fn textIn(self: *const Preview, dpi: u32, width: i32) RECT {
         return textRect(.init(dpi), width, self.text_size, self.side);
     }
+
+    /// The one corner away from its terminal's edges, round by GTK's 6
+    /// pixels (`label.url-overlay.left` and `.right`).
+    pub fn corners(self: *const Preview, dpi: u32) Overlays.Corners {
+        const radius = SearchBar.Metrics.scale(6, dpi);
+        return switch (self.side) {
+            .left => .{ .upper_right = radius },
+            .right => .{ .upper_left = radius },
+        };
+    }
 };
 
 /// `mouse_over_link` on `surface`: show `url` in its preview, over its

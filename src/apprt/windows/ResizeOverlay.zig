@@ -122,6 +122,12 @@ pub const Overlay = struct {
         const m = Metrics.init(dpi);
         return .{ .left = m.pad_x, .top = m.pad_y, .right = m.pad_x + self.text_size.width, .bottom = m.pad_y + self.text_size.height };
     }
+
+    /// Its corners, round by GTK's 6 pixels (`.resize-overlay`).
+    pub fn corners(self: *const Overlay, dpi: u32) Overlays.Corners {
+        _ = self;
+        return .all(SearchBar.Metrics.scale(6, dpi));
+    }
 };
 
 /// `surface` was made (`Surface.create`): its overlay does not show for
@@ -188,8 +194,7 @@ pub fn textOf(buf: *[max_text]u16, grid: renderer.GridSize) []const u16 {
 }
 
 /// The overlay's sizes at a DPI, from GTK's at 96 (`.resize-overlay` in
-/// src/apprt/gtk/css/style.css: padding 4px 8px). GTK's rounded corners
-/// are left out, as the link preview leaves out its own.
+/// src/apprt/gtk/css/style.css: padding 4px 8px).
 pub const Metrics = struct {
     /// Between the text and the overlay's left and right edges.
     pad_x: i32,

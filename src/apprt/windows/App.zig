@@ -50,6 +50,7 @@ const ResizeOverlay = @import("ResizeOverlay.zig");
 const AppNotice = @import("AppNotice.zig");
 const SaveDialog = @import("SaveDialog.zig");
 const ReadOnly = @import("ReadOnly.zig");
+const Dib = @import("Dib.zig");
 const ChildExited = @import("ChildExited.zig");
 const BellBorder = @import("BellBorder.zig");
 const ProgressBar = @import("ProgressBar.zig");
@@ -36606,6 +36607,245 @@ test "win32: the read-only badge is drawn in GTK's colour, framed in it, on its 
         // The text: in GTK's colour, over the background.
         try printed.expectBetween(.{ .left = 1, .top = 1, .right = w - 1, .bottom = h - 1 }, background, ReadOnly.color);
     }
+}
+
+/// For tests: what a label gives its window (`Transparency.test_pixels`),
+/// taken or refused, and `Overlays.square` as it was before.
+const TestPixels = struct {
+    var refuse = false;
+    var given: usize = 0;
+    /// How often a window's pixels were let go of (`layerForPixels`).
+    var cleared: usize = 0;
+    var last: ?win32.HWND = null;
+    var size: win32.SIZE = .{ .cx = 0, .cy = 0 };
+    /// Of the last ones: the four corners, clockwise from the upper left,
+    /// the middle of the top edge, and the least alpha farther than half
+    /// their height from either end.
+    var corners: [4][4]u8 = undefined;
+    var top: [4]u8 = undefined;
+    /// The alpha at the left edge, a fifth of the way down and half way.
+    var end: [2]u8 = undefined;
+    var least: u8 = 0;
+
+    fn install() bool {
+        refuse = false;
+        given = 0;
+        cleared = 0;
+        last = null;
+        Transparency.test_pixels = &take;
+        const was = Overlays.square;
+        Overlays.square = false;
+        return was;
+    }
+    fn uninstall(was: bool) void {
+        Transparency.test_pixels = null;
+        Overlays.square = was;
+    }
+
+    fn take(hwnd: win32.HWND, from: ?win32.HDC, of: win32.SIZE) bool {
+        const dc = from orelse {
+            cleared += 1;
+            return true;
+        };
+        if (refuse) return false;
+        const copy = win32.CreateCompatibleDC(null) orelse return false;
+        defer _ = win32.DeleteDC(copy);
+        const dib = Dib.init(copy, of.cx, of.cy) orelse return false;
+        defer dib.deinit();
+        const old = win32.SelectObject(copy, dib.bitmap) orelse return false;
+        defer _ = win32.SelectObject(copy, old);
+        // Between two bitmaps of this kind the alpha is copied too.
+        if (!win32.BitBlt(copy, 0, 0, of.cx, of.cy, dc, 0, 0, win32.SRCCOPY).toBool()) return false;
+        _ = win32.GdiFlush();
+        const w: usize = @intCast(of.cx);
+        const h: usize = @intCast(of.cy);
+        const all = dib.pixels;
+        corners = .{ all[0], all[w - 1], all[h * w - 1], all[(h - 1) * w] };
+        top = all[w / 2];
+        end = .{ all[(h / 5) * w][3], all[(h / 2) * w][3] };
+        least = 255;
+        for (0..h) |y| for (0..w) |x| {
+            if (@min(x, w - 1 - x) >= h / 2) least = @min(least, all[y * w + x][3]);
+        };
+        given += 1;
+        last = hwnd;
+        size = of;
+        return true;
+    }
+
+    /// `hwnd` was given pixels as big as it is, the corners `round` clear
+    /// and the others opaque, framed in `line` and opaque elsewhere.
+    fn expect(hwnd: win32.HWND, round: [4]bool, line: win32.COLORREF) !void {
+        const t = std.testing;
+        const before = given;
+        _ = win32.UpdateWindow(hwnd);
+        try t.expect(given > before);
+        try t.expectEqual(hwnd, last.?);
+        var client: win32.RECT = undefined;
+        try t.expect(win32.GetClientRect(hwnd, &client).toBool());
+        try t.expectEqual(win32.SIZE{ .cx = client.right, .cy = client.bottom }, size);
+        const framed: [4]u8 = .{ @truncate(line >> 16), @truncate(line >> 8), @truncate(line), 255 };
+        for (corners, round) |c, r| try t.expectEqual(if (r) [4]u8{ 0, 0, 0, 0 } else framed, c);
+        try t.expectEqual(framed, top);
+        try t.expectEqual(255, least);
+    }
+};
+
+test "win32: the labels GTK rounds are given round corners, the link preview the one away from its terminal's edges" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const was = TestPixels.install();
+    defer TestPixels.uninstall(was);
+    ResizeOverlay.Timer.test_now = 1000;
+    defer ResizeOverlay.Timer.test_now = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const a = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{a});
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const line = SearchBar.Colors.ofFrame(window).border;
+
+    try std.testing.expect(try testReadOnly(&app, a, .on));
+    try TestPixels.expect(a.overlays.readonly.hwnd.?, @splat(true), ReadOnly.color);
+    try std.testing.expect(try testKeySequence(&app, a, .{ .trigger = .{ .key = .{ .unicode = 'a' }, .mods = .{ .ctrl = true } } }));
+    try TestPixels.expect(a.overlays.key_state.hwnd.?, @splat(true), line);
+
+    // Past its terminal's first delay, in which it does not show.
+    ResizeOverlay.Timer.test_now = 1000 + ResizeOverlay.first_delay_ms;
+    ResizeOverlay.resized(a, .{ .columns = 80, .rows = 24 });
+    try TestPixels.expect(a.overlays.resize_overlay.hwnd.?, @splat(true), line);
+    AppNotice.show(a, .copied);
+    const label = a.overlays.app_notice.hwnd.?;
+    try TestPixels.expect(label, @splat(true), line);
+    // Its ends are half circles: nothing at the first fifth of its height.
+    try std.testing.expectEqual(0, TestPixels.end[0]);
+    try std.testing.expect(TestPixels.end[1] > 240);
+
+    // At its terminal's bottom left, then at its bottom right.
+    try std.testing.expect(try testLink(&app, a, "https://example.com/some/long/path"));
+    const preview = a.overlays.link_preview.hwnd.?;
+    try TestPixels.expect(preview, .{ false, true, false, false }, line);
+    const pane = try paneRect(window, a);
+    const place = try childRect(window, preview);
+    testPointer(a, place.left - pane.left + 5, place.top - pane.top + 2);
+    try TestPixels.expect(preview, .{ true, false, false, false }, line);
+
+    // Drawn again with nothing changed, it is given them again: the theme's
+    // change is told that way.
+    a.overlays.invalidate();
+    try TestPixels.expect(preview, .{ true, false, false, false }, line);
+
+    // Moved while it shows, as with its terminal's size, it keeps them
+    // until it is drawn; hidden and shown again it has none until then, so
+    // that it never shows the link before.
+    const cleared = TestPixels.cleared;
+    testResize(window, 900, 480);
+    try std.testing.expectEqual(cleared, TestPixels.cleared);
+    try std.testing.expect(win32.GetUpdateRect(preview, null, .FALSE).toBool());
+    try std.testing.expect(try testLink(&app, a, ""));
+    try std.testing.expect(!shown(preview));
+    try std.testing.expectEqual(cleared, TestPixels.cleared);
+    testPointer(a, 1, 1);
+    try std.testing.expect(try testLink(&app, a, "https://example.org"));
+    try std.testing.expectEqual(cleared + 1, TestPixels.cleared);
+    try TestPixels.expect(preview, .{ false, true, false, false }, line);
+
+    // Printed, as what asks a window for its picture has it, it is GDI's:
+    // no pixels are given.
+    const given = TestPixels.given;
+    const printed = try Printed.of(preview);
+    defer printed.deinit();
+    try std.testing.expectEqual(line, printed.at(0, 0));
+    try std.testing.expectEqual(given, TestPixels.given);
+}
+
+test "win32: once a label's pixels are refused every label is square, layered as other chrome is" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    const was = TestPixels.install();
+    defer TestPixels.uninstall(was);
+
+    const Alpha = struct {
+        var asked: [8]?win32.HWND = @splat(null);
+        var n: usize = 0;
+        fn set(hwnd: win32.HWND, _: u8) bool {
+            asked[n % asked.len] = hwnd;
+            n += 1;
+            return true;
+        }
+        fn of(hwnd: win32.HWND) bool {
+            for (asked) |h| if (h == hwnd) return true;
+            return false;
+        }
+        fn clear() void {
+            asked = @splat(null);
+            n = 0;
+        }
+    };
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b });
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    try std.testing.expect(try testReadOnly(&app, a, .on));
+    try std.testing.expect(try testReadOnly(&app, b, .on));
+    const one = a.overlays.readonly.hwnd.?;
+    const two = b.overlays.readonly.hwnd.?;
+    try TestPixels.expect(one, @splat(true), ReadOnly.color);
+    try TestPixels.expect(two, @splat(true), ReadOnly.color);
+
+    // A frame that turns transparent leaves them their pixels, which have
+    // their own alpha.
+    window.transparent = true;
+    defer window.transparent = false;
+    Transparency.test_set_alpha = &Alpha.set;
+    defer Transparency.test_set_alpha = null;
+    a.overlays.chromeAgain(window);
+    try std.testing.expect(!Alpha.of(one));
+
+    // One refused: both are square, drawn again, and layered at an alpha
+    // in the transparent frame; and so is one made after it.
+    TestPixels.refuse = true;
+    try std.testing.expect(!win32.GetUpdateRect(two, null, .FALSE).toBool());
+    _ = win32.InvalidateRect(one, null, .FALSE);
+    _ = win32.SendMessageW(one, win32.WM_PAINT, 0, 0);
+    try std.testing.expect(Overlays.square);
+    try std.testing.expect(Alpha.of(one) and Alpha.of(two));
+    try std.testing.expect(win32.GetUpdateRect(one, null, .FALSE).toBool());
+    try std.testing.expect(win32.GetUpdateRect(two, null, .FALSE).toBool());
+    TestPixels.refuse = false;
+    const given = TestPixels.given;
+    _ = win32.UpdateWindow(one);
+    _ = win32.UpdateWindow(two);
+    try std.testing.expectEqual(given, TestPixels.given);
+    Alpha.clear();
+    try std.testing.expect(try testLink(&app, a, "https://example.com"));
+    try std.testing.expect(try testKeySequence(&app, a, .{ .trigger = .{ .key = .{ .unicode = 'a' } } }));
+    try std.testing.expect(Alpha.of(a.overlays.key_state.hwnd.?));
+    try std.testing.expectEqual(given, TestPixels.given);
+    // They follow the frame like the rest from now on.
+    Alpha.clear();
+    a.overlays.chromeAgain(window);
+    try std.testing.expect(Alpha.of(one) and Alpha.of(a.overlays.key_state.hwnd.?));
 }
 
 test "win32: the read-only badge is under the other overlays and the search bar, and hides with its terminal" {

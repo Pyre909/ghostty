@@ -105,6 +105,12 @@ pub const Badge = struct {
         _ = colors;
         return .{ .line = color, .fill = background, .text = color };
     }
+
+    /// Its corners, round by GTK's 6 pixels (`.readonly_overlay`).
+    pub fn corners(self: *const Badge, dpi: u32) Overlays.Corners {
+        _ = self;
+        return .all(SearchBar.Metrics.scale(6, dpi));
+    }
 };
 
 /// `readonly` on `surface`: `.on` shows its badge, its window made first
