@@ -15916,19 +15916,31 @@ test "win32: a tab dropped outside its window moves to a new one" {
     try std.testing.expect(win32.IsZoomed(window.hwnd).toBool());
 }
 
+/// For tests: the thread per-monitor aware, as the app is from its
+/// manifest: the windows it makes have their monitor's scale, and DWM's
+/// bounds are in the pointer's pixels.
+const TestAware = struct {
+    before: win32.HANDLE,
+
+    extern "user32" fn SetThreadDpiAwarenessContext(context: ?win32.HANDLE) callconv(.winapi) ?win32.HANDLE;
+
+    fn init() !TestAware {
+        return .{ .before = TestAware.SetThreadDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) orelse
+            return error.TestUnexpectedResult };
+    }
+
+    fn deinit(self: TestAware) void {
+        _ = TestAware.SetThreadDpiAwarenessContext(self.before);
+    }
+};
+
 test "win32: a tab dropped just past its window's visible edge moves out" {
     // GetWindowRect includes the invisible resize borders, a few pixels
     // past the frame on the left, the right and the bottom: a tab released
     // there is outside the window as it shows, and moves to a new one
-    // (`TabBar.visibleBounds`); one released just inside stays. Per-monitor
-    // aware, as the app is from its manifest, so that DWM's bounds are in
-    // the pointer's pixels.
-    const Context = struct {
-        extern "user32" fn SetThreadDpiAwarenessContext(context: ?win32.HANDLE) callconv(.winapi) ?win32.HANDLE;
-    };
-    const before = Context.SetThreadDpiAwarenessContext(win32.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) orelse
-        return error.TestUnexpectedResult;
-    defer _ = Context.SetThreadDpiAwarenessContext(before);
+    // (`TabBar.visibleBounds`); one released just inside stays.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
 
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
@@ -19914,8 +19926,10 @@ const TestQuestion = struct {
     fn last(dialog: win32.HWND) !void {
         _ = win32.SendMessageW(win32.GetDlgItem(dialog, ids[count - 1]).?, TestQuestion.BM_CLICK, 0, 0);
     }
-    /// Nothing: the loop ended, as by WM_QUIT.
-    fn nothing(_: win32.HWND) !void {}
+    /// The app quits, which ends the dialog's loop.
+    fn quit(_: win32.HWND) !void {
+        win32.PostQuitMessage(0);
+    }
 };
 
 const Q = TestQuestion;
@@ -19951,7 +19965,7 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
         .{ .act = &Q.close, .wants = .{ false, false, false, true } },
         .{ .act = &Q.first, .wants = .{ true, true, true, true } },
         .{ .act = &Q.last, .wants = .{ false, false, false, true } },
-        .{ .act = &Q.nothing, .wants = .{ false, false, false, true } },
+        .{ .act = &Q.quit, .wants = .{ false, false, false, true } },
     };
     for (cases, 0..) |case, n| {
         for (std.enums.values(Kind), &case.wants) |kind, want| {
@@ -19979,6 +19993,30 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
             try Q.says(&Q.labels[0], if (kind == .retry) W("&Retry") else W("OK"));
             if (kind != .notice) try Q.says(&Q.labels[1], W("Cancel"));
         }
+    }
+
+    // Without a button of Cancel's id the message says what stands for it,
+    // here not its default.
+    for ([_]struct { *const fn (win32.HWND) anyerror!void, u16 }{
+        .{ &Q.enter, 100 },
+        .{ &Q.escape, 101 },
+        .{ &Q.close, 101 },
+        .{ &Q.quit, 101 },
+    }, 0..) |case, n| {
+        errdefer std.debug.print("without Cancel, case {d}\n", .{n});
+        Q.reset(&app, window, case[0]);
+        app.beginPrompt(window.hwnd);
+        defer app.endPrompt();
+        const got = MessageDialog.show(&app, window.hwnd, &.{
+            .caption = L("Ghostty"),
+            .icon = .information,
+            .text = text,
+            .buttons = &.{ .{ .id = 100, .words = "Install" }, .{ .id = 101, .words = "Later" } },
+            .default = 100,
+            .cancel = 101,
+        });
+        if (Q.failed) |err| return err;
+        try std.testing.expectEqual(case[1], got);
     }
 
     // Windows' own box where that is what fits, or all there is: over a
@@ -20416,15 +20454,17 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
                     const shown_link = try Printed.shownBy(link);
                     defer shown_link.deinit();
                     var top: i32 = 0;
+                    // The line has no gap, as a row of letters has.
                     var longest: i32 = 0;
                     var y: i32 = 0;
                     while (y < shown_link.height - 1) : (y += 1) {
                         var x: i32 = 0;
-                        var inks: i32 = 0;
+                        var unbroken: i32 = 0;
                         while (x < shown_link.width) : (x += 1) {
-                            if (shown_link.at(x, y) != ground) inks += 1;
+                            const inked_here = shown_link.at(x, y) != ground;
+                            unbroken = if (inked_here) unbroken + 1 else 0;
+                            if (y > 0) longest = @max(longest, unbroken) else if (inked_here) top += 1;
                         }
-                        if (y == 0) top = inks else longest = @max(longest, inks);
                     }
                     errdefer std.debug.print("focus {d}: {d} above, {d} at most, of {d}\n", .{ id, top, longest, shown_link.width });
                     try std.testing.expectEqual(id == MessageDialog.link_id, top > @divTrunc(shown_link.width, 4));
@@ -20467,6 +20507,10 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
 }
 
 test "win32: a dark question's sign is made for its size, and let go" {
+    // At the monitor's scale, which where it is not 100 % is not the size
+    // LoadIconW gives.
+    const aware: TestAware = try .init();
+    defer aware.deinit();
     const alloc = std.testing.allocator;
     const MessageDialog = @import("MessageDialog.zig");
     var core_app: CoreApp = undefined;

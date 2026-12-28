@@ -85,8 +85,9 @@ const template_capacity = 256;
 
 /// For tests: what runs the dialog in place of DialogBoxIndirectParamW,
 /// given it made from the same template and procedure, modeless and
-/// hidden. It answers as the user would, by the controls and WM_COMMAND;
-/// unanswered is Cancel's answer. With none, `show` shows nothing.
+/// hidden. It answers as the user would, by the controls and WM_COMMAND,
+/// or posts WM_QUIT, which ends the loop without an answer. With none,
+/// `show` shows nothing.
 pub var test_run: if (builtin.is_test) ?*const fn (win32.HWND) void else void =
     if (builtin.is_test) null else {};
 
@@ -711,5 +712,7 @@ fn testDialog(self: *MessageDialog, owner: ?win32.HWND, template: []align(4) con
     ) orelse return -1;
     defer _ = win32.DestroyWindow(hwnd);
     run(hwnd);
-    return 1;
+    var msg: win32.MSG = undefined;
+    const quit = win32.PeekMessageW(&msg, null, win32.WM_QUIT, win32.WM_QUIT, win32.PM_REMOVE).toBool();
+    return @intFromBool(!quit);
 }
