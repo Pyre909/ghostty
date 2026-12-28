@@ -24003,9 +24003,10 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     // Every pixel but those of the text, the marks and the round corners,
     // which are smooth on one and not on the other: three tabs, one shown,
     // one of a colour, then with the pointer on each part of the bar, a
-    // drag's drop mark, and scrolled under the "+" button. On the bar's
-    // colour, and over Mica, where the layer has nothing at all wherever
-    // GDI leaves that colour (`Mica.keyOut`), and is opaque elsewhere.
+    // drag's drop mark, and scrolled under the "+" button, of which none
+    // shows there. On the bar's colour, and over Mica, where the layer has
+    // nothing at all wherever GDI leaves that colour (`Mica.keyOut`), and
+    // is opaque elsewhere.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -24045,6 +24046,8 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     app.chrome.want(alloc, app.msg_hwnd);
     try std.testing.expect(Chrome.testTold(app.msg_hwnd));
 
+    // How often a tab that is filled was under the button.
+    var under: usize = 0;
     const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0 };
     for ([_]bool{ false, true }) |mica| for ([_]Case{
         .{},
@@ -24056,6 +24059,9 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         .{ .hover = .plus },
         .{ .mark = 2 },
         .{ .width = 260, .scroll = 40, .hover = .plus },
+        // One of them is under the button, by the DPI.
+        .{ .width = 240, .hover = .{ .tab = 1 } },
+        .{ .width = 240, .hover = .{ .tab = 2 } },
     }) |c| {
         dwm.refuse = !mica;
         testResize(window, c.width, 500);
@@ -24091,7 +24097,21 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         };
         // Most of the bar is compared.
         try std.testing.expect(same > width * height / 3);
+
+        // Beside the "+", half way down.
+        const plus = l.plusRect();
+        const beside = plus.left + 1;
+        switch (c.hover) {
+            .tab => |index| {
+                const tab = l.tabRect(index);
+                if (tab.left <= beside and beside < tab.right) under += 1;
+            },
+            else => {},
+        }
+        const button = if (c.hover == .plus) TabBar.Colors.of(window).hover else ground;
+        try std.testing.expectEqual(button, gdi.at(beside, @divTrunc(plus.bottom, 2)));
     };
+    try std.testing.expect(under > 0);
 }
 
 test "win32: Mica leaves a frame turned transparent at a reload, and comes back" {
