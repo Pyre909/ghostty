@@ -19653,13 +19653,25 @@ test "win32: a prompt's body follows its window's mode" {
                 .{ .dark = false, .contrast = null },
                 .{ .dark = true, .contrast = null },
             };
+            var was: ?bool = null;
             for (steps, 0..) |step, i| {
                 errdefer std.debug.print("step {d}\n", .{i});
+                _ = win32.UpdateWindow(dialog);
                 frame.app.window_theme_override = if (step.dark) .dark else .light;
                 frame.applyTheme();
                 SystemColors.test_contrast = step.contrast;
                 _ = win32.SendMessageW(frame.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
-                try expectBody(dialog, step.dark and step.contrast == null);
+                const dark = step.dark and step.contrast == null;
+                if (was) |before| if (before != dark) {
+                    // Between its controls too, it is to be drawn again.
+                    var client: win32.RECT = undefined;
+                    _ = win32.GetClientRect(dialog, &client);
+                    var stale: win32.RECT = std.mem.zeroes(win32.RECT);
+                    _ = win32.GetUpdateRect(dialog, &stale, .FALSE);
+                    try std.testing.expectEqual(client, stale);
+                };
+                was = dark;
+                try expectBody(dialog, dark);
             }
         }
 
