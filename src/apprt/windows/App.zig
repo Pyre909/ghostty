@@ -19201,8 +19201,9 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
     Window.test_get_focus = &FocusSeen.current;
     defer Window.test_get_focus = null;
     const dwm = struct {
+        var takes = true;
         fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
-            return true;
+            return takes;
         }
     };
     Window.test_caption = &dwm.caption;
@@ -19216,6 +19217,10 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
     changed.@"window-theme" = .ghostty;
     changed.background = .{ .r = 0x10, .g = 0x60, .b = 0x30 };
     changed.foreground = .{ .r = 0xF0, .g = 0xC0, .b = 0xD0 };
+    // The cards of the overview have shortcuts.
+    for ([_][]const u8{ "ctrl+f1=goto_tab:1", "ctrl+f2=goto_tab:2", "ctrl+f3=goto_tab:3" }) |bind| {
+        try changed.keybind.parseCLI(changed.arenaAlloc(), bind);
+    }
     try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
     const t = try TestOverview.init(&app);
     const window = t.window;
@@ -19224,9 +19229,13 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
     const line = @max(1, SearchBar.Metrics.scale(1, Window.dpiOf(&app, window.hwnd)));
 
-    for (SystemColors.test_contrasts) |c| {
+    for (SystemColors.test_contrasts, 0..) |c, theme| {
         SystemColors.test_contrast = c;
+        // A title bar that keeps `window-theme = ghostty`'s colours, as DWM
+        // refuses the others, does not keep the controls in them.
+        dwm.takes = theme > 0;
         _ = win32.SendMessageW(window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+        try std.testing.expectEqual(theme == 0, window.frame_colors != null);
         const pair = struct {
             /// `ground` and what is written on it.
             fn of(own: SystemColors.Contrast, ground: win32.COLORREF) [2]win32.COLORREF {
@@ -19339,6 +19348,7 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
         // The tab overview.
         try toggleOverview(&app, a);
         const o = &window.overview;
+        for (o.tabs) |tab| try std.testing.expect(tab.shortcut.len > 0);
         const Over = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none };
         for ([_]Over{ .{}, .{ .hover = .{ .card = 1 } }, .{ .hover = .{ .close = 1 } }, .{ .hover = .plus }, .{ .hover = .plus, .pressed = .plus } }) |state| {
             errdefer std.debug.print("tab overview {any}\n", .{state});
@@ -35069,6 +35079,13 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     try togglePalette(&app, a);
     const p = &window.palette;
     const m = CommandPalette.Metrics.init(CommandPalette.dpiOf(window));
+    // A row with all a row can have: letters the query matched, a second
+    // line and a shortcut.
+    paletteQuery(window, L("split"));
+    const full = for (0..@intCast(paletteRows(window))) |row| {
+        const entry = paletteEntry(window, row);
+        if (entry.spans(p.query).title != null and entry.subtitle().len > 0 and entry.shortcut.len > 0) break entry;
+    } else return error.TestUnexpectedResult;
 
     const outside = win32.rgb(0xff, 0, 0xff);
     const width = 500;
@@ -35084,9 +35101,9 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     defer _ = win32.SelectObject(dc, old);
 
     const send = struct {
-        fn f(of: *Window, to: win32.HDC, at: win32.RECT, id: win32.UINT, state: win32.UINT) !void {
+        fn f(of: *Window, entry: *const CommandPalette.Entry, to: win32.HDC, at: win32.RECT, id: win32.UINT, state: win32.UINT) !void {
             const palette = &of.palette;
-            const data = if (id == 1) win32.SendMessageW(palette.list.?, win32.LB_GETITEMDATA, 1, 0) else 0;
+            const data = if (id == 1) @intFromPtr(entry) - @intFromPtr(palette.entries.?.items.ptr) else 0;
             var dis: win32.DRAWITEMSTRUCT = .{
                 // ODT_LISTBOX, ODA_DRAWENTIRE.
                 .CtlType = 2,
@@ -35097,7 +35114,7 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
                 .hwndItem = palette.list,
                 .hDC = to,
                 .rcItem = at,
-                .itemData = @intCast(data),
+                .itemData = data / @sizeOf(CommandPalette.Entry),
             };
             try std.testing.expectEqual(1, win32.SendMessageW(palette.hwnd.?, win32.WM_DRAWITEM, 0, @bitCast(@intFromPtr(&dis))));
         }
@@ -35133,7 +35150,7 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         };
         SearchBar.fill(dc, all, outside);
         p.hover_row = c.hover;
-        try send(window, dc, item, c.id, c.state);
+        try send(window, full, dc, item, c.id, c.state);
         // All in one bitmap, kept from row to row.
         const row = p.row.?;
         if (first == null) first = row.dib.bitmap;
@@ -35196,6 +35213,16 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
             }
         }
         try std.testing.expectEqual(c.id == 1, text);
+
+        // Under a contrast theme all of its text is in the colour that goes
+        // with its ground: the title with the letters matched, the second
+        // line, and the shortcut at the right end.
+        if (theme != null and c.id == 1) {
+            const printed: Printed = .{ .dc = dc, .bitmap = bitmap, .old = null, .width = all.right, .height = all.bottom };
+            const subtitle = CommandPalette.Row.init(m, item, p.heights, 0).subtitle;
+            const end: win32.RECT = .{ .left = title.right - 3 * m.row_pad, .top = title.top, .right = title.right, .bottom = subtitle.bottom };
+            for ([_]win32.RECT{ title, subtitle, end }) |r| try printed.expectBetween(r, ground, written);
+        }
     };
     p.hover_row = null;
 
@@ -35208,7 +35235,7 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         item,
     }) |other| {
         const before = p.row.?;
-        try send(window, dc, other, 1, 0);
+        try send(window, full, dc, other, 1, 0);
         const row = p.row.?;
         try std.testing.expect(!win32.DeleteDC(before.hdc).toBool());
         try std.testing.expectEqual(other.right - other.left, row.width);

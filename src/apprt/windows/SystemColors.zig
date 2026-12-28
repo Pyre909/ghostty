@@ -119,22 +119,23 @@ var known_contrast: ?struct { on: ?Contrast } = null;
 /// For tests: the contrast theme that is on, in place of the system's.
 pub var test_contrast: if (builtin.is_test) ?Contrast else void = if (builtin.is_test) null else {};
 
-/// For tests: a dark and a light theme of six colours each, no two of
-/// them the same.
+/// For tests: a dark and a light theme, of colours no real one has: any
+/// of the other four drawn on a ground, however thin, has a pixel that is
+/// not between the ground's colour and that of what goes on it.
 pub const test_contrasts = [_]Contrast{ .{
-    .window = win32.rgb(0x20, 0x20, 0x20),
-    .text = win32.rgb(0xff, 0xff, 0xff),
-    .face = win32.rgb(0x00, 0x00, 0x30),
-    .face_text = win32.rgb(0xff, 0xee, 0x32),
-    .highlight = win32.rgb(0x8e, 0xe3, 0xf0),
-    .highlight_text = win32.rgb(0x26, 0x3b, 0x50),
+    .window = win32.rgb(0x40, 0x20, 0x00),
+    .text = win32.rgb(0x40, 0xff, 0x40),
+    .face = win32.rgb(0xff, 0x20, 0xff),
+    .face_text = win32.rgb(0xff, 0xa0, 0x00),
+    .highlight = win32.rgb(0x60, 0x20, 0xff),
+    .highlight_text = win32.rgb(0x20, 0xff, 0xff),
 }, .{
-    .window = win32.rgb(0xff, 0xfa, 0xef),
-    .text = win32.rgb(0x3d, 0x3d, 0x3d),
-    .face = win32.rgb(0xf0, 0xe0, 0xd0),
-    .face_text = win32.rgb(0x20, 0x20, 0x22),
-    .highlight = win32.rgb(0x90, 0x39, 0x09),
-    .highlight_text = win32.rgb(0xff, 0xf5, 0xe3),
+    .window = win32.rgb(0x60, 0xe0, 0xc0),
+    .text = win32.rgb(0x80, 0x40, 0xc0),
+    .face = win32.rgb(0xa0, 0xa0, 0xff),
+    .face_text = win32.rgb(0x00, 0x00, 0xff),
+    .highlight = win32.rgb(0x00, 0x00, 0x80),
+    .highlight_text = win32.rgb(0x00, 0xe0, 0x60),
 } };
 
 /// The contrast theme's colours while one is on; else null.
@@ -375,6 +376,25 @@ test "win32: the contrast theme is asked for" {
     const got = askContrast();
     try std.testing.expectEqual(on_now, got != null);
     if (got) |c| try std.testing.expectEqual(win32.GetSysColor(win32.COLOR_HIGHLIGHTTEXT), c.highlight_text);
+}
+
+test "win32: no colour of the tests' contrast themes passes for another" {
+    // A pixel of a colour that does not belong on `ground` is off it, in
+    // some channel, away from the colour that does.
+    for (test_contrasts) |c| for ([_]win32.COLORREF{ c.window, c.text, c.face, c.highlight }) |ground| {
+        const right = c.on(ground).?;
+        for ([_]win32.COLORREF{ c.window, c.text, c.face, c.face_text, c.highlight, c.highlight_text }) |wrong| {
+            if (wrong == ground or wrong == right) continue;
+            var seen = false;
+            for ([_]u5{ 0, 8, 16 }) |shift| {
+                const from: i32 = @intCast((ground >> shift) & 0xff);
+                const to = @as(i32, @intCast((right >> shift) & 0xff)) - from;
+                const off = @as(i32, @intCast((wrong >> shift) & 0xff)) - from;
+                if (@abs(off) >= 0x20 and off * to <= 0) seen = true;
+            }
+            try std.testing.expect(seen);
+        }
+    };
 }
 
 test "win32: what is on a contrast theme's colour is in the one that goes with it" {
