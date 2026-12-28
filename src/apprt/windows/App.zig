@@ -7104,8 +7104,10 @@ const TestClear = struct {
     /// Whether DWM refuses to turn blur-behind off.
     var refuse_undo = false;
     /// The colour a control was last taken away where it paints it
-    /// (`Transparency.test_set_key`), and whether Windows refuses.
+    /// (`Transparency.test_set_key`), and which; none once its alpha is
+    /// set alone. And whether Windows refuses.
     var key: ?win32.COLORREF = null;
+    var key_of: ?win32.HWND = null;
     var refuse_key = false;
     /// The window Windows refuses to layer.
     var refuse_layer: ?win32.HWND = null;
@@ -7119,6 +7121,7 @@ const TestClear = struct {
         refuse_backdrop = false;
         refuse_undo = false;
         key = null;
+        key_of = null;
         refuse_key = false;
         refuse_layer = null;
         Transparency.test_set_key = &setKey;
@@ -7156,14 +7159,16 @@ const TestClear = struct {
         return true;
     }
 
-    fn setKey(_: win32.HWND, color: ?win32.COLORREF) bool {
+    fn setKey(hwnd: win32.HWND, color: ?win32.COLORREF) bool {
         if (refuse_key) return false;
         key = color;
+        key_of = hwnd;
         return true;
     }
 
     fn alpha(hwnd: win32.HWND, _: u8) bool {
         if (hwnd == refuse_layer) return false;
+        if (hwnd == key_of) key = null;
         if (layered_count == layered.len) @panic("TestClear: more windows layered than it records");
         layered[layered_count] = hwnd;
         layered_count += 1;
@@ -30382,6 +30387,21 @@ test "win32: a search bar has round corners on its layer, while it shows, and is
     try std.testing.expect(bar.format != null);
     try step.round(a, colors);
 
+    // Its window is layered and has its colour before and after the frame
+    // turns transparent and opaque again, and has another in another theme.
+    TestClear.takes = 1;
+    for ([_]bool{ true, false }) |on| {
+        try std.testing.expect(window.setTransparent(on));
+        _ = win32.UpdateWindow(bar.hwnd.?);
+        try step.round(a, colors);
+    }
+    window.dark_frame = !window.dark_frame;
+    const other = SearchBar.Colors.ofFrame(window);
+    try std.testing.expect(other.bar != colors.bar);
+    bar.invalidate();
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try step.round(a, other);
+
     // A field that cannot be layered would be under a layer, unseen: GDI
     // draws the bar until it is opened again.
     const now = SearchBar.Colors.ofFrame(window);
@@ -30394,6 +30414,18 @@ test "win32: a search bar has round corners on its layer, while it shows, and is
         if (refused) try step.square(a, now) else try step.round(a, now);
         TestClear.refuse_layer = null;
     }
+
+    // Its tab moved to a new window takes the bar there, hidden on the way,
+    // and it has a layer there.
+    _ = try testTab(&app, window);
+    window.relayout();
+    try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .move_tab_to_new_window, {}));
+    app.createRequested();
+    try std.testing.expect(a.window != window);
+    try expectBarOver(a.window, a);
+    bar.invalidate();
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try step.round(a, .ofFrame(a.window));
 }
 
 test "win32: a search bar's layer and GDI draw the same bar" {
