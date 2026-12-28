@@ -1103,13 +1103,14 @@ fn paintLayer(surface: *Surface, hwnd: win32.HWND, hdc: win32.HDC, client: RECT,
         bar.round.layer.refuse(alloc, device);
         return false;
     };
+    // The field shows over a layer only if it is layered.
+    if (bar.round.layer.bound == null) if (bar.edit) |edit| if (!Transparency.layer(edit)) {
+        bar.round.layer.refuse(alloc, device);
+        return false;
+    };
     const m = Metrics.init(Window.dpiOf(app, hwnd));
     const on = bar.round.begin(alloc, device, hwnd, hdc, client, m.corner, colors.bar) catch |err|
         return TabBar.refused(app, err);
-    // The field shows over a layer only if it is layered.
-    if (on.first) if (bar.edit) |edit| {
-        _ = Transparency.layer(edit);
-    };
     draw(bar, .{ .layer = on.painter }, client, m, on.corner, colors, .{ .font = null, .format = format, .across = .right });
     on.painter.end() catch |err| return TabBar.refused(app, err);
     return true;

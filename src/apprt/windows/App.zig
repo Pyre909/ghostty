@@ -7091,7 +7091,7 @@ const TestClear = struct {
     /// The frames blur-behind was asked of, and turned off for.
     var asked: usize = 0;
     var undone: usize = 0;
-    var layered: [16]win32.HWND = undefined;
+    var layered: [32]win32.HWND = undefined;
     var layered_count: usize = 0;
     /// The backdrops asked of DWM (`Transparency.test_backdrop`), in
     /// order, and the frames they were asked for; whether DWM refuses
@@ -7107,6 +7107,8 @@ const TestClear = struct {
     /// (`Transparency.test_set_key`), and whether Windows refuses.
     var key: ?win32.COLORREF = null;
     var refuse_key = false;
+    /// The window Windows refuses to layer.
+    var refuse_layer: ?win32.HWND = null;
 
     fn start(dwm_takes: usize) void {
         takes = dwm_takes;
@@ -7118,6 +7120,7 @@ const TestClear = struct {
         refuse_undo = false;
         key = null;
         refuse_key = false;
+        refuse_layer = null;
         Transparency.test_set_key = &setKey;
         Transparency.test_blur_behind = &blur;
         Transparency.test_set_alpha = &alpha;
@@ -7160,6 +7163,7 @@ const TestClear = struct {
     }
 
     fn alpha(hwnd: win32.HWND, _: u8) bool {
+        if (hwnd == refuse_layer) return false;
         if (layered_count == layered.len) @panic("TestClear: more windows layered than it records");
         layered[layered_count] = hwnd;
         layered_count += 1;
@@ -30377,6 +30381,19 @@ test "win32: a search bar has round corners on its layer, while it shows, and is
     _ = win32.UpdateWindow(bar.hwnd.?);
     try std.testing.expect(bar.format != null);
     try step.round(a, colors);
+
+    // A field that cannot be layered would be under a layer, unseen: GDI
+    // draws the bar until it is opened again.
+    const now = SearchBar.Colors.ofFrame(window);
+    TestClear.refuse_layer = bar.edit;
+    for ([_]bool{ true, false }) |refused| {
+        try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .end_search, {}));
+        app.applyPendingFocus();
+        try step.open(a);
+        try std.testing.expectEqual(refused, bar.round.layer.refused);
+        if (refused) try step.square(a, now) else try step.round(a, now);
+        TestClear.refuse_layer = null;
+    }
 }
 
 test "win32: a search bar's layer and GDI draw the same bar" {

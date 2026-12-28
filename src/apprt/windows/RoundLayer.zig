@@ -41,8 +41,6 @@ pub const Began = struct {
     /// The radius of the corners to draw: 0 where the window cannot be
     /// taken away, for a layer that is opaque.
     corner: i32,
-    /// Whether the layer was made for this picture.
-    first: bool,
 };
 
 /// Start a picture of the control, `client` big, whose own colour is
@@ -63,7 +61,6 @@ pub fn begin(
     const keyed = self.setKey(hwnd, outside);
     const corner = if (keyed) radius else 0;
     fillUnder(hdc, client, corner, color, outside);
-    const first = self.layer.bound == null;
     const painter = try self.layer.begin(
         alloc,
         device,
@@ -72,7 +69,7 @@ pub fn begin(
         @intCast(client.bottom),
         if (keyed) .clear else .{ .color = color },
     );
-    return .{ .painter = painter, .corner = corner, .first = first };
+    return .{ .painter = painter, .corner = corner };
 }
 
 /// GDI draws the control, square, before it does: no pixel of its text is
