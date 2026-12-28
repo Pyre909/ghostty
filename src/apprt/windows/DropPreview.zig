@@ -17,7 +17,6 @@
 //! time shows it, the one under the dragged terminal's pointer (`set`).
 
 const std = @import("std");
-const builtin = @import("builtin");
 
 const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
