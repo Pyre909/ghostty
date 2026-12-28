@@ -20688,6 +20688,60 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
     try std.testing.expectEqual(1, Q.times);
 }
 
+test "win32: a dark question in a language read from the right is laid out from there" {
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+
+    const seen = struct {
+        var mirrored = false;
+        fn look(dialog: win32.HWND) !void {
+            const ex_style = win32.GetWindowLongPtrW(dialog, win32.GWL_EXSTYLE);
+            try std.testing.expectEqual(mirrored, ex_style & win32.WS_EX_LAYOUTRTL != 0);
+            // The buttons from the first, and the icon beside the text.
+            for ([_][2]c_int{
+                .{ win32.IDOK, win32.IDCANCEL },
+                .{ MessageDialog.icon_id, MessageDialog.text_id },
+            }) |pair| {
+                const a = try windowRect(win32.GetDlgItem(dialog, pair[0]).?);
+                const b = try windowRect(win32.GetDlgItem(dialog, pair[1]).?);
+                errdefer std.debug.print("{any} and {any}\n", .{ a, b });
+                try std.testing.expect(if (mirrored) b.right <= a.left else a.right <= b.left);
+            }
+        }
+    };
+    const i18n = @import("../../os/main.zig").i18n;
+    const catalog = try @import("../../os/i18n_catalog.zig").write(alloc, &.{.{ "Cancel", "Abbrechen" }});
+    defer alloc.free(catalog);
+    defer i18n.windows.testUse(null) catch unreachable;
+    // Hebrew is built in.
+    const he = for (@import("../../os/i18n_locales.zig").locales, 0..) |locale, i| {
+        if (std.mem.eql(u8, locale, "he")) break i;
+    } else return error.TestUnexpectedResult;
+    for ([_]bool{ false, true }) |mirrored| {
+        errdefer std.debug.print("mirrored {}\n", .{mirrored});
+        if (mirrored) try i18n.windows.testUseLocale(he) else try i18n.windows.testUse(catalog);
+        seen.mirrored = mirrored;
+        Q.reset(&app, window, &seen.look);
+        _ = confirm(&app, window.hwnd, L("It goes."), .ok);
+        if (Q.failed) |err| return err;
+        try std.testing.expectEqual(1, Q.times);
+    }
+}
+
 test "win32: a dark question's sign is made for its size, and let go" {
     // At the monitor's scale, which where it is not 100 % is not the size
     // LoadIconW gives.
