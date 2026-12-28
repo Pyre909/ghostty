@@ -833,7 +833,7 @@ pub fn wndProc(
         },
 
         // As the title bar, its empty part is the frame's caption.
-        win32.WM_NCHITTEST => {
+        win32.WM_NCHITTEST => if (window.titleTabs()) {
             var at: win32.POINT = pointAt(lparam);
             if (win32.ScreenToClient(hwnd, &at).toBool() and
                 TitleBar.through(window, at, layoutOf(window, hwnd).hit(at.x, at.y))) return win32.HTTRANSPARENT;
