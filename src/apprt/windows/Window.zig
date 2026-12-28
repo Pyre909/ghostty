@@ -197,6 +197,10 @@ backdrop: Transparency.Backdrop,
 /// new frame is. The bar draws over Mica while it is above 0.
 mica_top: i32,
 
+/// How often DWM has refused `askDwmAgain` since it last said it started
+/// again.
+dwm_refusals: u8 = 0,
+
 /// Where and how the window was before it covered its monitor, to put it
 /// back (`toggleFullscreen`); null while it does not.
 fullscreen: ?Restore,
@@ -2657,8 +2661,8 @@ fn handleMessage(
 
         // As well, hidden ones and those kept for `undo` too.
         win32.WM_DWMCOMPOSITIONCHANGED => {
-            Transparency.composedAgain(self);
-            Mica.composedAgain(self);
+            self.dwm_refusals = 0;
+            self.askDwmAgain();
         },
 
         // The quick terminal's animation steps (`quickStep`).
@@ -2671,6 +2675,10 @@ fn handleMessage(
             },
             title_timer_id => {
                 self.titleTimer();
+                return 0;
+            },
+            dwm_timer_id => {
+                self.askDwmAgain();
                 return 0;
             },
             else => {},
@@ -3676,6 +3684,34 @@ pub const TitleChange = packed struct {
         return self.label or self.caption;
     }
 };
+
+/// The frame's timer that asks DWM again (`askDwmAgain`).
+pub const dwm_timer_id: win32.UINT_PTR = 3;
+
+/// The time between two asks of DWM, in milliseconds, and how many it may
+/// refuse before the frame is left as it is: five seconds of them. Where
+/// it refused at both messages it was measured taking the next ask, 0.2
+/// seconds after the second.
+const dwm_ask_ms = 100;
+pub const dwm_refusals_max = 50;
+
+/// DWM says it started again (WM_DWMCOMPOSITIONCHANGED), or refused this
+/// before (`dwm_timer_id`): ask it again for the frame's transparency or
+/// its Mica, which it shows black until then. After a reset of the
+/// graphics driver it sends the message twice, once as it stops and once
+/// as it starts, and was measured refusing what is asked at the first
+/// always and at the second in most resets, so it is asked until it takes
+/// it. Only the last refusal is logged: the ones before are nothing amiss.
+fn askDwmAgain(self: *Window) void {
+    _ = win32.KillTimer(self.hwnd, dwm_timer_id);
+    const clear = Transparency.composedAgain(self);
+    const hr = if (clear < 0) clear else Mica.composedAgain(self);
+    if (hr >= 0) return;
+    self.dwm_refusals += 1;
+    if (self.dwm_refusals < dwm_refusals_max and
+        win32.SetTimer(self.hwnd, dwm_timer_id, dwm_ask_ms, null) != 0) return;
+    log.warn("DWM started again and does not take a window's transparency or Mica, so it may show black hr=0x{x}", .{@as(u32, @bitCast(hr))});
+}
 
 /// The frame's timer that shows what `title_pending` holds.
 pub const title_timer_id: win32.UINT_PTR = 2;

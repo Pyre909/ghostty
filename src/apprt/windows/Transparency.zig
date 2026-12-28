@@ -83,12 +83,12 @@ pub fn frameMade(window: *Window) bool {
     return false;
 }
 
-/// For a frame's WM_DWMCOMPOSITIONCHANGED: if `window` is transparent, ask
-/// DWM for its blur-behind again. After a reset of the graphics driver DWM
-/// was measured showing black wherever a transparent frame is see-through,
-/// until it is asked; the backdrop needs no asking.
-pub fn composedAgain(window: *const Window) void {
-    if (window.transparent) _ = blurBehind(window.hwnd, true);
+/// If `window` is transparent, ask DWM for its blur-behind again; what DWM
+/// answered, not logged (`Window.askDwmAgain`). After a reset of the
+/// graphics driver DWM was measured showing black wherever a transparent
+/// frame is see-through, until it is asked; the backdrop needs no asking.
+pub fn composedAgain(window: *const Window) win32.HRESULT {
+    return if (window.transparent) askBlurBehind(window.hwnd, true) else win32.S_OK;
 }
 
 /// Make `window`'s frame, transparent until now, opaque again: no
@@ -134,13 +134,22 @@ pub fn frameDestroyed(window: *Window) void {
     if (builtin.is_test) test_buffered_paints -= 1;
 }
 
-/// DwmEnableBlurBehindWindow on all of `frame` (`on`) or none; whether DWM
-/// took it, logged if not. The region (0, 0)-(-1, -1) is empty: blur-behind
-/// is on, and blurs nothing. Turned off with DWM_BB_ENABLE alone: DWM
-/// refuses the empty region then (measured: E_INVALIDARG).
+/// DwmEnableBlurBehindWindow on `frame` (`askBlurBehind`); whether DWM took
+/// it, logged if not.
 fn blurBehind(frame: win32.HWND, on: bool) bool {
-    if (builtin.is_test) if (test_blur_behind) |answer| return answer(frame, on);
-    if (!on) return askBlurBehind(frame, .{
+    const hr = askBlurBehind(frame, on);
+    if (hr >= 0) return true;
+    log.warn("DwmEnableBlurBehindWindow failed enable={} hr=0x{x}", .{ on, @as(u32, @bitCast(hr)) });
+    return false;
+}
+
+/// DwmEnableBlurBehindWindow on all of `frame` (`on`) or none; what DWM
+/// answered. The region (0, 0)-(-1, -1) is empty: blur-behind is on, and
+/// blurs nothing. Turned off with DWM_BB_ENABLE alone: DWM refuses the
+/// empty region then (measured: E_INVALIDARG).
+fn askBlurBehind(frame: win32.HWND, on: bool) win32.HRESULT {
+    if (builtin.is_test) if (test_blur_behind) |answer| return if (answer(frame, on)) win32.S_OK else win32.E_FAIL;
+    if (!on) return win32.DwmEnableBlurBehindWindow(frame, &.{
         .flags = win32.DWM_BB_ENABLE,
         .enable = .FALSE,
         .region = null,
@@ -148,26 +157,17 @@ fn blurBehind(frame: win32.HWND, on: bool) bool {
     });
     const empty = win32.CreateRectRgn(0, 0, -1, -1) orelse {
         log.warn("a window is opaque: no region for its blur-behind err={}", .{win32.GetLastError()});
-        return false;
+        return win32.E_FAIL;
     };
     // DWM keeps none of it: blur-behind was measured working with the
     // region deleted at once.
     defer _ = win32.DeleteObject(empty);
-    return askBlurBehind(frame, .{
+    return win32.DwmEnableBlurBehindWindow(frame, &.{
         .flags = win32.DWM_BB_ENABLE | win32.DWM_BB_BLURREGION,
         .enable = .TRUE,
         .region = empty,
         .transition_on_maximized = .FALSE,
     });
-}
-
-/// DwmEnableBlurBehindWindow with `blur`; whether DWM took it, logged if
-/// not.
-fn askBlurBehind(frame: win32.HWND, blur: win32.DWM_BLURBEHIND) bool {
-    const hr = win32.DwmEnableBlurBehindWindow(frame, &blur);
-    if (hr >= 0) return true;
-    log.warn("DwmEnableBlurBehindWindow failed enable={} hr=0x{x}", .{ blur.enable.toBool(), @as(u32, @bitCast(hr)) });
-    return false;
 }
 
 /// The system backdrop DWM draws behind a transparent frame

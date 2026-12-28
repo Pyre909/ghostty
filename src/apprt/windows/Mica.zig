@@ -71,15 +71,17 @@ pub fn apply(window: *Window) void {
     window.bar.invalidate();
 }
 
-/// For a frame's WM_DWMCOMPOSITIONCHANGED: take the frame's reach over its
-/// bar away and give it back. After a reset of the graphics driver DWM was
-/// measured showing black there instead of Mica until the reach changes;
-/// the same one asked for again does nothing. One that DWM will not give
-/// back now is asked for at the next layout (`apply`).
-pub fn composedAgain(window: *Window) void {
-    if (window.mica_top == 0 or !extend(window.hwnd, 0)) return;
-    window.mica_top = 0;
-    apply(window);
+/// If `window` shows Mica behind its bar, take the frame's reach over the
+/// bar away and give it back; what DWM answered, not logged
+/// (`Window.askDwmAgain`). After a reset of the graphics driver DWM was
+/// measured showing black there instead of Mica until the reach changes:
+/// the same one asked for again does nothing. Both halves are to be asked
+/// again if DWM refuses either.
+pub fn composedAgain(window: *const Window) win32.HRESULT {
+    const top = window.mica_top;
+    if (top == 0 or window.transparent) return win32.S_OK;
+    const hr = askExtend(window.hwnd, 0);
+    return if (hr < 0) hr else askExtend(window.hwnd, top);
 }
 
 /// Take the frame's reach over its bar away, as `window` turns
@@ -119,13 +121,20 @@ fn wanted(window: *const Window) i32 {
 pub var test_extend: if (builtin.is_test) ?*const fn (win32.HWND, i32) bool else void =
     if (builtin.is_test) null else {};
 
+/// Extend `frame` `top` pixels into its client area; whether DWM took it,
+/// said by `refused` if not.
 fn extend(frame: win32.HWND, top: i32) bool {
-    if (builtin.is_test) if (test_extend) |answer| return answer(frame, top);
-    const margins: win32.MARGINS = .{ .cxLeftWidth = 0, .cxRightWidth = 0, .cyTopHeight = top, .cyBottomHeight = 0 };
-    const hr = win32.DwmExtendFrameIntoClientArea(frame, &margins);
+    const hr = askExtend(frame, top);
     if (hr >= 0) return true;
     refused("extend a window's frame over its tab bar", hr);
     return false;
+}
+
+/// As `extend`; what DWM answered.
+fn askExtend(frame: win32.HWND, top: i32) win32.HRESULT {
+    if (builtin.is_test) if (test_extend) |answer| return if (answer(frame, top)) win32.S_OK else win32.E_FAIL;
+    const margins: win32.MARGINS = .{ .cxLeftWidth = 0, .cxRightWidth = 0, .cyTopHeight = top, .cyBottomHeight = 0 };
+    return win32.DwmExtendFrameIntoClientArea(frame, &margins);
 }
 
 /// Make `pixels`, a buffer's rows of 32-bit BGRA, `row` pixels apart, of

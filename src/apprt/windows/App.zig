@@ -24179,9 +24179,9 @@ test "win32: Mica leaves a frame turned transparent at a reload, and comes back"
 test "win32: a frame asks DWM again for its Mica or its transparency when DWM starts again" {
     // After a reset of the graphics driver DWM shows black in both until
     // it is asked, and Mica's reach over the bar must change for it to
-    // take notice (WM_DWMCOMPOSITIONCHANGED). A frame with neither asks
-    // for nothing, and one DWM refuses Mica's reach has it with its next
-    // layout.
+    // take notice (WM_DWMCOMPOSITIONCHANGED). It refuses for a while after
+    // it said so, and is asked until it takes it, or until it has refused
+    // often enough. A frame with neither asks for nothing.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -24202,9 +24202,17 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
         fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
             return true;
         }
+        /// The reach asked for at the message.
         fn asked(hwnd: win32.HWND) []const i32 {
             count = 0;
             _ = win32.SendMessageW(hwnd, win32.WM_DWMCOMPOSITIONCHANGED, 0, 0);
+            return tops[0..count];
+        }
+        /// And as the frame's timer fires; null if it does not run.
+        fn timed(hwnd: win32.HWND) ?[]const i32 {
+            if (!win32.KillTimer(hwnd, Window.dwm_timer_id).toBool()) return null;
+            count = 0;
+            _ = win32.SendMessageW(hwnd, win32.WM_TIMER, Window.dwm_timer_id, 0);
             return tops[0..count];
         }
     };
@@ -24221,6 +24229,7 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     lone.tab().tree = try .init(alloc, lone_pane);
     lone.relayout();
     try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(lone.hwnd));
+    try std.testing.expectEqual(null, dwm.timed(lone.hwnd));
     try std.testing.expectEqual(0, TestClear.asked);
 
     const t = try TestOverview.init(&app);
@@ -24230,25 +24239,44 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     try std.testing.expectEqual(height, window.mica_top);
     const backdrops = TestClear.backdrop_count;
     try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(null, dwm.timed(window.hwnd));
     try std.testing.expectEqual(height, window.mica_top);
     // The backdrop itself is still there.
     try std.testing.expectEqual(backdrops, TestClear.backdrop_count);
     try std.testing.expectEqual(0, TestClear.asked);
 
+    // Refused either half, both are asked for again.
     dwm.refuse = 0;
     try std.testing.expectEqualSlices(i32, &.{0}, dwm.asked(window.hwnd));
-    try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expectEqualSlices(i32, &.{0}, dwm.timed(window.hwnd).?);
     dwm.refuse = height;
-    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
-    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.timed(window.hwnd).?);
     dwm.refuse = null;
-    window.relayout();
+    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.timed(window.hwnd).?);
+    try std.testing.expectEqual(null, dwm.timed(window.hwnd));
     try std.testing.expectEqual(height, window.mica_top);
+
+    // Not for ever, and as often again once DWM says so again.
+    dwm.refuse = 0;
+    for (0..2) |_| {
+        _ = dwm.asked(window.hwnd);
+        var refusals: usize = 1;
+        while (dwm.timed(window.hwnd)) |_| refusals += 1;
+        try std.testing.expectEqual(Window.dwm_refusals_max, refusals);
+    }
+    dwm.refuse = null;
 
     try std.testing.expect(window.setTransparent(true));
     try std.testing.expectEqual(1, TestClear.asked);
     try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(window.hwnd));
     try std.testing.expectEqual(2, TestClear.asked);
+    try std.testing.expectEqual(null, dwm.timed(window.hwnd));
+    TestClear.takes = 0;
+    try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(window.hwnd));
+    TestClear.takes = 1;
+    try std.testing.expectEqualSlices(i32, &.{}, dwm.timed(window.hwnd).?);
+    try std.testing.expectEqual(4, TestClear.asked);
+    try std.testing.expectEqual(null, dwm.timed(window.hwnd));
     try std.testing.expect(window.transparent);
 }
 
