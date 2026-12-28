@@ -19454,6 +19454,13 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
             try typed.expectBetween(client, ground, ink);
             try std.testing.expectEqual(hint.inked(ground), typed.inked(ground));
 
+            // Nor is the hint under other words.
+            _ = win32.SetWindowTextW(edit, L("e"));
+            const letter = try Printed.shownBy(edit);
+            defer letter.deinit();
+            try letter.expectBetween(client, ground, ink);
+            try std.testing.expect(letter.inked(ground).right * 2 < hint.inked(ground).right);
+
             // Deleted, the hint is back once the field has painted.
             _ = win32.SendMessageW(edit, win32.EM_SETSEL, 0, -1);
             _ = win32.UpdateWindow(edit);
