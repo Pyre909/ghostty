@@ -367,7 +367,9 @@ pub fn followWindow(window: *Window) void {
 }
 
 /// Centre the dialog over its frame, kept inside the work area of the
-/// frame's monitor, as GTK centres its alert over its window.
+/// frame's monitor, as GTK centres its alert over its window. Over a
+/// minimized frame, whose own place is far off every screen, in the middle
+/// of that work area: the monitor is the one it was minimized from.
 pub fn placeOverOwner(hwnd: win32.HWND, owner: win32.HWND) void {
     var dialog: win32.RECT = undefined;
     var frame: win32.RECT = undefined;
@@ -377,7 +379,8 @@ pub fn placeOverOwner(hwnd: win32.HWND, owner: win32.HWND) void {
     var info: win32.MONITORINFO = std.mem.zeroes(win32.MONITORINFO);
     info.cbSize = @sizeOf(win32.MONITORINFO);
     if (!win32.GetMonitorInfoW(monitor, &info).toBool()) return;
-    const at = placement(frame, dialog, info);
+    const over = if (win32.IsIconic(owner).toBool()) info.rcWork else frame;
+    const at = placement(over, dialog, info);
     _ = win32.SetWindowPos(
         hwnd,
         null,

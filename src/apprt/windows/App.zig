@@ -20194,6 +20194,57 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
     try std.testing.expectEqual(@as(?win32.HWND, title), Q.owner);
 }
 
+test "win32: a dialog over a minimized window is in the middle of its monitor" {
+    // Windows keeps a minimized frame far off the screen, and a dialog
+    // placed over it there was held to the work area's corner.
+    const alloc = std.testing.allocator;
+    const MessageDialog = @import("MessageDialog.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    const window = try testFrame(&app);
+    testResize(window, 700, 400);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    app.window_theme_override = .dark;
+    window.applyTheme();
+    MessageDialog.test_run = &TestQuestion.run;
+    defer MessageDialog.test_run = null;
+
+    const seen = struct {
+        var minimized = false;
+        fn placed(dialog: win32.HWND) !void {
+            const frame = win32.GetWindow(dialog, win32.GW_OWNER).?;
+            const over = if (minimized) (try monitorOf(frame)).rcWork else try windowRect(frame);
+            const at = try windowRect(dialog);
+            errdefer std.debug.print("{any} over {any}, minimized {}\n", .{ at, over, minimized });
+            try std.testing.expect(@abs((at.left + at.right) - (over.left + over.right)) <= 1);
+            try std.testing.expect(@abs((at.top + at.bottom) - (over.top + over.bottom)) <= 1);
+        }
+    };
+    // Away from the corner, so that the frame's middle is not kept from it.
+    _ = win32.SetWindowPos(window.hwnd, null, 200, 150, 0, 0, win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE);
+    for ([_]c_int{ win32.SW_SHOWNOACTIVATE, win32.SW_SHOWMINNOACTIVE }) |show| {
+        _ = win32.ShowWindow(window.hwnd, show);
+        seen.minimized = win32.IsIconic(window.hwnd).toBool();
+        try std.testing.expectEqual(show == win32.SW_SHOWMINNOACTIVE, seen.minimized);
+        Q.reset(&app, window, &seen.placed);
+        notice(&app, window.hwnd, L("It is done."));
+        if (Q.failed) |err| return err;
+        try std.testing.expectEqual(1, Q.times);
+        const title = try testPrompt(&app, pane, .surface);
+        defer TitleDialog.close(window);
+        try seen.placed(title);
+    }
+}
+
 test "win32: a dark question is as large as what it says" {
     const alloc = std.testing.allocator;
     const MessageDialog = @import("MessageDialog.zig");
