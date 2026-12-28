@@ -94,6 +94,19 @@ pub const IUnknown = extern struct {
     };
 };
 
+/// What every Windows Runtime interface starts with. No binding here calls
+/// its own three methods.
+pub const IInspectable = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: IUnknown.VTable,
+        GetIids: Slot,
+        GetRuntimeClassName: Slot,
+        GetTrustLevel: Slot,
+    };
+};
+
 /// A COM object for the tests below: counts its references and answers
 /// QueryInterface as `answer` says.
 const TestObject = extern struct {

@@ -35,12 +35,8 @@ pub const IInputPaneInterop = extern struct {
 
     const IID: GUID = GUID.parse("{75cf2c57-9195-4931-8332-f0b409e916af}");
 
-    /// IUnknown, IInspectable and IInputPaneInterop, flattened.
     pub const VTable = extern struct {
-        base: com.IUnknown.VTable,
-        GetIids: Slot,
-        GetRuntimeClassName: Slot,
-        GetTrustLevel: Slot,
+        base: com.IInspectable.VTable,
         GetForWindow: *const fn (*IInputPaneInterop, HWND, *const GUID, *?*anyopaque) callconv(.winapi) HRESULT,
     };
 };
@@ -51,13 +47,9 @@ const IInputPane2 = extern struct {
 
     const IID: GUID = GUID.parse("{8a6b3f26-7090-4793-944c-c3f2cde26276}");
 
-    /// IUnknown, IInspectable and IInputPane2, flattened. The results are
-    /// the Windows Runtime's boolean, a byte.
+    /// The results are the Windows Runtime's boolean, a byte.
     const VTable = extern struct {
-        base: com.IUnknown.VTable,
-        GetIids: Slot,
-        GetRuntimeClassName: Slot,
-        GetTrustLevel: Slot,
+        base: com.IInspectable.VTable,
         TryShow: *const fn (*IInputPane2, *u8) callconv(.winapi) HRESULT,
         TryHide: Slot,
     };
@@ -120,10 +112,10 @@ test "win32: the input pane's interfaces have the headers' slots" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(7 * p, @sizeOf(IInputPaneInterop.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IInputPaneInterop.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
+    try testing.expectEqual(0, @offsetOf(IInputPaneInterop.VTable, "base"));
     try testing.expectEqual(6 * p, @offsetOf(IInputPaneInterop.VTable, "GetForWindow"));
     try testing.expectEqual(8 * p, @sizeOf(IInputPane2.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IInputPane2.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
+    try testing.expectEqual(0, @offsetOf(IInputPane2.VTable, "base"));
     try testing.expectEqual(6 * p, @offsetOf(IInputPane2.VTable, "TryShow"));
     try testing.expectEqual(7 * p, @offsetOf(IInputPane2.VTable, "TryHide"));
 }

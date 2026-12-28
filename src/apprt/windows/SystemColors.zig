@@ -232,12 +232,8 @@ const IUISettings3 = extern struct {
 
     pub const IID: GUID = GUID.parse("{03021be4-5254-4781-8194-5168f7d06d7b}");
 
-    /// IUnknown, IInspectable and IUISettings3, flattened.
     const VTable = extern struct {
-        base: com.IUnknown.VTable,
-        GetIids: Slot,
-        GetRuntimeClassName: Slot,
-        GetTrustLevel: Slot,
+        base: com.IInspectable.VTable,
         GetColorValue: *const fn (*IUISettings3, ColorType, *Color) callconv(.winapi) HRESULT,
         add_ColorValuesChanged: Slot,
         remove_ColorValuesChanged: Slot,
@@ -261,10 +257,9 @@ fn ask() error{UISettingsFailed}!Accent {
     const object: *com.IUnknown = @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
     defer com.release(object);
 
-    const settings = com.queryInterface(object, IUISettings3) catch {
-        log.warn("accent: QueryInterface(IUISettings3) failed", .{});
-        return error.UISettingsFailed;
-    };
+    out = null;
+    try win32.checkHr(object.vtable.QueryInterface(object, &IUISettings3.IID, &out), error.UISettingsFailed, "accent: QueryInterface");
+    const settings: *IUISettings3 = @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
     defer com.release(settings);
 
     return .{
@@ -281,7 +276,7 @@ test "win32: the accent's interface has the header's slots" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(9 * p, @sizeOf(IUISettings3.VTable));
-    try testing.expectEqual(2 * p, @offsetOf(IUISettings3.VTable, "base") + @offsetOf(com.IUnknown.VTable, "Release"));
+    try testing.expectEqual(0, @offsetOf(IUISettings3.VTable, "base"));
     try testing.expectEqual(6 * p, @offsetOf(IUISettings3.VTable, "GetColorValue"));
     try testing.expectEqual(4, @sizeOf(Color));
     try testing.expectEqual(GUID{

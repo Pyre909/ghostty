@@ -52,12 +52,7 @@ pub const app_name = switch (builtin.mode) {
 const Slot = com.Slot;
 
 /// IInspectable's slots, which every Windows Runtime interface starts with.
-const Inspectable = extern struct {
-    base: com.IUnknown.VTable,
-    GetIids: Slot,
-    GetRuntimeClassName: Slot,
-    GetTrustLevel: Slot,
-};
+const Inspectable = com.IInspectable.VTable;
 
 /// Any Windows Runtime object, through its IInspectable slots.
 const Object = extern struct {
