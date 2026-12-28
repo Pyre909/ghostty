@@ -20109,6 +20109,11 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
             try std.testing.expectEqual(2, opened);
             try Q.key(dialog, MessageDialog.link_id, win32.VK_SPACE);
             try std.testing.expectEqual(3, opened);
+            // A double click opens it once.
+            for ([_]win32.UINT{ win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP, win32.WM_LBUTTONDBLCLK, win32.WM_LBUTTONUP }) |msg| {
+                _ = win32.SendMessageW(link, msg, 0, testPoint(4, 4));
+            }
+            try std.testing.expectEqual(4, opened);
             // Still open, as none of these is an answer.
             try std.testing.expectEqual(@as(?*MessageDialog, over.message), Q.app.windows.items[0].message);
             try std.testing.expect(win32.GetFocus().? == link);

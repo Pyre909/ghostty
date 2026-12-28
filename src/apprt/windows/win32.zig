@@ -1997,6 +1997,10 @@ pub const COMBOBOXINFO = extern struct {
 pub extern "user32" fn GetComboBoxInfo(combo: HWND, info: *COMBOBOXINFO) callconv(.winapi) BOOL;
 /// WM_COMMAND's notification: the combo box's selection changed.
 pub const CBN_SELCHANGE: u16 = 1;
+/// WM_COMMAND's notification: the button was clicked. An owner-drawn one
+/// tells of more, a double click among them.
+/// https://learn.microsoft.com/en-us/windows/win32/controls/bn-clicked
+pub const BN_CLICKED: u16 = 0;
 /// https://learn.microsoft.com/en-us/windows/win32/controls/edit-control-styles
 pub const ES_MULTILINE: DWORD = 0x0004;
 pub const ES_AUTOVSCROLL: DWORD = 0x0040;

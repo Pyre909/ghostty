@@ -489,7 +489,12 @@ fn dialogProc(
     // Messages before WM_INITDIALOG are the dialog manager's.
     const self = of(hwnd) orelse return 0;
     switch (msg) {
-        win32.WM_COMMAND => return @intFromBool(self.command(hwnd, @truncate(wparam))),
+        // Clicks alone, which are also how the dialog manager says Enter and
+        // Escape: a second click on the link is another notification of it.
+        win32.WM_COMMAND => {
+            if (@as(u16, @truncate(wparam >> 16)) != win32.BN_CLICKED) return 0;
+            return @intFromBool(self.command(hwnd, @truncate(wparam)));
+        },
         win32.WM_DRAWITEM => {
             self.draw(@ptrFromInt(@as(usize, @bitCast(lparam))));
             return 1;
