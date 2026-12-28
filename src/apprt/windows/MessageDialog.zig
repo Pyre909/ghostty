@@ -712,7 +712,17 @@ fn testDialog(self: *MessageDialog, owner: ?win32.HWND, template: []align(4) con
     ) orelse return -1;
     defer _ = win32.DestroyWindow(hwnd);
     run(hwnd);
+    // As the dialog's own loop: every message, not a peek for WM_QUIT
+    // alone, which comes out only once no other posted one is waiting.
+    var quit = false;
     var msg: win32.MSG = undefined;
-    const quit = win32.PeekMessageW(&msg, null, win32.WM_QUIT, win32.WM_QUIT, win32.PM_REMOVE).toBool();
+    while (win32.PeekMessageW(&msg, null, 0, 0, win32.PM_REMOVE).toBool()) {
+        if (msg.message == win32.WM_QUIT) {
+            quit = true;
+            continue;
+        }
+        _ = win32.TranslateMessage(&msg);
+        _ = win32.DispatchMessageW(&msg);
+    }
     return @intFromBool(!quit);
 }
