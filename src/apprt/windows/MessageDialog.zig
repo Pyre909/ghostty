@@ -54,7 +54,7 @@ pub const Message = struct {
     /// end the field takes.
     details: ?win32.LPCWSTR = null,
     link: ?Link = null,
-    /// In their order, from the left.
+    /// In their order, from the left; at most `max_buttons`.
     buttons: []const Button,
     /// The button Enter presses.
     default: u16,
@@ -65,7 +65,8 @@ pub const Message = struct {
 
     pub const Button = struct {
         id: u16,
-        /// Shown in the user's language where a catalog has it.
+        /// Shown in the user's language where a catalog has it; at most
+        /// `Label.max` bytes, as a link's.
         words: [:0]const u8,
     };
 
@@ -128,6 +129,10 @@ answer: u16,
 /// logged.
 pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
     if (builtin.is_test and test_run == null) return null;
+    if (message.buttons.len > max_buttons) {
+        log.warn("a dark message box cannot have {d} buttons, Windows' own shows", .{message.buttons.len});
+        return null;
+    }
     if (SystemColors.contrast() != null) return null;
     const window: ?*Window = for (app.windows.items) |w| {
         if (w.hwnd == owner or (owner != null and w.title_prompt.hwnd == owner)) break w;
@@ -219,7 +224,9 @@ const Label = struct {
             self.buf[n] = 0;
             return self;
         }
-        unreachable; // the words are the source's own, and short
+        log.warn("a message box's words are too long to show: {s}", .{words});
+        self.buf[0] = 0;
+        return self;
     }
 };
 

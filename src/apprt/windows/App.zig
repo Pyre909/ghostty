@@ -20107,6 +20107,31 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
         try std.testing.expectEqual(case[1], got);
     }
 
+    // More buttons than it has room for are Windows' to show, and words too
+    // long for a button leave it empty.
+    {
+        app.beginPrompt(window.hwnd);
+        defer app.endPrompt();
+        const long: MessageDialog.Message.Button = .{ .id = 101, .words = "words of more than sixty-four bytes, which are longer than a button's are" };
+        const buttons = [_]MessageDialog.Message.Button{ .{ .id = 100, .words = "Install" }, long, .{ .id = 102, .words = "Later" } };
+        var message: MessageDialog.Message = .{
+            .caption = L("Ghostty"),
+            .icon = .information,
+            .text = text,
+            .buttons = &buttons,
+            .default = 100,
+            .cancel = 100,
+        };
+        Q.reset(&app, window, &Q.enter);
+        try std.testing.expectEqual(null, MessageDialog.show(&app, window.hwnd, &message));
+        try std.testing.expectEqual(0, Q.times);
+        message.buttons = buttons[0..2];
+        try std.testing.expectEqual(100, MessageDialog.show(&app, window.hwnd, &message));
+        if (Q.failed) |err| return err;
+        try Q.says(&Q.labels[0], W("Install"));
+        try Q.says(&Q.labels[1], W(""));
+    }
+
     // Windows' own box where that is what fits, or all there is: over a
     // light window, under a contrast theme, for a question of others'
     // buttons, or if ours cannot be made.
