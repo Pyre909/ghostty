@@ -487,7 +487,7 @@ pub const ID2D1Factory1 = extern struct {
         GetEffectProperties: Slot,
     };
 
-    pub inline fn base(self: *ID2D1Factory1) *ID2D1Factory {
+    pub inline fn factory(self: *ID2D1Factory1) *ID2D1Factory {
         return @ptrCast(self);
     }
 };

@@ -129,9 +129,9 @@ pub const Bar = struct {
 
     /// Make the bar's window and its field, hidden, in the terminal's
     /// frame, unless it has them already, the bar layered, for its corners
-    /// and for a transparent window (`Transparency.chrome`), and with it
-    /// the field, drawn into its surface. False, logged, if they cannot be
-    /// made.
+    /// and for a transparent window (`RoundLayer.init`), and with it the
+    /// field, drawn into its surface until the bar has a layer over that
+    /// (`paintLayer`). False, logged, if they cannot be made.
     fn create(self: *Bar, surface: *Surface) bool {
         if (self.hwnd != null) return true;
         const app = surface.app;

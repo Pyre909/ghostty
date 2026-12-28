@@ -264,12 +264,13 @@ pub fn askBackdrop(frame: win32.HWND, to: Backdrop) win32.HRESULT {
 }
 
 /// Layer `hwnd`, a GDI-drawn window just made in `window`'s frame (its
-/// bar, a search bar, the command palette, an overlay), if the window is
-/// transparent (`layer`). Not their own children, the fields and the
-/// palette's list: a layered window's children are drawn into its
-/// surface, and come out opaque with it (measured with the search field
-/// and the palette's field and list left unlayered: each the colour it is
-/// in an opaque window).
+/// bar, its tab overview, an overlay), if the window is transparent
+/// (`layer`); a search bar is layered in any window (`RoundLayer.init`).
+/// Not their own children, the fields: a layered window's children are
+/// drawn into its surface, and come out opaque with it (measured with the
+/// search field left unlayered: the colour it is in an opaque window). A
+/// layer (Chrome.zig) is over that surface, and hides them unless they are
+/// layered too.
 pub fn chrome(window: *const Window, hwnd: win32.HWND) void {
     if (window.transparent) _ = layer(hwnd);
 }

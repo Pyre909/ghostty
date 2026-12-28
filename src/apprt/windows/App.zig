@@ -13504,13 +13504,13 @@ test "win32: a tab moved to a new window keeps its window's transparency, or sta
 
 test "win32: what is drawn over a transparent window's terminals is layered as it is made" {
     // GDI writes alpha 0, which DWM shows added to the desktop behind a
-    // transparent frame (Transparency.zig): its bar, each terminal's
-    // overlays, made with the terminal or later, and a search bar are
-    // each layered as it is made (`Transparency.chrome`). Not their
-    // fields, drawn into their surfaces, nor the terminals, whose
-    // renderers present with alpha, nor the command palette, an opaque
-    // pop-up of its own, its field, list and tip. In an opaque window
-    // only the search bar is, for its round corners.
+    // transparent frame (Transparency.zig): its bar and each terminal's
+    // overlays, made with the terminal or later, are each layered as it is
+    // made (`Transparency.chrome`), and a search bar in any window, for its
+    // round corners (`RoundLayer.init`). Not their fields, drawn into their
+    // surfaces, nor the terminals, whose renderers present with alpha, nor
+    // the command palette, an opaque pop-up of its own, its field, list and
+    // tip.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;

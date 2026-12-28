@@ -10,7 +10,6 @@
 const RoundLayer = @This();
 
 const std = @import("std");
-const builtin = @import("builtin");
 
 const win32 = @import("win32.zig");
 const Chrome = @import("Chrome.zig");
@@ -107,9 +106,8 @@ fn fillUnder(hdc: win32.HDC, r: RECT, radius: i32, color: win32.COLORREF, outsid
 /// middle of its circle.
 fn uncovered(radius: i32, y: i32) i32 {
     const down = radius - y;
-    var n: i32 = 0;
-    while ((radius - n) * (radius - n) + down * down > radius * radius) n += 1;
-    return n;
+    const across: u32 = @intCast(radius * radius - down * down);
+    return radius - @as(i32, std.math.sqrt(across));
 }
 
 test "win32: what is under a round corner is its own colour only where it covers the pixel" {
@@ -124,7 +122,6 @@ test "win32: what is under a round corner is its own colour only where it covers
 }
 
 test "win32: a control's ground under its layer leaves out its round corners, and nothing else" {
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
     // Each pixel, painted, against its four corners' distances to the
     // middle of the corner's circle, for a box that is not at 0,0.
     const testing = std.testing;

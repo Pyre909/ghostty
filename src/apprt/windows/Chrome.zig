@@ -208,7 +208,7 @@ pub const Device = struct {
             try check("D2D1CreateFactory", create(.SINGLE_THREADED, &d2d1.ID2D1Factory1.IID, null, &made_factory));
             const d2d_factory: *d2d1.ID2D1Factory1 = @ptrCast(@alignCast(made_factory orelse return error.ChromeFailed));
             defer com.release(d2d_factory);
-            const base = d2d_factory.base();
+            const base = d2d_factory.factory();
             var made_stroke: ?*d2d1.ID2D1StrokeStyle = null;
             try check("ID2D1Factory.CreateStrokeStyle", base.vtable.CreateStrokeStyle(base, &.{
                 .startCap = .ROUND,
