@@ -320,8 +320,8 @@ title_prompt: TitleDialog.Prompt,
 clipboard_prompt: ?win32.HWND,
 
 /// The dark question or message over the window, while one is open, and
-/// through it those under it (`MessageDialog`), which `applyTheme` gives
-/// the frame's mode.
+/// through it those under it (`MessageDialog`), which `invalidateControls`
+/// gives the frame's mode.
 message: ?*MessageDialog = null,
 
 /// The window's command palette, open or not (`CommandPalette`).

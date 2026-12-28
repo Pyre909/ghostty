@@ -4,8 +4,9 @@
 //! on the other platforms they follow the app's light or dark mode: macOS
 //! draws its alerts in the app's appearance (`syncAppearance` in
 //! AppDelegate.swift), and GTK its dialogs in the style manager's scheme
-//! (`syncStyleManager` in src/apprt/gtk/class/application.zig). In a light window, and under a contrast theme, the
-//! two of Windows are what is wanted, and are kept (`show` returns null).
+//! (`syncStyleManager` in src/apprt/gtk/class/application.zig). In a light
+//! window, and under a contrast theme, the two of Windows are what is
+//! wanted, and are kept (`show` returns null).
 //!
 //! One is laid out as Windows' message box is: an icon, the text beside
 //! it, and the buttons at the right under both; and works as one: Enter
@@ -348,8 +349,8 @@ pub fn headingFont(self: *const MessageDialog, dpi: u32) ?win32.HGDIOBJ {
 pub const text_format = win32.DT_WORDBREAK | win32.DT_EXPANDTABS | win32.DT_NOPREFIX | win32.DT_EDITCONTROL;
 
 /// The dialog's template: the icon, the heading, the text, the details and
-/// the link beside it, then the buttons, in the dialog units of `dpi`. Null without
-/// the fonts to measure them by.
+/// the link beside it, then the buttons, in the dialog units of `dpi`.
+/// Null without the fonts to measure them by.
 fn layout(self: *const MessageDialog, dpi: u32, items: *[max_items]Item) ?TitleDialog.Spec {
     var units = Units.init(self, dpi) orelse return null;
     defer units.deinit();
@@ -612,8 +613,9 @@ fn loadIcon() ?LoadIconFn {
 
 /// The message's icon, `size` pixels square. LoadIconWithScaleDown gives
 /// one made for that size, and of the system's signs those that Windows'
-/// own box shows; LoadIconW, for a Windows without it, those of older
-/// versions of Windows, in one size.
+/// own box shows. LoadIconW, where that fails or the process has an older
+/// comctl32, gives them as older versions of Windows drew them, in one
+/// size.
 fn drawIcon(self: *const MessageDialog, dc: win32.HDC, at: win32.RECT, size: c_int) void {
     const inst: ?win32.HINSTANCE, const name: win32.ResourceW = switch (self.message.icon) {
         .warning => .{ null, win32.IDI_WARNING },

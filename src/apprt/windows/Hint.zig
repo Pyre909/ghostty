@@ -6,7 +6,9 @@
 //! here that is a contrast of 1.4 to 2.4 to 1, hard to read, where 4.5 to 1
 //! is asked of text. So it is given none. UI Automation asks for it
 //! (EM_GETCUEBANNER) and tells a screen reader, which has nothing else that
-//! says what the field is for, so that is answered here.
+//! says what the field is for, so that is answered here: an empty field's
+//! UIA_HelpTextPropertyId was the answer, and empty without one (measured
+//! with an IUIAutomation client, build 26300).
 //!
 //! Ref: https://www.w3.org/TR/WCAG22/#contrast-minimum
 

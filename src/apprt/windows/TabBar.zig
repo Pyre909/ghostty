@@ -1,6 +1,8 @@
 //! A window's tab bar: a strip of our own under the title bar, as GTK's
-//! AdwTabBar sits under its header bar, with a button per tab (its title,
-//! a close glyph, the shown one marked) and a "+" button for a new tab.
+//! AdwTabBar sits under its header bar, or, with
+//! `windows-titlebar-style = tabs`, the title bar itself (TitleBar.zig);
+//! with a button per tab (its title, a close glyph, the shown one marked)
+//! and a "+" button for a new tab.
 //! A tab the user gave a colour (`Tab.color`) has a circle of it before
 //! its title, where GTK's tab shows its indicator (`drawMark`).
 //!
