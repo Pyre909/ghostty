@@ -34534,6 +34534,157 @@ test "win32: the wheel over the command palette scrolls its list, and a modified
     try std.testing.expect(!p.wheeling);
 }
 
+test "win32: a row of the command palette is drawn where the list asks, its tint round, its text on it" {
+    // As the list sends it (WM_DRAWITEM), into a DC with a colour of its
+    // own round the row, which stays: the selected row, one under the
+    // pointer, one that is neither, whose place is only the palette's
+    // colour and its text, and the focus rect of a list with no rows.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 1000, 700);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    try togglePalette(&app, a);
+    const p = &window.palette;
+    const look = CommandPalette.lookOf(window);
+    const m = CommandPalette.Metrics.init(CommandPalette.dpiOf(window));
+
+    const outside = win32.rgb(0xff, 0, 0xff);
+    const width = 500;
+    const item: win32.RECT = .{ .left = 7, .top = 5, .right = 7 + width, .bottom = 5 + m.rowHeight(p.heights) };
+    const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
+    defer _ = win32.ReleaseDC(null, screen);
+    const dc = win32.CreateCompatibleDC(screen) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteDC(dc);
+    const all: win32.RECT = .{ .left = 0, .top = 0, .right = item.right + 5, .bottom = item.bottom + 5 };
+    const bitmap = win32.CreateCompatibleBitmap(screen, all.right, all.bottom) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteObject(bitmap);
+    const old = win32.SelectObject(dc, bitmap) orelse return error.TestUnexpectedResult;
+    defer _ = win32.SelectObject(dc, old);
+
+    const send = struct {
+        fn f(of: *Window, to: win32.HDC, at: win32.RECT, id: win32.UINT, state: win32.UINT) !void {
+            const palette = &of.palette;
+            const data = if (id == 1) win32.SendMessageW(palette.list.?, win32.LB_GETITEMDATA, 1, 0) else 0;
+            var dis: win32.DRAWITEMSTRUCT = .{
+                // ODT_LISTBOX, ODA_DRAWENTIRE.
+                .CtlType = 2,
+                .CtlID = 0,
+                .itemID = id,
+                .itemAction = 1,
+                .itemState = state,
+                .hwndItem = palette.list,
+                .hDC = to,
+                .rcItem = at,
+                .itemData = @intCast(data),
+            };
+            try std.testing.expectEqual(1, win32.SendMessageW(palette.hwnd.?, win32.WM_DRAWITEM, 0, @bitCast(@intFromPtr(&dis))));
+        }
+    }.f;
+
+    var first: ?win32.HGDIOBJ = null;
+    const Case = struct { id: win32.UINT = 1, state: win32.UINT = 0, hover: ?usize = null, tint: ?win32.COLORREF = null };
+    for ([_]Case{
+        .{ .state = win32.ODS_SELECTED, .tint = look.selected },
+        .{ .hover = 1, .tint = look.hover },
+        // The selected row's own tint wins.
+        .{ .state = win32.ODS_SELECTED, .hover = 1, .tint = look.selected },
+        .{ .hover = 2 },
+        .{ .id = std.math.maxInt(win32.UINT) },
+    }) |c| {
+        SearchBar.fill(dc, all, outside);
+        p.hover_row = c.hover;
+        try send(window, dc, item, c.id, c.state);
+        // All in one bitmap, kept from row to row.
+        const row = p.row.?;
+        if (first == null) first = row.dib.bitmap;
+        try std.testing.expectEqual(first, row.dib.bitmap);
+
+        // Nothing outside the row, on any side.
+        var x: i32 = 0;
+        while (x < all.right) : (x += 1) for ([_]i32{ item.top - 1, item.bottom }) |y| {
+            try std.testing.expectEqual(outside, win32.GetPixel(dc, x, y));
+        };
+        var y: i32 = 0;
+        while (y < all.bottom) : (y += 1) for ([_]i32{ item.left - 1, item.right }) |side| {
+            try std.testing.expectEqual(outside, win32.GetPixel(dc, side, y));
+        };
+
+        // The gap between two rows' tints is the palette's colour, and so
+        // is the tip of each corner; beside the corner, and half way down
+        // the row's edges, is the tint.
+        const fill = CommandPalette.Row.init(m, item, p.heights, 0).fill;
+        const mid = @divTrunc(fill.top + fill.bottom, 2);
+        try std.testing.expectEqual(look.back, win32.GetPixel(dc, item.left + 20, item.bottom - 1));
+        for ([_]i32{ fill.left, fill.right - 1 }) |edge| {
+            for ([_]i32{ fill.top, fill.bottom - 1 }) |end| try std.testing.expectEqual(look.back, win32.GetPixel(dc, edge, end));
+            try std.testing.expectEqual(c.tint orelse look.back, win32.GetPixel(dc, edge, mid));
+        }
+        try std.testing.expectEqual(c.tint orelse look.back, win32.GetPixel(dc, fill.left + m.row_corner, fill.top));
+        // Smooth: some of a corner's pixels are neither.
+        if (c.tint) |tint| {
+            var between: usize = 0;
+            var i: i32 = 0;
+            while (i < m.row_corner) : (i += 1) {
+                const at = win32.GetPixel(dc, fill.left + i, fill.top);
+                if (at != tint and at != look.back) between += 1;
+            }
+            try std.testing.expect(between > 0);
+        }
+
+        // Its title, nearly in its own colour somewhere.
+        const title = CommandPalette.Row.init(m, item, p.heights, 0).title;
+        var text = false;
+        y = title.top;
+        while (y < title.bottom) : (y += 1) {
+            x = title.left;
+            while (x < title.right) : (x += 1) {
+                const at = win32.GetPixel(dc, x, y);
+                const near = @abs(@as(i32, @intCast((at >> 8) & 0xff)) - @as(i32, @intCast((look.text >> 8) & 0xff)));
+                if (near < 0x30) text = true;
+            }
+        }
+        try std.testing.expectEqual(c.id == 1, text);
+    }
+    p.hover_row = null;
+
+    // A row narrower or lower has its own, and so has the next one like the
+    // first; the last goes with the palette. A DC that went cannot be
+    // deleted again.
+    for ([_]win32.RECT{
+        .{ .left = 0, .top = 0, .right = width - 1, .bottom = item.bottom - item.top },
+        .{ .left = 0, .top = 0, .right = width - 1, .bottom = item.bottom - item.top - 1 },
+        item,
+    }) |other| {
+        const before = p.row.?;
+        try send(window, dc, other, 1, 0);
+        const row = p.row.?;
+        try std.testing.expect(!win32.DeleteDC(before.hdc).toBool());
+        try std.testing.expectEqual(other.right - other.left, row.width);
+        try std.testing.expectEqual(other.bottom - other.top, row.height);
+        try std.testing.expectEqual(@as(usize, @intCast(row.width * row.height)), row.dib.pixels.len);
+    }
+    const last = p.row.?;
+    CommandPalette.close(window);
+    try std.testing.expect(p.row == null);
+    try std.testing.expect(!win32.DeleteDC(last.hdc).toBool());
+    try std.testing.expect(!win32.DeleteObject(last.dib.bitmap).toBool());
+}
+
 test "win32: the command palette's tooltip follows the row under the pointer, and goes with the palette" {
     // The pointer over a row puts that row's description in the tooltip,
     // if the row cuts it short; a refill, a scroll or the pointer leaving

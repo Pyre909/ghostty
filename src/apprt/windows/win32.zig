@@ -1502,12 +1502,6 @@ pub extern "gdi32" fn CreateSolidBrush(color: COLORREF) callconv(.winapi) ?HBRUS
 pub extern "gdi32" fn GetStockObject(index: c_int) callconv(.winapi) ?HGDIOBJ;
 /// wingdi.h's stock black brush, for GetStockObject.
 pub const BLACK_BRUSH = 4;
-/// wingdi.h's stock pen that draws nothing, for GetStockObject: a shape
-/// filled with the brush alone.
-pub const NULL_PEN = 8;
-/// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-roundrect
-/// With the null pen it fills one pixel short of `right` and `bottom`.
-pub extern "gdi32" fn RoundRect(hdc: HDC, left: c_int, top: c_int, right: c_int, bottom: c_int, width: c_int, height: c_int) callconv(.winapi) BOOL;
 /// A brush, font, bitmap or other GDI object.
 pub const HGDIOBJ = *anyopaque;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-deleteobject

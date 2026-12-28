@@ -681,6 +681,7 @@ const builtin = @import("builtin");
 const CoreSurface = @import("../../Surface.zig");
 const win32 = @import("win32.zig");
 const Window = @import("Window.zig");
+const Dib = @import("Dib.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabOverview = @import("TabOverview.zig");
 const ScrollBar = @import("ScrollBar.zig");
@@ -763,6 +764,8 @@ pub const Palette = struct {
     /// `brush_color`.
     brush: ?win32.HGDIOBJ = null,
     brush_color: win32.COLORREF = 0,
+    /// What its rows are drawn into, as big as the last one (`drawRow`).
+    row: ?RowBitmap = null,
 
     /// Where the keyboard focus the window gives goes: the field while
     /// the palette is open; else null. Hidden with its hidden frame, it
@@ -832,6 +835,7 @@ pub const Palette = struct {
         alloc.free(self.query);
         self.fonts.deinit();
         if (self.brush) |b| _ = win32.DeleteObject(b);
+        if (self.row) |row| row.deinit();
         self.* = .{};
     }
 };
@@ -965,7 +969,7 @@ pub fn dpiOf(window: *const Window) u32 {
 }
 
 /// `window`'s palette's look, for its terminal's background.
-fn lookOf(window: *const Window) Look {
+pub fn lookOf(window: *const Window) Look {
     const p = &window.palette;
     const background = if (p.surface) |s| Overlays.terminalBackground(s) else if (window.dark_frame) win32.rgb(0x1c, 0x1c, 0x1c) else win32.rgb(0xff, 0xff, 0xff);
     return .of(background, win32.GetSysColor(win32.COLOR_HIGHLIGHT));
@@ -2084,12 +2088,58 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
 /// One of the list's rows, as macOS's: the selected one, or the one under
 /// the pointer, on a rounded tint; the title, under it the description or
 /// the action key, smaller and dimmer, and the shortcut on the right,
-/// centred down the row.
+/// centred down the row. Drawn off the screen, then copied at once, so
+/// that a row the selection or the pointer comes to or leaves never shows
+/// without its text.
 fn drawRow(window: *Window, dis: *const win32.DRAWITEMSTRUCT) void {
-    const p = &window.palette;
     const look = lookOf(window);
-    const hdc = dis.hDC;
-    SearchBar.fill(hdc, dis.rcItem, look.back);
+    const item = dis.rcItem;
+    const width = item.right - item.left;
+    const height = item.bottom - item.top;
+    if (width <= 0 or height <= 0) return;
+    const p = &window.palette;
+    if (p.row) |row| if (row.width != width or row.height != height) {
+        row.deinit();
+        p.row = null;
+    };
+    const row = p.row orelse RowBitmap.init(dis.hDC, width, height) orelse return;
+    p.row = row;
+    drawRowIn(window, dis, row.hdc, row.dib, .{ .left = 0, .top = 0, .right = width, .bottom = height }, look);
+    _ = win32.BitBlt(dis.hDC, item.left, item.top, width, height, row.hdc, 0, 0, win32.SRCCOPY);
+}
+
+/// What a row is drawn into before it shows, and the DC that has it. Kept
+/// while the palette is open (`Palette.row`), as making one for each row
+/// takes a good part of the time the row does.
+const RowBitmap = struct {
+    hdc: win32.HDC,
+    dib: Dib,
+    old: win32.HGDIOBJ,
+    width: i32,
+    height: i32,
+
+    fn init(like: win32.HDC, width: i32, height: i32) ?RowBitmap {
+        const hdc = win32.CreateCompatibleDC(like) orelse return null;
+        if (Dib.init(hdc, width, height)) |dib| {
+            if (win32.SelectObject(hdc, dib.bitmap)) |old|
+                return .{ .hdc = hdc, .dib = dib, .old = old, .width = width, .height = height };
+            dib.deinit();
+        }
+        _ = win32.DeleteDC(hdc);
+        return null;
+    }
+
+    fn deinit(self: RowBitmap) void {
+        _ = win32.SelectObject(self.hdc, self.old);
+        self.dib.deinit();
+        _ = win32.DeleteDC(self.hdc);
+    }
+};
+
+/// `drawRow`'s row, `item` big, drawn into `dib`, which `hdc` has.
+fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, dib: Dib, item: RECT, look: Look) void {
+    const p = &window.palette;
+    SearchBar.fill(hdc, item, look.back);
     // An empty list's focus rect has no item.
     if (dis.itemID == std.math.maxInt(win32.UINT)) return;
     const entries = p.entries orelse return;
@@ -2110,8 +2160,13 @@ fn drawRow(window: *Window, dis: *const win32.DRAWITEMSTRUCT) void {
     // The shortcut's width first, as the title gives way to it.
     const shortcut = wideFromUtf8(alloc, entry.shortcut) catch null;
     defer if (shortcut) |s| alloc.free(s);
-    const row = Row.init(m, dis.rcItem, p.heights, if (shortcut) |s| wideWidth(hdc, s) else 0);
-    if (selected or hovered) roundFill(hdc, row.fill, m.row_corner, if (selected) look.selected else look.hover);
+    const row = Row.init(m, item, p.heights, if (shortcut) |s| wideWidth(hdc, s) else 0);
+    if (selected or hovered) {
+        SearchBar.fill(hdc, row.fill, if (selected) look.selected else look.hover);
+        // What GDI drew is in the bitmap only once it is flushed.
+        _ = win32.GdiFlush();
+        Dib.roundIn(dib.pixels, @intCast(item.right), row.fill, m.row_corner, .{ @truncate(look.back >> 16), @truncate(look.back >> 8), @truncate(look.back) });
+    }
     _ = win32.SetTextColor(hdc, look.dim);
     if (shortcut) |s| if (s.len > 0) {
         var r = row.shortcut;
@@ -2162,21 +2217,6 @@ fn drawSpanned(
         _ = win32.DrawTextW(hdc, wide.ptr, @intCast(wide.len), &at, flags | win32.DT_END_ELLIPSIS);
         x += wideWidth(hdc, wide);
     }
-}
-
-/// Fill `r` in `color` with corners of `radius`.
-fn roundFill(hdc: win32.HDC, r: RECT, radius: i32, color: win32.COLORREF) void {
-    const brush = win32.CreateSolidBrush(color) orelse return;
-    defer _ = win32.DeleteObject(brush);
-    const pen = win32.GetStockObject(win32.NULL_PEN) orelse return;
-    const old_brush = win32.SelectObject(hdc, brush);
-    const old_pen = win32.SelectObject(hdc, pen);
-    defer {
-        if (old_pen) |o| _ = win32.SelectObject(hdc, o);
-        if (old_brush) |o| _ = win32.SelectObject(hdc, o);
-    }
-    // The null pen leaves the right and bottom edges out: one more.
-    _ = win32.RoundRect(hdc, r.left, r.top, r.right + 1, r.bottom + 1, 2 * radius, 2 * radius);
 }
 
 /// The palette's sizes at a DPI, from their values at 96 DPI, macOS's

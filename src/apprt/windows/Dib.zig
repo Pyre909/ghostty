@@ -1,6 +1,7 @@
 //! A 32-bit top-down DIB section whose pixels the program writes, for a
 //! bitmap drawn by hand: the bell's taskbar badge (BellBadge.zig), a
-//! terminal's drag handle (DragHandle.zig) and its labels (Overlays.zig).
+//! terminal's drag handle (DragHandle.zig) and its labels (Overlays.zig),
+//! and a row of the command palette (CommandPalette.zig).
 //! Also the coverage of a disc, which all blend their round edges by.
 
 const std = @import("std");
@@ -106,6 +107,87 @@ pub fn roundOff(pixels: [][4]u8, width: usize, line: i32, rgb: [3]u8, corners: C
             p[3] = @intFromFloat(@round(255 * covered));
         };
     }
+}
+
+/// Round the corners of a box GDI filled in `pixels`, `width` wide, to
+/// `radius`: past the curve they are `back` (blue, green, red), smooth
+/// between. The box, `left`, `top`, `right` and `bottom`, is cut to the
+/// bitmap's edges, its corners staying where they are.
+pub fn roundIn(pixels: [][4]u8, width: usize, box: win32.RECT, radius: i32, back: [3]u8) void {
+    const height = pixels.len / width;
+    std.debug.assert(pixels.len == width * height);
+    const wide = box.right - box.left;
+    const high = box.bottom - box.top;
+    const r = @min(radius, @divTrunc(@min(wide, high), 2));
+    if (r <= 0) return;
+    const reach: f32 = @floatFromInt(r);
+    var y: i32 = 0;
+    while (y < r) : (y += 1) {
+        var x: i32 = 0;
+        while (x < r) : (x += 1) {
+            const covered = discCoverage(reach - @as(f32, @floatFromInt(x)) - 0.5, reach - @as(f32, @floatFromInt(y)) - 0.5, reach);
+            if (covered == 1) continue;
+            for ([_]i32{ box.left + x, box.right - 1 - x }) |px| for ([_]i32{ box.top + y, box.bottom - 1 - y }) |py| {
+                if (px < 0 or py < 0 or px >= width or py >= height) continue;
+                const p = &pixels[@as(usize, @intCast(py)) * width + @as(usize, @intCast(px))];
+                for (p[0..3], back) |*c, b| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * covered + @as(f32, @floatFromInt(b)) * (1 - covered)));
+            };
+        }
+    }
+}
+
+test "win32: a box's corners are rounded into what is behind it, smoothly, and nothing else is touched" {
+    const testing = std.testing;
+    const width = 30;
+    const height = 20;
+    const back = [3]u8{ 10, 20, 30 };
+    const tint = [3]u8{ 210, 120, 230 };
+    const box: win32.RECT = .{ .left = 3, .top = 2, .right = 27, .bottom = 18 };
+    var square: [width * height][4]u8 = undefined;
+    for (&square, 0..) |*p, i| {
+        const x = i % width;
+        const y = i / width;
+        const in = x >= 3 and x < 27 and y >= 2 and y < 18;
+        const c = if (in) tint else back;
+        p.* = .{ c[0], c[1], c[2], 7 };
+    }
+    var pixels = square;
+    roundIn(&pixels, width, box, 6, back);
+    var taken: f64 = 0;
+    var blended: usize = 0;
+    for (0..height) |y| for (0..width) |x| {
+        const p = pixels[y * width + x];
+        const was = square[y * width + x];
+        // The same in each corner, and the byte GDI does not use kept.
+        try testing.expectEqual(p, pixels[y * width + width - 1 - x]);
+        try testing.expectEqual(p, pixels[(height - 1 - y) * width + x]);
+        try testing.expectEqual(7, p[3]);
+        const across = @min(x -| 3, 26 -| x);
+        const down = @min(y -| 2, 17 -| y);
+        const in = x >= 3 and x < 27 and y >= 2 and y < 18;
+        if (!in or across >= 6 or down >= 6) {
+            try testing.expectEqual(was, p);
+            continue;
+        }
+        for (p[0..3], back, tint) |c, from, to| try testing.expect(c >= from and c <= to);
+        taken += 1 - @as(f64, @floatFromInt(p[0] - back[0])) / @as(f64, @floatFromInt(tint[0] - back[0]));
+        if (p[0] != back[0] and p[0] != tint[0]) blended += 1;
+    };
+    // Whole at the tip, and as much gone as a circle leaves of its square.
+    try testing.expectEqualSlices(u8, &back, pixels[2 * width + 3][0..3]);
+    try testing.expect(blended >= 4 * 4);
+    try testing.expectApproxEqRel((4 - std.math.pi) * 36, taken, 0.05);
+
+    // Cut by the bitmap's edges: only the corners that are in it.
+    pixels = square;
+    roundIn(&pixels, width, .{ .left = -4, .top = -4, .right = 27, .bottom = 18 }, 4, back);
+    try testing.expectEqual(square[0], pixels[0]);
+    try testing.expectEqualSlices(u8, &back, pixels[17 * width + 26][0..3]);
+    // No radius, and no box.
+    pixels = square;
+    roundIn(&pixels, width, box, 0, back);
+    roundIn(&pixels, width, .{ .left = 5, .top = 5, .right = 5, .bottom = 9 }, 6, back);
+    try testing.expectEqualSlices([4]u8, &square, &pixels);
 }
 
 test "win32: a label's pixels are opaque but for its round corners, where its frame goes round and its text is cut" {
