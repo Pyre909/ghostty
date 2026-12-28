@@ -19937,6 +19937,7 @@ const TestQuestion = struct {
     var owner: ?win32.HWND = null;
     var caption: [64:0]u16 = undefined;
     var text: [512:0]u16 = undefined;
+    var icon: MessageDialog.Message.Icon = undefined;
     /// The buttons' ids and labels, from the left.
     var ids: [2]u16 = undefined;
     var labels: [2][64:0]u16 = undefined;
@@ -19965,10 +19966,8 @@ const TestQuestion = struct {
         _ = win32.GetWindowTextW(win32.GetDlgItem(dialog, 0xffff).?, &text, text.len + 1);
         if (window) |w| try std.testing.expectEqual(dialog, w.message.?.hwnd.?);
         try std.testing.expect(app.prompt_depth > 0);
-        const message = message: {
-            const self: *const MessageDialog = @ptrFromInt(@as(usize, @bitCast(win32.GetWindowLongPtrW(dialog, win32.GWLP_USERDATA))));
-            break :message self.message;
-        };
+        const message = MessageDialog.of(dialog).?.message;
+        icon = message.icon;
         count = message.buttons.len;
         for (message.buttons, 0..) |button, i| {
             ids[i] = button.id;
@@ -20035,6 +20034,7 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
     window.applyTheme();
     MessageDialog.test_run = &TestQuestion.run;
     defer MessageDialog.test_run = null;
+    defer MessageDialog.test_fail = false;
     const text = L("It goes.\n\nFor good.");
 
     const Kind = enum { ok, cancel, retry, notice };
@@ -20074,6 +20074,7 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
             try std.testing.expectEqual(want, got);
             try std.testing.expectEqual(null, window.message);
             try std.testing.expectEqual(1, MessageDialog.test_beeps);
+            try std.testing.expectEqual(.warning, Q.icon);
             try std.testing.expectEqual(@as(?win32.HWND, window.hwnd), Q.owner);
             try Q.says(&Q.caption, W("Ghostty"));
             try std.testing.expectEqualSlices(u16, std.mem.span(text), std.mem.sliceTo(&Q.text, 0));
@@ -20150,6 +20151,7 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
     MessageDialog.test_beeps = 0;
     try std.testing.expectEqual(win32.IDOK, try show(&app, window.hwnd, win32.MB_OK));
     try std.testing.expectEqual(1, MessageDialog.test_beeps);
+    try std.testing.expectEqual(.information, Q.icon);
     try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_YESNO));
     try std.testing.expectEqual(null, try show(&app, window.hwnd, win32.MB_RETRYCANCEL));
     MessageDialog.test_fail = true;
@@ -20721,8 +20723,12 @@ test "win32: a dark question's sign is made for its size, and let go" {
             const dib = Dib.init(null, cx, cy) orelse return win32.E_FAIL;
             defer dib.deinit();
             @memset(dib.pixels, .{ 0x40, 0x20, 0xd0, 0xff });
-            const zeros: [128 * 128 / 8]u8 = @splat(0);
-            const mask = win32.CreateBitmap(cx, cy, 1, 1, &zeros) orelse return win32.E_FAIL;
+            // One bit a pixel, in rows of whole words.
+            const bytes: usize = @intCast(@divTrunc(cx + 15, 16) * 2 * cy);
+            const zeros = std.testing.allocator.alloc(u8, bytes) catch return win32.E_FAIL;
+            defer std.testing.allocator.free(zeros);
+            @memset(zeros, 0);
+            const mask = win32.CreateBitmap(cx, cy, 1, 1, zeros.ptr) orelse return win32.E_FAIL;
             defer _ = win32.DeleteObject(mask);
             icon.* = win32.CreateIconIndirect(&.{ .fIcon = .TRUE, .hbmMask = mask, .hbmColor = dib.bitmap });
             return if (icon.* == null) win32.E_FAIL else win32.S_OK;
@@ -20750,7 +20756,7 @@ test "win32: a dark question's sign is made for its size, and let go" {
                     }
                 }
             }
-            const message = @as(*const MessageDialog, @ptrFromInt(@as(usize, @bitCast(win32.GetWindowLongPtrW(dialog, win32.GWLP_USERDATA))))).message;
+            const message = MessageDialog.of(dialog).?.message;
             const from: ?win32.HINSTANCE, const name: usize = switch (message.icon) {
                 .warning => .{ null, 32515 },
                 .information => .{ null, 32516 },

@@ -533,7 +533,8 @@ fn dialogProc(
     }
 }
 
-fn of(hwnd: win32.HWND) ?*MessageDialog {
+/// The one `hwnd` is of, or null before its WM_INITDIALOG.
+pub fn of(hwnd: win32.HWND) ?*MessageDialog {
     const v = win32.GetWindowLongPtrW(hwnd, win32.GWLP_USERDATA);
     if (v == 0) return null;
     return @ptrFromInt(@as(usize, @bitCast(v)));
