@@ -30367,6 +30367,16 @@ test "win32: a search bar has round corners on its layer, while it shows, and is
     bar.invalidate();
     _ = win32.UpdateWindow(bar.hwnd.?);
     try step.round(a, colors);
+
+    // The system's font changed: the layer's count is not drawn on with
+    // what it had, but with what is made of the new one.
+    try std.testing.expect(bar.format != null);
+    _ = win32.SendMessageW(window.hwnd, win32.WM_SETTINGCHANGE, win32.SPI_SETNONCLIENTMETRICS, 0);
+    try std.testing.expect(bar.format == null);
+    bar.invalidate();
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.format != null);
+    try step.round(a, colors);
 }
 
 test "win32: a search bar's layer and GDI draw the same bar" {
@@ -30485,6 +30495,13 @@ test "win32: a search bar's layer and GDI draw the same bar" {
         // left of a glyph has. And the count's last digit is as high: an
         // ellipsis is not.
         const l = searchLayout(a);
+        // Each button in the colour it is to have, which the comparison
+        // does not show: a pressed one is not as one under the pointer.
+        const colors = SearchBar.Colors.ofFrame(window);
+        for ([_]SearchBar.Hit{ .up, .down, .close }, [_]win32.RECT{ l.up, l.down, l.close }) |button, r| {
+            const want = if (c.pressed == button) colors.border else if (c.hover == button) colors.hover else colors.bar;
+            try std.testing.expectEqual(want, gdi.at(r.left, @divTrunc(r.top + r.bottom, 2)));
+        }
         var last = l.label;
         last.left = last.right - m.pad * 2;
         for ([_]win32.RECT{ l.label, last, l.up, l.down, l.close }, [_][2]i32{ .{ 4, 2 }, .{ m.pad * 2, 2 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } }) |r, near| {
