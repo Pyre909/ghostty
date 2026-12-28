@@ -638,6 +638,15 @@ fn offer(app: *App, found: update_feed.Update, path: ?[:0]const u16) void {
     }
 }
 
+/// What the offer's dialog says, in our own and in a task dialog.
+const words = struct {
+    const heading = "An update is available";
+    const notes = "Release notes";
+    const install = "Install";
+    const page = "Open Release Page";
+    const later = "Later";
+};
+
 /// The offer's dialog: the button chosen, or null without the memory for
 /// it. As About's: our own in a dark window, else a task dialog, or a
 /// message box without TaskDialogIndirect or if that fails.
@@ -650,12 +659,12 @@ fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8,
         if (MessageDialog.show(app, owner, &.{
             .caption = win32.L("Ghostty"),
             .icon = .app,
-            .heading = win32.L("An update is available"),
+            .heading = win32.L(words.heading),
             .text = wide.ptr,
-            .link = if (notes) |url| .{ .words = "Release notes", .url = url, .open = openPage } else null,
+            .link = if (notes) |url| .{ .words = words.notes, .url = url, .open = openPage } else null,
             .buttons = &.{
-                .{ .id = @intCast(action), .words = if (can_install) "Install" else "Open Release Page" },
-                .{ .id = win32.IDCANCEL, .words = "Later" },
+                .{ .id = @intCast(action), .words = if (can_install) words.install else words.page },
+                .{ .id = win32.IDCANCEL, .words = words.later },
             },
             .default = @intCast(action),
             .cancel = win32.IDCANCEL,
@@ -663,7 +672,7 @@ fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8,
     }
     if (About.taskDialog()) |task_dialog| task: {
         const content = if (notes) |url|
-            alloc.print("{s}\n\n<a href=\"{s}\">Release notes</a>", .{ available, url }) catch return null
+            alloc.print("{s}\n\n<a href=\"{s}\">" ++ words.notes ++ "</a>", .{ available, url }) catch return null
         else
             alloc.dupe(u8, available) catch return null;
         defer alloc.free(content);
@@ -673,8 +682,8 @@ fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8,
         defer if (notes_wide) |w| alloc.free(w);
         const link: Link = .{ .url = notes orelse "", .wide = notes_wide orelse &.{} };
         const buttons = [_]About.TASKDIALOG_BUTTON{
-            .{ .nButtonID = action, .pszButtonText = if (can_install) win32.L("Install") else win32.L("Open Release Page") },
-            .{ .nButtonID = win32.IDCANCEL, .pszButtonText = win32.L("Later") },
+            .{ .nButtonID = action, .pszButtonText = if (can_install) win32.L(words.install) else win32.L(words.page) },
+            .{ .nButtonID = win32.IDCANCEL, .pszButtonText = win32.L(words.later) },
         };
         const config: About.TASKDIALOGCONFIG = .{
             .cbSize = @sizeOf(About.TASKDIALOGCONFIG),
@@ -685,7 +694,7 @@ fn ask(app: *App, owner: ?win32.HWND, available: []const u8, notes: ?[]const u8,
                 if (i18n.windows.rightToLeft()) About.TDF_RTL_LAYOUT else 0,
             .pszWindowTitle = win32.L("Ghostty"),
             .main_icon = .{ .pszMainIcon = @ptrFromInt(icon_resource_id) },
-            .pszMainInstruction = win32.L("An update is available"),
+            .pszMainInstruction = win32.L(words.heading),
             .pszContent = wide.ptr,
             .cButtons = buttons.len,
             .pButtons = &buttons,
