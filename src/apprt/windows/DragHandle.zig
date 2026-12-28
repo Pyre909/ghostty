@@ -7,7 +7,9 @@
 //! It looks as GTK's does (`.drag-handle` in src/apprt/gtk/css/style.css):
 //! a band of black at 15% over the terminal, as tall as a 16-pixel icon,
 //! with three dots in its middle (`view-more-horizontal-symbolic`), in the
-//! frame's text colour (`SearchBar.Colors.ofFrame`). It shows only while
+//! frame's text colour (`SearchBar.Colors.ofFrame`); under a contrast
+//! theme, which has nothing see-through, on a band of its own colour
+//! (`Band`). It shows only while
 //! the pointer is over it, as GTK's turns opaque on `:hover`, and, as
 //! GTK's shows (`closureShouldDragHandleBeShown`): always, never, or by
 //! default only over a terminal in a tab of more than one.
@@ -46,6 +48,7 @@ const SearchBar = @import("SearchBar.zig");
 const Dib = @import("Dib.zig");
 const DropPreview = @import("DropPreview.zig");
 const TabBar = @import("TabBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const Config = @import("../../config.zig").Config;
 
 const RECT = win32.RECT;
@@ -73,8 +76,9 @@ pub const Handle = struct {
     tracking: bool = false,
     /// The left button went down on the handle, which holds the capture.
     press: ?Press = null,
-    /// The dots' colour, as `sync` last found it.
+    /// The dots' colour, and what they are on, as `sync` last found them.
     color: win32.COLORREF = 0,
+    band: Band = shade,
     /// What its window was last given pixels for (`shape`), so that a
     /// place that changes none of it gives them no more; null until
     /// then, and for a window made again, which has none.
@@ -84,7 +88,7 @@ pub const Handle = struct {
     /// configuration may have changed.
     make_failed: bool = false,
 
-    const Shaped = struct { size: Size, dpi: u32, color: win32.COLORREF };
+    const Shaped = struct { size: Size, dpi: u32, color: win32.COLORREF, band: Band };
 
     pub fn deinit(self: *Handle, alloc: std.mem.Allocator) void {
         _ = alloc;
@@ -114,12 +118,12 @@ pub const Handle = struct {
     pub fn shape(self: *Handle, hwnd: win32.HWND, dpi: u32, in: RECT) bool {
         const size: Size = .{ .width = in.right - in.left, .height = in.bottom - in.top };
         if (size.width <= 0 or size.height <= 0) return false;
-        const want: Shaped = .{ .size = size, .dpi = dpi, .color = self.color };
+        const want: Shaped = .{ .size = size, .dpi = dpi, .color = self.color, .band = self.band };
         if (self.shaped) |had| if (std.meta.eql(had, want)) return true;
         self.shaped = null;
         const took = took: {
             if (builtin.is_test) if (test_update) |answer| break :took answer(hwnd, size);
-            break :took update(hwnd, size, dpi, self.color);
+            break :took update(hwnd, size, dpi, self.color, self.band);
         };
         if (took) self.shaped = want;
         return took;
@@ -278,13 +282,18 @@ pub fn wanted(surface: *const Surface, mode: Config.DragHandle) bool {
     };
 }
 
-/// Find whether `surface` has a handle, and its dots' colour, for
+/// Find whether `surface` has a handle, and its colours, for
 /// `Overlays.place`, which then places or hides it. One that no longer
 /// has one stops showing.
 pub fn sync(surface: *Surface, config: *const Config) void {
     const self = &surface.overlays.drag_handle;
     self.on = !cannot_layer and wanted(surface, config.@"drag-handle");
-    self.color = SearchBar.Colors.ofFrame(surface.window).text;
+    const colors = SearchBar.Colors.ofFrame(surface.window);
+    self.color = colors.text;
+    self.band = if (SystemColors.contrast() == null)
+        shade
+    else
+        .{ @truncate(colors.bar >> 16), @truncate(colors.bar >> 8), @truncate(colors.bar), 255 };
     self.make_failed = false;
 }
 
@@ -472,15 +481,15 @@ pub var test_update: if (builtin.is_test) ?*const fn (win32.HWND, Size) bool els
     if (builtin.is_test) null else {};
 
 /// Give the layered window `hwnd` its pixels, `size` big at `dpi`, the
-/// dots in `color` (`paint`); whether it took them. A window that refuses
-/// them is said once for the process, and no handle shows after it
-/// (`cannot_layer`).
-fn update(hwnd: win32.HWND, size: Size, dpi: u32, color: win32.COLORREF) bool {
+/// dots in `color` on `band` (`paint`); whether it took them. A window
+/// that refuses them is said once for the process, and no handle shows
+/// after it (`cannot_layer`).
+fn update(hwnd: win32.HWND, size: Size, dpi: u32, color: win32.COLORREF, band: Band) bool {
     const dc = win32.CreateCompatibleDC(null) orelse return false;
     defer _ = win32.DeleteDC(dc);
     const dib = Dib.init(dc, size.width, size.height) orelse return false;
     defer dib.deinit();
-    paint(dib.pixels, @intCast(size.width), @intCast(size.height), dpi, color);
+    paint(dib.pixels, @intCast(size.width), @intCast(size.height), dpi, color, band);
     const old = win32.SelectObject(dc, dib.bitmap) orelse return false;
     defer _ = win32.SelectObject(dc, old);
     if (Transparency.setPixels(hwnd, dc, .{ .cx = size.width, .cy = size.height })) return true;
@@ -489,16 +498,20 @@ fn update(hwnd: win32.HWND, size: Size, dpi: u32, color: win32.COLORREF) bool {
     return false;
 }
 
-/// The alpha of the band, GTK's black at 15% (`.drag-handle`), of 255.
-pub const band_alpha: u8 = 38;
+/// What the dots are on: a pixel of it, blue, green, red and alpha,
+/// premultiplied.
+pub const Band = [4]u8;
+
+/// GTK's, black at 15% (`.drag-handle`).
+pub const shade: Band = .{ 0, 0, 0, 38 };
 
 /// Paint a handle `width` by `height` pixels at `dpi` into `pixels`, BGRA
 /// with premultiplied alpha, top row first, as UpdateLayeredWindow takes
-/// them: the band, and over it, centred, three dots in `color`, each
+/// them: `band`, and over it, centred, three dots in `color`, each
 /// 3 pixels across at 96 DPI and 5 apart, as the 16-pixel
 /// `view-more-horizontal-symbolic` draws them, their edges blended
 /// (`coverage`).
-pub fn paint(pixels: [][4]u8, width: usize, height: usize, dpi: u32, color: win32.COLORREF) void {
+pub fn paint(pixels: [][4]u8, width: usize, height: usize, dpi: u32, color: win32.COLORREF, band: Band) void {
     std.debug.assert(pixels.len == width * height);
     const scale = @as(f32, @floatFromInt(dpi)) / 96;
     const radius = 1.5 * scale;
@@ -517,7 +530,7 @@ pub fn paint(pixels: [][4]u8, width: usize, height: usize, dpi: u32, color: win3
         for ([_]f32{ -1, 0, 1 }) |k| {
             cover = @max(cover, coverage(px - (cx + k * gap), py - cy, radius));
         }
-        pixels[y * width + x] = over(rgb, cover);
+        pixels[y * width + x] = over(rgb, cover, band);
     };
 }
 
@@ -525,13 +538,14 @@ pub fn paint(pixels: [][4]u8, width: usize, height: usize, dpi: u32, color: win3
 /// dot of `radius` covers, as the bell's disc is blended.
 const coverage = Dib.discCoverage;
 
-/// A dot's colour `rgb` (blue, green, red), as much as `cover`, over the
-/// band, premultiplied.
-fn over(rgb: [3]u8, cover: f32) [4]u8 {
+/// A dot's colour `rgb` (blue, green, red), as much as `cover`, over
+/// `band`, premultiplied.
+fn over(rgb: [3]u8, cover: f32, band: Band) [4]u8 {
     const c = std.math.clamp(cover, 0, 1);
     var out: [4]u8 = undefined;
-    for (0..3) |i| out[i] = @intFromFloat(@round(@as(f32, @floatFromInt(rgb[i])) * c));
-    out[3] = @intFromFloat(@round(255 * c + @as(f32, band_alpha) * (1 - c)));
+    for (&out, rgb ++ .{255}, band) |*o, dot, b| {
+        o.* = @intFromFloat(@round(@as(f32, @floatFromInt(dot)) * c + @as(f32, @floatFromInt(b)) * (1 - c)));
+    }
     return out;
 }
 
@@ -541,10 +555,21 @@ test "win32: a drag handle is GTK's band at 15% with three dots in the middle, p
     const height = 16;
     var pixels: [width * height][4]u8 = undefined;
     const color = win32.rgb(0xf0, 0x80, 0x10);
-    paint(&pixels, width, height, 96, color);
+    paint(&pixels, width, height, 96, color, shade);
+    // On a band of its own colour, opaque, it is so everywhere, and the
+    // dots are as they are on the shade.
+    const own: Band = .{ 0xEF, 0xFA, 0xFF, 255 };
+    var opaque_pixels: [pixels.len][4]u8 = undefined;
+    paint(&opaque_pixels, width, height, 96, color, own);
+    try t.expectEqual(own, opaque_pixels[0]);
+    for (pixels, opaque_pixels) |s, o| {
+        try t.expectEqual(255, o[3]);
+        if (s[3] == shade[3]) try t.expectEqual(own, o);
+        if (s[3] == 255) try t.expectEqual(s, o);
+    }
     // The band, away from the dots.
-    try t.expectEqual([4]u8{ 0, 0, 0, band_alpha }, pixels[0]);
-    try t.expectEqual([4]u8{ 0, 0, 0, band_alpha }, pixels[width * height - 1]);
+    try t.expectEqual([4]u8{ 0, 0, 0, 38 }, pixels[0]);
+    try t.expectEqual([4]u8{ 0, 0, 0, 38 }, pixels[width * height - 1]);
     // The middle dot's centre: the colour, opaque (blue, green, red).
     try t.expectEqual([4]u8{ 0x10, 0x80, 0xf0, 255 }, pixels[8 * width + 30]);
     // Three dots across the middle row, mirrored about the centre.
@@ -553,7 +578,7 @@ test "win32: a drag handle is GTK's band at 15% with three dots in the middle, p
     for (0..width) |x| {
         const p = pixels[8 * width + x];
         try t.expectEqual(p, pixels[8 * width + (width - 1 - x)]);
-        const dot = p[3] > band_alpha;
+        const dot = p[3] > shade[3];
         if (dot and !in) runs += 1;
         in = dot;
         // Premultiplied: no channel above the alpha.
@@ -563,7 +588,7 @@ test "win32: a drag handle is GTK's band at 15% with three dots in the middle, p
     // Twice the size at twice the DPI: the dots cover four times the
     // area, within a tenth for their blended edges.
     var big: [width * 2 * height * 2][4]u8 = undefined;
-    paint(&big, width * 2, height * 2, 192, color);
+    paint(&big, width * 2, height * 2, 192, color, shade);
     const small_area = dotArea(&pixels);
     const big_area = dotArea(&big);
     try t.expect(@abs(big_area - 4 * small_area) <= 0.4 * small_area);
@@ -572,7 +597,7 @@ test "win32: a drag handle is GTK's band at 15% with three dots in the middle, p
 /// How many pixels' worth the dots of `pixels` cover.
 fn dotArea(pixels: []const [4]u8) f32 {
     var area: f32 = 0;
-    for (pixels) |p| area += @as(f32, @floatFromInt(p[3] - band_alpha)) / (255 - band_alpha);
+    for (pixels) |p| area += @as(f32, @floatFromInt(p[3] - shade[3])) / (255 - shade[3]);
     return area;
 }
 

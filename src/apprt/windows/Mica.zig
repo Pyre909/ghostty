@@ -27,6 +27,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 const win32 = @import("win32.zig");
+const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 const Window = @import("Window.zig");
 
@@ -123,6 +124,9 @@ fn refused(what: []const u8, hr: win32.HRESULT) void {
 /// says (`Window.isDecorated` reads only that).
 fn wanted(window: *const Window) i32 {
     if (window.frame_colors != null or window.quick) return 0;
+    // A contrast theme has nothing see-through, and DWM fills the frame
+    // over the bar in the caption's colour, which is no pair with the bar's.
+    if (SystemColors.contrast() != null) return 0;
     if (!window.isDecorated() or window.overview.open) return 0;
     if (window.bar.hwnd == null) return 0;
     return window.barHeight();

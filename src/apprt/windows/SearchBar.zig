@@ -51,6 +51,7 @@ const Overlays = @import("Overlays.zig");
 const Transparency = @import("Transparency.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const TabBar = @import("TabBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const messageFont = TabBar.messageFont;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
@@ -1019,7 +1020,9 @@ pub fn countLabel(buf: *[48]u8, total: ?usize, selected: ?usize) []const u8 {
 
 /// The bar's colours, by whether the title bar is dark
 /// (`Window.dark_frame`), as the tab bar's are (`of`), or the frame's own
-/// under `window-theme = ghostty` (`ofFrame`).
+/// under `window-theme = ghostty` (`ofFrame`); or a contrast theme's while
+/// one is on. What is on `hover`, or on `border` under a press, goes by it
+/// (`SystemColors.on`).
 pub const Colors = struct {
     bar: win32.COLORREF,
     border: win32.COLORREF,
@@ -1032,6 +1035,7 @@ pub const Colors = struct {
     /// (`Window.frame_colors`, the focused ones, as GTK gives its popovers
     /// and tab overview the configured background), else by its mode.
     pub fn ofFrame(window: *const Window) Colors {
+        if (SystemColors.contrast() != null) return of(window.dark_frame);
         const c = window.frame_colors orelse return of(window.dark_frame);
         return .{
             .bar = c.toward(50),
@@ -1044,6 +1048,14 @@ pub const Colors = struct {
     }
 
     pub fn of(dark: bool) Colors {
+        if (SystemColors.contrast()) |c| return .{
+            .bar = c.window,
+            .border = c.text,
+            .field = c.window,
+            .text = c.text,
+            .dim = c.text,
+            .hover = c.highlight,
+        };
         return if (dark) .{
             .bar = win32.rgb(0x2b, 0x2b, 0x2b),
             .border = win32.rgb(0x4a, 0x4a, 0x4a),
@@ -1157,12 +1169,9 @@ fn draw(
         .{ .hit = .close, .rect = l.close },
     };
     for (buttons) |b| {
-        if (bar.pressed == b.hit) {
-            canvas.round(b.rect, m.box_corner, colors.border);
-        } else if (bar.hover == b.hit) {
-            canvas.round(b.rect, m.box_corner, colors.hover);
-        }
-        drawGlyph(canvas, b.rect, b.hit, colors.text, m.line);
+        const box = if (bar.pressed == b.hit) colors.border else if (bar.hover == b.hit) colors.hover else null;
+        if (box) |c| canvas.round(b.rect, m.box_corner, c);
+        drawGlyph(canvas, b.rect, b.hit, SystemColors.on(box orelse colors.bar, colors.text), m.line);
     }
 }
 

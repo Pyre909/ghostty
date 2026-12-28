@@ -1283,7 +1283,7 @@ fn draw(
         if (hovered or at == o.selected) {
             const on_close = std.meta.eql(o.hover, Hit{ .close = at });
             if (on_close) canvas.round(x, m.box_corner, colors.border);
-            glyph(canvas, x, true, colors.text, line);
+            glyph(canvas, x, true, SystemColors.on(if (on_close) colors.border else row, colors.text), line);
         }
         // The shortcut's width first, as the label gives way to it.
         var text: RECT = .{ .left = title.left + m.inset, .top = title.top, .right = x.left - m.inset, .bottom = title.bottom };
@@ -1301,14 +1301,14 @@ fn draw(
             _ = win32.DrawTextW(hdc, s.ptr, @intCast(s.len), &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
             // Not where it would leave the label less than half the row.
             if (r.right - r.left <= @divTrunc(text.right - text.left, 2)) {
-                canvas.text(s, text, faces.shortcut, colors.dim);
+                canvas.text(s, text, faces.shortcut, SystemColors.on(row, colors.dim));
                 text.right -= r.right - r.left + m.inset;
             }
         } else |_| {};
         if (wideFromUtf8(alloc, tab.title)) |s| {
             defer alloc.free(s);
             Chrome.oneLine(s);
-            canvas.text(s, text, faces.label, colors.text);
+            canvas.text(s, text, faces.label, SystemColors.on(row, colors.text));
         } else |_| {}
     }
 
@@ -1320,12 +1320,9 @@ fn draw(
     canvas.round(box, m.box_corner, colors.border);
     canvas.round(SearchBar.inset(box, line), m.box_corner - line, colors.field);
     const plus = l.plusRect();
-    if (o.pressed == .plus) {
-        canvas.round(plus, m.box_corner, colors.border);
-    } else if (o.hover == .plus) {
-        canvas.round(plus, m.box_corner, colors.hover);
-    }
-    glyph(canvas, plus, false, colors.text, line);
+    const button = if (o.pressed == .plus) colors.border else if (o.hover == .plus) colors.hover else null;
+    if (button) |c| canvas.round(plus, m.box_corner, c);
+    glyph(canvas, plus, false, SystemColors.on(button orelse colors.bar, colors.text), line);
 }
 
 /// For tests: whether the pixel at `at` may differ between the overview

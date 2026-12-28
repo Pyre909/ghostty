@@ -2630,13 +2630,18 @@ fn handleMessage(
             return 1;
         },
 
+        // A contrast theme was turned on or off, or a colour of the one
+        // that is on changed: sent to every top-level window, once the
+        // colours are the new ones. DefWindowProcW below as well.
+        win32.WM_SYSCOLORCHANGE => self.app.systemColorsChanged(),
+
         // Sent to every top-level window, so to every frame: the app reads
         // the system's light or dark mode again once and ignores repeats.
         // DefWindowProcW below as well.
         win32.WM_SETTINGCHANGE => {
             if (isColorSetChange(lparam)) {
                 self.app.systemSchemeChanged();
-                self.app.accentChanged();
+                self.app.systemColorsChanged();
             }
             // The bar's fonts are made from the system's message font
             // (`TabBar.titleFont`, `TabBar.messageFont`).
@@ -4378,15 +4383,16 @@ pub fn frameDark(
 }
 
 /// Give the frame the title bar `window-theme` asks for: under `ghostty`
-/// its colours (`FrameColors`) and the mode they ask for, else the
-/// system's colours in the mode `frameDark` asks for, through DWM's
-/// immersive dark mode. A visible frame repaints its title bar by itself.
+/// its colours (`FrameColors`) and the mode they ask for, else, and under
+/// a contrast theme, the system's colours in the mode `frameDark` asks
+/// for, through DWM's immersive dark mode. A visible frame repaints its
+/// title bar by itself.
 /// A failed call leaves `dark_frame` or `frame_colors` as it was, so the
 /// next one tries again.
 pub fn applyTheme(self: *Window) void {
     // Mica behind the bar, but not under the configured colours.
     defer Mica.apply(self);
-    const colors = FrameColors.of(&self.app.config, self.app.window_theme_override);
+    const colors = if (SystemColors.contrast() == null) FrameColors.of(&self.app.config, self.app.window_theme_override) else null;
     const dark = if (colors) |c| c.dark() else frameDark(&self.app.config, self.app.system_scheme, self.app.window_theme_override);
     const recolor = !std.meta.eql(colors, self.frame_colors) and
         setCaptionColors(self.hwnd, asShown(colors, self.caption_active));

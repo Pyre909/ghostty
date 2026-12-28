@@ -66,6 +66,7 @@ const UnfocusedSplit = @import("UnfocusedSplit.zig");
 const DragHandle = @import("DragHandle.zig");
 const DropPreview = @import("DropPreview.zig");
 const AppNotice = @import("AppNotice.zig");
+const SystemColors = @import("SystemColors.zig");
 const messageFont = @import("TabBar.zig").messageFont;
 
 const terminal = @import("../../terminal/main.zig");
@@ -707,9 +708,9 @@ pub fn drawText(hdc: win32.HDC, font: ?win32.HGDIOBJ, text: [:0]const u16, at: R
 
 /// The colours the overlay `o` is drawn in, by the search bar's `colors`
 /// and its terminal's `background`: its own (`look`), or the search
-/// bar's.
+/// bar's, which every one has under a contrast theme.
 pub fn lookOf(o: anytype, colors: SearchBar.Colors, background: win32.COLORREF) Look {
-    if (@hasDecl(@TypeOf(o.*), "look")) return o.look(colors, background);
+    if (@hasDecl(@TypeOf(o.*), "look")) if (SystemColors.contrast() == null) return o.look(colors, background);
     return .{ .line = colors.border, .fill = colors.bar, .text = colors.text };
 }
 

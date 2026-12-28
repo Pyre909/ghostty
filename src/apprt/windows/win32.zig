@@ -247,6 +247,8 @@ pub const WM_ERASEBKGND: UINT = 0x0014;
 /// nonzero when the session ends, which it may any time after the last
 /// window has returned.
 pub const WM_ENDSESSION: UINT = 0x0016;
+/// Sent to top-level windows once a colour GetSysColor gives has changed.
+pub const WM_SYSCOLORCHANGE: UINT = 0x0015;
 /// Sent to top-level windows, never to message-only ones.
 pub const WM_SETTINGCHANGE: UINT = 0x001A;
 pub const WM_SETCURSOR: UINT = 0x0020;
@@ -371,6 +373,8 @@ pub const WHEEL_PAGESCROLL: UINT = std.math.maxInt(UINT);
 /// once they change.
 pub const SPI_GETNONCLIENTMETRICS: UINT = 0x0029;
 pub const SPI_SETNONCLIENTMETRICS: UINT = 0x002A;
+/// SystemParametersInfoW: whether a contrast theme is on (HIGHCONTRASTW).
+pub const SPI_GETHIGHCONTRAST: UINT = 0x0042;
 /// WM_SETTINGCHANGE's wParam once a work area changes, as when the
 /// taskbar moves.
 pub const SPI_SETWORKAREA: UINT = 0x002F;
@@ -1640,7 +1644,17 @@ comptime {
     // against cbSize.
     std.debug.assert(@sizeOf(LOGFONTW) == 92);
     std.debug.assert(@sizeOf(NONCLIENTMETRICSW) == 504);
+    std.debug.assert(@sizeOf(HIGHCONTRASTW) == 16);
 }
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-highcontrastw
+pub const HIGHCONTRASTW = extern struct {
+    cbSize: UINT = @sizeOf(HIGHCONTRASTW),
+    dwFlags: DWORD = 0,
+    /// Windows' own memory.
+    lpszDefaultScheme: ?[*:0]u16 = null,
+};
+/// A contrast theme is on.
+pub const HCF_HIGHCONTRASTON: DWORD = 0x0000_0001;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createfontindirectw
 pub extern "gdi32" fn CreateFontIndirectW(font: *const LOGFONTW) callconv(.winapi) ?HGDIOBJ;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-gettextfacew
@@ -1812,9 +1826,17 @@ pub extern "user32" fn GetSysColor(index: c_int) callconv(.winapi) COLORREF;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsyscolorbrush
 /// One the system owns, never deleted.
 pub extern "user32" fn GetSysColorBrush(index: c_int) callconv(.winapi) ?HBRUSH;
+pub const COLOR_WINDOW: c_int = 5;
+/// Text on COLOR_WINDOW.
+pub const COLOR_WINDOWTEXT: c_int = 8;
+/// What is selected.
+pub const COLOR_HIGHLIGHT: c_int = 13;
+/// Text on COLOR_HIGHLIGHT.
+pub const COLOR_HIGHLIGHTTEXT: c_int = 14;
 /// The face of dialog boxes and their buttons.
 pub const COLOR_BTNFACE: c_int = 15;
-pub const COLOR_HIGHLIGHT: c_int = 13;
+/// Text on COLOR_BTNFACE.
+pub const COLOR_BTNTEXT: c_int = 18;
 /// GetWindow: the window's owner.
 pub const GW_OWNER: UINT = 4;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setstretchbltmode

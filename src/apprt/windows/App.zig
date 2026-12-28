@@ -2602,12 +2602,21 @@ pub const App = struct {
         self.wakeup();
     }
 
-    /// A frame heard that Windows' settings changed, as for
-    /// `systemSchemeChanged`: if the accent colour did, whatever is drawn
-    /// in it is drawn again.
-    pub fn accentChanged(self: *App) void {
-        if (!SystemColors.changed()) return;
-        for (self.windows.items) |window| window.invalidateControls();
+    /// A frame heard that Windows' settings or colours changed, as for
+    /// `systemSchemeChanged`: if the accent colour did, or a contrast
+    /// theme's, every frame's controls are drawn again; and its title bar
+    /// has the configured colours under no contrast theme only.
+    pub fn systemColorsChanged(self: *App) void {
+        const what = SystemColors.changed();
+        if (!what.accent and !what.contrast) return;
+        for (self.windows.items) |window| {
+            if (what.contrast) {
+                window.applyTheme();
+                // A drag handle is given its pixels as it is placed.
+                window.placeOverlays();
+            }
+            window.invalidateControls();
+        }
     }
 
     /// Every open inspector's title bar follows the terminals' mode
@@ -19077,6 +19086,297 @@ test "win32: another accent colour shows at once in every frame" {
     try std.testing.expectEqual(2, Window.test_chrome_drawn);
 }
 
+test "win32: a contrast theme shows at once in every frame, with neither Mica nor the configured title bar, which come back after it" {
+    // Windows tells every frame of it (WM_SYSCOLORCHANGE): the first time,
+    // everything is drawn again in every frame, and no time after it.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    const handle_latch = TestHandle.install();
+    defer TestHandle.uninstall(handle_latch);
+    TestClear.start(0);
+    defer TestClear.stop();
+    const dwm = struct {
+        var caption: win32.COLORREF = 0;
+        fn extend(_: win32.HWND, _: i32) bool {
+            return true;
+        }
+        fn set(_: win32.HWND, a: win32.DWORD, value: win32.COLORREF) bool {
+            if (a == win32.DWMWA_CAPTION_COLOR) caption = value;
+            return true;
+        }
+    };
+    dwm.caption = 0;
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.set;
+    defer Window.test_caption = null;
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    changed.@"window-theme" = .dark;
+    changed.background = .{ .r = 0x10, .g = 0x20, .b = 0x30 };
+    changed.foreground = .{ .r = 0xF0, .g = 0xE0, .b = 0xD0 };
+    changed.@"drag-handle" = .always;
+    try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+    var tests: [2]TestOverview = undefined;
+    for (&tests) |*t| {
+        t.* = try TestOverview.init(&app);
+        t.window.applyTheme();
+        _ = win32.ShowWindow(t.window.hwnd, win32.SW_SHOWNOACTIVATE);
+    }
+    const a = tests[0].panes[0];
+    testPointer(a, 20, 2);
+    const handle = &a.overlays.drag_handle;
+    try std.testing.expect(shown(handle.hwnd orelse return error.TestUnexpectedResult));
+    try std.testing.expectEqual(DragHandle.shade, handle.band);
+
+    for ([_]configpkg.Config.WindowTheme{ .dark, .ghostty }) |theme| {
+        changed.@"window-theme" = theme;
+        try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+        const own = theme == .ghostty;
+        for (0..2) |_| for ([_]?SystemColors.Contrast{ SystemColors.test_contrasts[0], SystemColors.test_contrasts[1], null }) |contrast| {
+            for (tests) |t| {
+                _ = win32.UpdateWindow(t.window.bar.hwnd.?);
+                try std.testing.expect(!win32.GetUpdateRect(t.window.bar.hwnd.?, null, .FALSE).toBool());
+            }
+            const updates = TestHandle.updates;
+            SystemColors.test_contrast = contrast;
+            _ = win32.SendMessageW(tests[1].window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+            for (tests) |t| {
+                const window = t.window;
+                try std.testing.expect(win32.GetUpdateRect(window.bar.hwnd.?, null, .FALSE).toBool());
+                try std.testing.expectEqual(own and contrast == null, window.frame_colors != null);
+                try std.testing.expectEqual(!own and contrast == null, window.mica_top > 0);
+                try std.testing.expect(window.dark_frame);
+            }
+            // The configured background, darkened in a frame that is not
+            // the active one.
+            if (own) try std.testing.expectEqual(contrast != null, dwm.caption == win32.DWMWA_COLOR_DEFAULT);
+            // The handle under the pointer, given its pixels again.
+            try std.testing.expectEqual(updates + 1, TestHandle.updates);
+            if (contrast) |c| {
+                try std.testing.expectEqual(c.text, handle.color);
+                try std.testing.expectEqual(DragHandle.Band{ @truncate(c.window >> 16), @truncate(c.window >> 8), @truncate(c.window), 255 }, handle.band);
+            } else try std.testing.expectEqual(DragHandle.shade, handle.band);
+
+            // The other frame hears of it too, and both of the settings.
+            Window.test_chrome_drawn = 0;
+            var name = std.unicode.utf8ToUtf16LeStringLiteral("ImmersiveColorSet").*;
+            for (tests) |t| {
+                _ = win32.SendMessageW(t.window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+                _ = win32.SendMessageW(t.window.hwnd, win32.WM_SETTINGCHANGE, 0, @bitCast(@intFromPtr(&name)));
+            }
+            try std.testing.expectEqual(0, Window.test_chrome_drawn);
+        };
+    }
+}
+
+test "win32: under a contrast theme each control is drawn in its colours, and what is on one of them in the one that goes with it" {
+    // Whatever the configuration's are. Each ground is told apart from
+    // each other, as no two colours of the themes here are the same. By
+    // GDI: a layer is drawn in the same ones (the tests of each control's).
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    const dwm = struct {
+        fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    Window.test_caption = &dwm.caption;
+    defer Window.test_caption = null;
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    changed.@"window-theme" = .ghostty;
+    changed.background = .{ .r = 0x10, .g = 0x60, .b = 0x30 };
+    changed.foreground = .{ .r = 0xF0, .g = 0xC0, .b = 0xD0 };
+    try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a = t.panes[0];
+    window.applyTheme();
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    const line = @max(1, SearchBar.Metrics.scale(1, Window.dpiOf(&app, window.hwnd)));
+
+    for (SystemColors.test_contrasts) |c| {
+        SystemColors.test_contrast = c;
+        _ = win32.SendMessageW(window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+        const pair = struct {
+            /// `ground` and what is written on it.
+            fn of(own: SystemColors.Contrast, ground: win32.COLORREF) [2]win32.COLORREF {
+                return .{ ground, if (ground == own.window)
+                    own.text
+                else if (ground == own.face)
+                    own.face_text
+                else if (ground == own.highlight)
+                    own.highlight_text
+                else
+                    own.window };
+            }
+        }.of;
+
+        // The tab bar: the shown tab outlined, open below; the others'
+        // titles on the bar, over its line.
+        for ([_]TabBar.Hit{ .none, .{ .tab = 0 }, .{ .tab = 1 }, .{ .close = 0 }, .{ .close = 1 }, .plus }) |hover| {
+            errdefer std.debug.print("tab bar {any}\n", .{hover});
+            window.bar.hover = hover;
+            const printed = try Printed.of(window.bar.hwnd.?);
+            defer printed.deinit();
+            const l = testBarLayout(window);
+            const end = l.m.height - 1;
+            for (0..3) |i| {
+                const r = l.tabRect(i);
+                const mid = @divTrunc(r.left + r.right, 2);
+                const on_close = std.meta.eql(hover, TabBar.Hit{ .close = i });
+                const hovered = on_close or std.meta.eql(hover, TabBar.Hit{ .tab = i });
+                const is_shown = i == window.selected;
+                const ground = if (is_shown) c.window else if (hovered) c.highlight else c.face;
+                try std.testing.expectEqual(if (is_shown) c.highlight else ground, printed.at(mid, 0));
+                try std.testing.expectEqual(if (is_shown) c.window else c.highlight, printed.at(mid, end));
+                for ([_]i32{ r.left, r.right - 1 }) |x| {
+                    try std.testing.expectEqual(if (is_shown) c.highlight else ground, printed.at(x, @divTrunc(end, 2)));
+                }
+                const box = l.closeRect(i);
+                const title = pair(c, ground);
+                try printed.expectBetween(.{ .left = r.left + l.m.pad, .top = line, .right = box.left, .bottom = end - line }, title[0], title[1]);
+                const glyph = pair(c, if (!on_close) ground else if (is_shown) c.highlight else c.window);
+                try printed.expectBetween(box, glyph[0], glyph[1]);
+            }
+            var plus = l.plusRect();
+            try std.testing.expectEqual(c.highlight, printed.at(plus.left + 1, end));
+            try std.testing.expectEqual(c.highlight, printed.at(plus.right + 1, end));
+            try std.testing.expectEqual(c.face, printed.at(plus.right + 1, 0));
+            plus.bottom -= line;
+            const glyph = pair(c, if (hover == .plus) c.highlight else c.face);
+            try printed.expectBetween(plus, glyph[0], glyph[1]);
+        }
+        window.bar.hover = .none;
+        window.bar.drop_mark = 2;
+        {
+            const printed = try Printed.of(window.bar.hwnd.?);
+            defer printed.deinit();
+            const mark = testBarLayout(window).markRect(2);
+            try std.testing.expectEqual(c.face_text, printed.at(mark.left, 1));
+        }
+        window.bar.drop_mark = null;
+
+        // The search bar.
+        try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .start_search, .{ .needle = "" }));
+        app.applyPendingFocus();
+        const search = &a.search_bar;
+        search.total = 12;
+        search.selected = 3;
+        for ([_][2]SearchBar.Hit{ .{ .none, .none }, .{ .up, .none }, .{ .down, .down } }) |state| {
+            errdefer std.debug.print("search bar {any}\n", .{state});
+            search.hover = state[0];
+            search.pressed = state[1];
+            const printed = try Printed.of(search.hwnd.?);
+            defer printed.deinit();
+            const l = searchLayout(a);
+            try std.testing.expectEqual(c.text, printed.at(0, @divTrunc(printed.height, 2)));
+            try std.testing.expectEqual(c.window, printed.at(line, @divTrunc(printed.height, 2)));
+            try printed.expectBetween(l.label, c.window, c.text);
+            for ([_]SearchBar.Hit{ .up, .down, .close }, [_]win32.RECT{ l.up, l.down, l.close }) |button, r| {
+                const glyph = pair(c, if (state[1] == button) c.text else if (state[0] == button) c.highlight else c.window);
+                try printed.expectBetween(r, glyph[0], glyph[1]);
+            }
+        }
+        search.hover = .none;
+        search.pressed = .none;
+
+        // The read-only badge, whose own colour is amber otherwise, and
+        // the banner of a command that failed, red.
+        try std.testing.expect(try testReadOnly(&app, a, .on));
+        {
+            const printed = try Printed.of(a.overlays.readonly.hwnd.?);
+            defer printed.deinit();
+            try std.testing.expectEqual(c.text, printed.at(@divTrunc(printed.width, 2), 0));
+            try printed.expectBetween(.{ .left = line, .top = line, .right = printed.width - line, .bottom = printed.height - line }, c.window, c.text);
+        }
+        try std.testing.expect(try testReadOnly(&app, a, .off));
+        try std.testing.expect(try testChildExited(&app, a, 3));
+        const banner = a.overlays.child_exited.hwnd.?;
+        const button = try bannerButton(a);
+        const at = midOf(button);
+        for ([_]win32.UINT{ win32.WM_MOUSELEAVE, win32.WM_MOUSEMOVE, win32.WM_LBUTTONDOWN }, [_]win32.COLORREF{ c.window, c.highlight, c.text }) |msg, ground| {
+            _ = win32.SendMessageW(banner, msg, if (msg == win32.WM_LBUTTONDOWN) win32.MK_LBUTTON else 0, testPoint(at[0], at[1]));
+            const printed = try Printed.of(banner);
+            defer printed.deinit();
+            try printed.expectBetween(.{ .left = 0, .top = 0, .right = button.left, .bottom = printed.height }, c.window, c.text);
+            try std.testing.expectEqual(c.text, printed.at(button.left, at[1]));
+            const label = pair(c, ground);
+            try printed.expectBetween(SearchBar.inset(button, line), label[0], label[1]);
+        }
+        if (win32.GetCapture() == banner) _ = win32.ReleaseCapture();
+        _ = win32.SendMessageW(banner, win32.WM_MOUSELEAVE, 0, 0);
+
+        // The tab overview.
+        try toggleOverview(&app, a);
+        const o = &window.overview;
+        const Over = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none };
+        for ([_]Over{ .{}, .{ .hover = .{ .card = 1 } }, .{ .hover = .{ .close = 1 } }, .{ .hover = .plus }, .{ .hover = .plus, .pressed = .plus } }) |state| {
+            errdefer std.debug.print("tab overview {any}\n", .{state});
+            o.hover = state.hover;
+            o.pressed = state.pressed;
+            o.selected = 1;
+            const printed = try Printed.of(o.hwnd.?);
+            defer printed.deinit();
+            const l = TabOverview.layoutOf(window).?;
+            try std.testing.expectEqual(c.window, printed.at(0, 0));
+            for (0..3) |i| {
+                const card = l.cardRect(i);
+                const y = @divTrunc(card.top + card.bottom, 2);
+                try std.testing.expectEqual(if (i == window.selected) c.highlight else c.text, printed.at(card.left, y));
+                try std.testing.expectEqual(if (i == 1) c.text else c.window, printed.at(card.left - l.m.line - 1, y));
+                const on_close = std.meta.eql(state.hover, TabOverview.Hit{ .close = i });
+                const row = pair(c, if (on_close or std.meta.eql(state.hover, TabOverview.Hit{ .card = i })) c.highlight else c.window);
+                const box = l.closeRect(i);
+                const title = l.titleRect(i);
+                try printed.expectBetween(.{ .left = title.left + 2 * l.m.line, .top = title.top + l.m.line, .right = box.left, .bottom = title.bottom - 2 * l.m.line }, row[0], row[1]);
+                const glyph = pair(c, if (on_close) c.text else row[0]);
+                if (i == 1) try printed.expectBetween(box, glyph[0], glyph[1]) else {
+                    // A close glyph only on the selected card and on the
+                    // one under the pointer.
+                    try std.testing.expectEqual(row[0], printed.at(@divTrunc(box.left + box.right, 2), @divTrunc(box.top + box.bottom, 2)));
+                }
+            }
+            const field = l.fieldRect();
+            try std.testing.expectEqual(c.text, printed.at(field.left, @divTrunc(field.top + field.bottom, 2)));
+            const glyph = pair(c, if (state.pressed == .plus) c.text else if (state.hover == .plus) c.highlight else c.window);
+            try printed.expectBetween(l.plusRect(), glyph[0], glyph[1]);
+        }
+        o.hover = .none;
+        o.pressed = .none;
+        try toggleOverview(&app, a);
+    }
+}
+
 test "win32: a new configuration re-themes every title bar" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
@@ -24222,8 +24522,10 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     // How often the pointer was on a close glyph: of a tab, and of the one
     // that is shown.
     var boxes: [2]usize = @splat(0);
-    const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0 };
-    for ([_]bool{ false, true }) |mica| for ([_]Case{
+    const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0, contrast: ?usize = null };
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    for ([_]bool{ false, true }) |wanted| for ([_]Case{
         .{},
         .{ .hover = .{ .tab = 1 } },
         .{ .hover = .{ .close = 0 } },
@@ -24236,8 +24538,17 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         // One of them is under the button, by the DPI.
         .{ .width = 240, .hover = .{ .tab = 1 } },
         .{ .width = 240, .hover = .{ .tab = 2 } },
+        // Under a contrast theme, which has no Mica.
+        .{ .contrast = 0 },
+        .{ .contrast = 1, .hover = .{ .tab = 1 } },
+        .{ .contrast = 0, .hover = .{ .close = 0 } },
+        .{ .contrast = 1, .hover = .{ .close = 2 }, .mark = 1 },
+        .{ .contrast = 0, .hover = .plus, .width = 260, .scroll = 40 },
     }) |c| {
-        dwm.refuse = !mica;
+        const mica = wanted and c.contrast == null;
+        SystemColors.test_contrast = if (c.contrast) |i| SystemColors.test_contrasts[i] else null;
+        SystemColors.forget();
+        dwm.refuse = !wanted;
         testResize(window, c.width, 500);
         bar.hover = c.hover;
         bar.drop_mark = c.mark;
@@ -30644,7 +30955,9 @@ test "win32: a search bar's layer and GDI draw the same bar" {
         }
     };
 
-    const Case = struct { hover: SearchBar.Hit = .none, pressed: SearchBar.Hit = .none, dark: bool = true, width: i32 = 1000, matches: usize = 12 };
+    const Case = struct { hover: SearchBar.Hit = .none, pressed: SearchBar.Hit = .none, dark: bool = true, width: i32 = 1000, matches: usize = 12, contrast: ?usize = null };
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
     for ([_]Case{
         .{},
         .{ .hover = .up },
@@ -30658,7 +30971,11 @@ test "win32: a search bar's layer and GDI draw the same bar" {
         // As narrow as a terminal may be for the bar, give or take what
         // the frame's borders take.
         .{ .width = m.field_min + m.button * 6 + m.count },
+        .{ .contrast = 0, .hover = .up, .pressed = .close },
+        .{ .contrast = 1, .hover = .close },
     }) |c| {
+        SystemColors.test_contrast = if (c.contrast) |i| SystemColors.test_contrasts[i] else null;
+        SystemColors.forget();
         testResize(window, c.width, 500);
         window.dark_frame = c.dark;
         bar.hover = c.hover;
@@ -33297,7 +33614,9 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
     // colour mark showed.
     var under: usize = 0;
     var marks: usize = 0;
-    const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700 };
+    const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700, contrast: ?usize = null };
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
     for ([_]Case{
         .{},
         .{ .selected = 2 },
@@ -33308,7 +33627,11 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
         // One column of three cards, the first under the header.
         .{ .width = 420, .height = 500, .scroll = 60 },
         .{ .width = 420, .height = 500, .scroll = 100_000, .selected = 2, .dark = false },
+        .{ .contrast = 0, .hover = .{ .close = 1 }, .selected = 1 },
+        .{ .contrast = 1, .hover = .plus },
     }) |c| {
+        SystemColors.test_contrast = if (c.contrast) |i| SystemColors.test_contrasts[i] else null;
+        SystemColors.forget();
         testResize(window, c.width, c.height);
         window.dark_frame = c.dark;
         o.hover = c.hover;
@@ -33350,7 +33673,7 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
 
         // Both could be wrong the same way: what each part's colour is.
         const colors = SearchBar.Colors.ofFrame(window);
-        const accent = SystemColors.test_default.on(window.dark_frame).fill;
+        const accent = if (SystemColors.test_contrast) |own| own.highlight else SystemColors.test_default.on(window.dark_frame).fill;
         const bg = app.config.background;
         try std.testing.expectEqual(colors.bar, layer.at(0, 0));
         for (0..l.count) |i| {
@@ -34745,7 +35068,6 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     window.relayout();
     try togglePalette(&app, a);
     const p = &window.palette;
-    const look = CommandPalette.lookOf(window);
     const m = CommandPalette.Metrics.init(CommandPalette.dpiOf(window));
 
     const outside = win32.rgb(0xff, 0, 0xff);
@@ -34782,15 +35104,33 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
     }.f;
 
     var first: ?win32.HGDIOBJ = null;
-    const Case = struct { id: win32.UINT = 1, state: win32.UINT = 0, hover: ?usize = null, tint: ?win32.COLORREF = null };
-    for ([_]Case{
-        .{ .state = win32.ODS_SELECTED, .tint = look.selected },
-        .{ .hover = 1, .tint = look.hover },
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    const Case = struct { id: win32.UINT = 1, state: win32.UINT = 0, hover: ?usize = null, tint: enum { none, selected, hover } = .none };
+    // Also under a contrast theme, where the row under the pointer has a
+    // line round it alone.
+    for ([_]?SystemColors.Contrast{ null, SystemColors.test_contrasts[0], SystemColors.test_contrasts[1] }) |theme| for ([_]Case{
+        .{ .state = win32.ODS_SELECTED, .tint = .selected },
+        .{ .hover = 1, .tint = .hover },
         // The selected row's own tint wins.
-        .{ .state = win32.ODS_SELECTED, .hover = 1, .tint = look.selected },
+        .{ .state = win32.ODS_SELECTED, .hover = 1, .tint = .selected },
         .{ .hover = 2 },
         .{ .id = std.math.maxInt(win32.UINT) },
     }) |c| {
+        SystemColors.test_contrast = theme;
+        SystemColors.forget();
+        const look = CommandPalette.lookOf(window);
+        if (theme) |t| try std.testing.expectEqual(t.window, look.back);
+        // The row's ground, its edge, and its title's colour.
+        const ground: win32.COLORREF, const tint: ?win32.COLORREF, const written: win32.COLORREF = if (theme) |t| switch (c.tint) {
+            .none => .{ t.window, null, t.text },
+            .selected => .{ t.highlight, t.highlight, t.highlight_text },
+            .hover => .{ t.window, t.highlight, t.text },
+        } else switch (c.tint) {
+            .none => .{ look.back, null, look.text },
+            .selected => .{ look.selected, look.selected, look.text },
+            .hover => .{ look.hover, look.hover, look.text },
+        };
         SearchBar.fill(dc, all, outside);
         p.hover_row = c.hover;
         try send(window, dc, item, c.id, c.state);
@@ -34822,16 +35162,23 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         try std.testing.expectEqual(look.back, win32.GetPixel(dc, item.left + 20, item.bottom - 1));
         for ([_]i32{ fill.left, fill.right - 1 }) |edge| {
             for ([_]i32{ fill.top, fill.bottom - 1 }) |end| try std.testing.expectEqual(look.back, win32.GetPixel(dc, edge, end));
-            try std.testing.expectEqual(c.tint orelse look.back, win32.GetPixel(dc, edge, mid));
+            try std.testing.expectEqual(tint orelse look.back, win32.GetPixel(dc, edge, mid));
         }
-        try std.testing.expectEqual(c.tint orelse look.back, win32.GetPixel(dc, fill.left + m.row_corner, fill.top));
+        try std.testing.expectEqual(tint orelse look.back, win32.GetPixel(dc, fill.left + m.row_corner, fill.top));
+        try std.testing.expectEqual(ground, win32.GetPixel(dc, fill.left + m.line, mid));
+        // A line round its ground, if it has one, is round too: down the
+        // corner, the ground begins only within it.
+        if (tint) |edge| if (edge != ground) {
+            const inside = fill.left + m.line;
+            try std.testing.expect(win32.GetPixel(dc, inside, fill.top + m.line) != ground);
+        };
         // Smooth: some of a corner's pixels are neither.
-        if (c.tint) |tint| {
+        if (tint) |edge| {
             var between: usize = 0;
             var i: i32 = 0;
             while (i < m.row_corner) : (i += 1) {
                 const at = win32.GetPixel(dc, fill.left + i, fill.top);
-                if (at != tint and at != look.back) between += 1;
+                if (at != edge and at != look.back) between += 1;
             }
             try std.testing.expect(between > 0);
         }
@@ -34844,12 +35191,12 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
             x = title.left;
             while (x < title.right) : (x += 1) {
                 const at = win32.GetPixel(dc, x, y);
-                const near = @abs(@as(i32, @intCast((at >> 8) & 0xff)) - @as(i32, @intCast((look.text >> 8) & 0xff)));
+                const near = @abs(@as(i32, @intCast((at >> 8) & 0xff)) - @as(i32, @intCast((written >> 8) & 0xff)));
                 if (near < 0x30) text = true;
             }
         }
         try std.testing.expectEqual(c.id == 1, text);
-    }
+    };
     p.hover_row = null;
 
     // A row narrower or lower has its own, and so has the next one like the

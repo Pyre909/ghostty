@@ -908,7 +908,8 @@ pub const Heights = struct {
 /// background lifted towards white on a dark one, towards black on a
 /// light one. The selection is tinted with the accent, as macOS's is, and
 /// the letters a query matched are drawn in its shade for text on such a
-/// background, which stands out from the tint.
+/// background, which stands out from the tint. A contrast theme's colours
+/// while one is on, whatever the terminal's (`ofContrast`).
 pub const Look = struct {
     dark: bool,
     back: win32.COLORREF,
@@ -917,7 +918,27 @@ pub const Look = struct {
     dim: win32.COLORREF,
     selected: win32.COLORREF,
     hover: win32.COLORREF,
+    /// Of a line around `hover`; null for none, as it differs from `back`.
+    hover_line: ?win32.COLORREF = null,
     match: win32.COLORREF,
+
+    /// The row under the pointer has a line around it, not the ground of
+    /// the selected one, which Enter runs; the letters matched are told by
+    /// their weight alone. What is on `selected` goes by it
+    /// (`SystemColors.on`).
+    pub fn ofContrast(c: SystemColors.Contrast) Look {
+        return .{
+            .dark = !isLight(c.window),
+            .back = c.window,
+            .border = c.text,
+            .text = c.text,
+            .dim = c.text,
+            .selected = c.highlight,
+            .hover = c.window,
+            .hover_line = c.highlight,
+            .match = c.text,
+        };
+    }
 
     pub fn of(background: win32.COLORREF, accent: SystemColors.Accent) Look {
         const white = win32.rgb(0xff, 0xff, 0xff);
@@ -969,8 +990,10 @@ pub fn dpiOf(window: *const Window) u32 {
     return if (p.font_dpi != 0) p.font_dpi else Window.dpiOf(window.app, window.hwnd);
 }
 
-/// `window`'s palette's look, for its terminal's background.
+/// `window`'s palette's look, for its terminal's background, or a contrast
+/// theme's.
 pub fn lookOf(window: *const Window) Look {
+    if (SystemColors.contrast()) |c| return .ofContrast(c);
     const p = &window.palette;
     const background = if (p.surface) |s| Overlays.terminalBackground(s) else if (window.dark_frame) win32.rgb(0x1c, 0x1c, 0x1c) else win32.rgb(0xff, 0xff, 0xff);
     return .of(background, SystemColors.accent());
@@ -2162,21 +2185,34 @@ fn drawRowIn(window: *Window, dis: *const win32.DRAWITEMSTRUCT, hdc: win32.HDC, 
     const shortcut = wideFromUtf8(alloc, entry.shortcut) catch null;
     defer if (shortcut) |s| alloc.free(s);
     const row = Row.init(m, item, p.heights, if (shortcut) |s| wideWidth(hdc, s) else 0);
+    const ground = if (selected) look.selected else if (hovered) look.hover else look.back;
     if (selected or hovered) {
-        SearchBar.fill(hdc, row.fill, if (selected) look.selected else look.hover);
+        const line = if (selected) null else look.hover_line;
+        SearchBar.fill(hdc, row.fill, line orelse ground);
+        const inside = SearchBar.inset(row.fill, m.line);
+        if (line != null) SearchBar.fill(hdc, inside, ground);
         // What GDI drew is in the bitmap only once it is flushed.
         _ = win32.GdiFlush();
-        Dib.roundIn(dib.pixels, @intCast(item.right), row.fill, m.row_corner, .{ @truncate(look.back >> 16), @truncate(look.back >> 8), @truncate(look.back) });
+        if (line) |c| roundIn(dib, item.right, inside, m.row_corner - m.line, c);
+        roundIn(dib, item.right, row.fill, m.row_corner, look.back);
     }
-    _ = win32.SetTextColor(hdc, look.dim);
+    const text = SystemColors.on(ground, look.text);
+    const dim = SystemColors.on(ground, look.dim);
+    const match_color = SystemColors.on(ground, look.match);
+    _ = win32.SetTextColor(hdc, dim);
     if (shortcut) |s| if (s.len > 0) {
         var r = row.shortcut;
         _ = win32.DrawTextW(hdc, s.ptr, @intCast(s.len), &r, flags | win32.DT_RIGHT | win32.DT_VCENTER);
     };
     // The letters the query matched (`Entry.spans`).
     const spans = entry.spans(p.query);
-    drawSpanned(hdc, alloc, entry.subtitle(), spans.subtitle, row.subtitle, .{ .normal = p.fonts.small, .bold = p.fonts.small_bold }, look.dim, look.match);
-    drawSpanned(hdc, alloc, entry.title, spans.title, row.title, .{ .normal = p.fonts.title, .bold = p.fonts.title_bold }, look.text, look.match);
+    drawSpanned(hdc, alloc, entry.subtitle(), spans.subtitle, row.subtitle, .{ .normal = p.fonts.small, .bold = p.fonts.small_bold }, dim, match_color);
+    drawSpanned(hdc, alloc, entry.title, spans.title, row.title, .{ .normal = p.fonts.title, .bold = p.fonts.title_bold }, text, match_color);
+}
+
+/// `Dib.roundIn` for a `box` in a row's bitmap, `width` wide, on `back`.
+fn roundIn(dib: Dib, width: i32, box: RECT, radius: i32, back: win32.COLORREF) void {
+    Dib.roundIn(dib.pixels, @intCast(width), box, radius, .{ @truncate(back >> 16), @truncate(back >> 8), @truncate(back) });
 }
 
 /// Draw `text` on one line in `r`, in `fonts.normal` and `color`, but

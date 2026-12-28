@@ -55,6 +55,7 @@ const Window = @import("Window.zig");
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
 const overlay_keys = @import("overlay_keys.zig");
+const SystemColors = @import("SystemColors.zig");
 const Question = @import("dialog.zig").Question;
 
 const RECT = win32.RECT;
@@ -142,7 +143,7 @@ pub const Banner = struct {
         SearchBar.fill(hdc, l.button, colors.border);
         const face = if (self.pressed) colors.border else if (self.hover) colors.hover else colors.bar;
         SearchBar.fill(hdc, SearchBar.inset(l.button, line), face);
-        Overlays.drawText(hdc, font, buttonText(), l.label, colors.text, label_format);
+        Overlays.drawText(hdc, font, buttonText(), l.label, SystemColors.on(face, colors.text), label_format);
     }
 
     /// Whether `x`, `y`, in the banner `hwnd`'s client coordinates, is on
@@ -302,8 +303,10 @@ pub fn title(exit_code: u32) [:0]const u16 {
 /// The banner's background: libadwaita's success or error background
 /// colour (`--success-bg-color`, `--error-bg-color`), for its light or
 /// dark style as the title bar is `dark`, mixed half and half with the
-/// search bar's, as GTK shows them at 50% over its surface.
+/// search bar's, as GTK shows them at 50% over its surface. Under a
+/// contrast theme the search bar's alone: the title says which it is.
 pub fn tint(is_failed: bool, dark: bool) win32.COLORREF {
+    if (SystemColors.contrast() != null) return SearchBar.Colors.of(dark).bar;
     const color: win32.COLORREF = if (is_failed)
         if (dark) win32.rgb(0xc0, 0x1c, 0x28) else win32.rgb(0xe0, 0x1b, 0x24)
     else if (dark) win32.rgb(0x26, 0xa2, 0x69) else win32.rgb(0x2e, 0xc2, 0x7e);

@@ -1,6 +1,8 @@
-//! The accent colour the user chose in the Settings app, in the shades
-//! Windows' own apps draw it in, for what the frames' controls fill with
-//! it or write in it. From the Windows Runtime's
+//! The colours the user gave Windows, for what the frames' controls draw:
+//! the accent, and those of a contrast theme.
+//!
+//! The accent (`accent`) is the one chosen in the Settings app, in the
+//! shades Windows' own apps draw it in. From the Windows Runtime's
 //! Windows.UI.ViewManagement.UISettings, which Microsoft names for a
 //! desktop program's accent colour:
 //! https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-windows-themes
@@ -8,9 +10,17 @@
 //! blue under an orange accent (measured, build 26300).
 //!
 //! The first question costs some 2.5 ms, so nothing is asked before
-//! something is drawn in the accent (`accent`); the answer is kept until
-//! a frame hears that the system's colours changed (`changed`). On the
-//! main thread only, which is in an apartment (`App.init`).
+//! something is drawn in the accent; the answer is kept until a frame
+//! hears that the system's colours changed (`changed`). On the main
+//! thread only, which is in an apartment (`App.init`).
+//!
+//! Under a contrast theme (Settings, Accessibility), a control is drawn
+//! in the theme's few colours alone (`contrast`), whatever the
+//! configuration says. Each of them can be any colour at all, and only
+//! those Windows pairs are sure to be told apart: so a text's colour goes
+//! by what it is on (`on`), and what a slight tint shows otherwise, a line
+//! or the theme's highlight shows.
+//! https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes
 //!
 //! UISettings' interface is a vtable struct in the order of the Windows
 //! SDK's header (Include\<version>\winrt\windows.ui.viewmanagement.h),
@@ -63,7 +73,13 @@ pub const test_default: Accent = .{
     .on_dark = .{ .fill = win32.rgb(0x4c, 0xc2, 0xff), .text = win32.rgb(0x99, 0xeb, 0xff) },
 };
 
+/// The accent; under a contrast theme its highlight, in every shade.
 pub fn accent() Accent {
+    if (contrast()) |c| return .{
+        .base = c.highlight,
+        .on_light = .{ .fill = c.highlight, .text = c.highlight },
+        .on_dark = .{ .fill = c.highlight, .text = c.highlight },
+    };
     return known orelse {
         const now = read();
         known = now;
@@ -71,21 +87,122 @@ pub fn accent() Accent {
     };
 }
 
-/// The system's colours may have changed: whether the accent is another
-/// than the one last read, which it is from here on. False for one never
-/// read, as nothing shows it. Windows tells every frame of one change
-/// several times; only the first finds another accent.
-pub fn changed() bool {
-    const before = known orelse return false;
-    const now = read();
-    known = now;
-    return !std.meta.eql(before, now);
+/// A contrast theme's colours that the controls are drawn in, in the pairs
+/// Windows gives them in: a ground, and what is written on it.
+pub const Contrast = struct {
+    /// COLOR_WINDOW and COLOR_WINDOWTEXT: a page, a field, a list.
+    window: win32.COLORREF,
+    text: win32.COLORREF,
+    /// COLOR_BTNFACE and COLOR_BTNTEXT: a bar, a button.
+    face: win32.COLORREF,
+    face_text: win32.COLORREF,
+    /// COLOR_HIGHLIGHT and COLOR_HIGHLIGHTTEXT: what is selected, or under
+    /// the pointer.
+    highlight: win32.COLORREF,
+    highlight_text: win32.COLORREF,
+
+    /// What is written on `ground`, if it is one of these; on the text's
+    /// colour, the window's.
+    fn on(self: Contrast, ground: win32.COLORREF) ?win32.COLORREF {
+        if (ground == self.highlight) return self.highlight_text;
+        if (ground == self.window) return self.text;
+        if (ground == self.face) return self.face_text;
+        if (ground == self.text) return self.window;
+        return null;
+    }
+};
+
+/// The contrast theme that was last found on, if one was; null until it is
+/// asked for, and once `forget` says that it may have changed unheard.
+var known_contrast: ?struct { on: ?Contrast } = null;
+
+/// For tests: the contrast theme that is on, in place of the system's.
+pub var test_contrast: if (builtin.is_test) ?Contrast else void = if (builtin.is_test) null else {};
+
+/// For tests: a dark and a light theme of six colours each, no two of
+/// them the same.
+pub const test_contrasts = [_]Contrast{ .{
+    .window = win32.rgb(0x20, 0x20, 0x20),
+    .text = win32.rgb(0xff, 0xff, 0xff),
+    .face = win32.rgb(0x00, 0x00, 0x30),
+    .face_text = win32.rgb(0xff, 0xee, 0x32),
+    .highlight = win32.rgb(0x8e, 0xe3, 0xf0),
+    .highlight_text = win32.rgb(0x26, 0x3b, 0x50),
+}, .{
+    .window = win32.rgb(0xff, 0xfa, 0xef),
+    .text = win32.rgb(0x3d, 0x3d, 0x3d),
+    .face = win32.rgb(0xf0, 0xe0, 0xd0),
+    .face_text = win32.rgb(0x20, 0x20, 0x22),
+    .highlight = win32.rgb(0x90, 0x39, 0x09),
+    .highlight_text = win32.rgb(0xff, 0xf5, 0xe3),
+} };
+
+/// The contrast theme's colours while one is on; else null.
+pub fn contrast() ?Contrast {
+    if (known_contrast) |k| return k.on;
+    const now = readContrast();
+    known_contrast = .{ .on = now };
+    return now;
+}
+
+/// What is written or drawn on `ground` in `color`: under a contrast
+/// theme, in the colour that goes with `ground` instead, if it is one of
+/// the theme's.
+pub fn on(ground: win32.COLORREF, color: win32.COLORREF) win32.COLORREF {
+    const c = contrast() orelse return color;
+    return c.on(ground) orelse color;
+}
+
+pub const Changed = struct { accent: bool = false, contrast: bool = false };
+
+/// The system's colours may have changed: whether what was last read is
+/// other than it was, and it is as it is now from here on. False for what
+/// was never read, as nothing shows it. Windows tells every frame of one
+/// change several times; only the first finds another.
+pub fn changed() Changed {
+    var was: Changed = .{};
+    if (known_contrast) |before| {
+        const now = readContrast();
+        known_contrast = .{ .on = now };
+        was.contrast = !std.meta.eql(before.on, now);
+    }
+    if (known) |before| {
+        const now = read();
+        known = now;
+        was.accent = !std.meta.eql(before, now);
+    }
+    return was;
 }
 
 /// No frame was there to hear of a change: the next that draws in the
-/// accent reads it again.
+/// colours reads them again.
 pub fn forget() void {
     known = null;
+    known_contrast = null;
+}
+
+/// The contrast theme that is on. Its colours are GetSysColor's; off, that
+/// answers with the default theme's, which the controls do not draw in.
+fn readContrast() ?Contrast {
+    if (builtin.is_test) return test_contrast;
+    return askContrast();
+}
+
+fn askContrast() ?Contrast {
+    var now: win32.HIGHCONTRASTW = .{};
+    if (!win32.SystemParametersInfoW(win32.SPI_GETHIGHCONTRAST, now.cbSize, &now, 0).toBool()) {
+        log.warn("cannot ask for the contrast theme err={}", .{win32.GetLastError()});
+        return null;
+    }
+    if (now.dwFlags & win32.HCF_HIGHCONTRASTON == 0) return null;
+    return .{
+        .window = win32.GetSysColor(win32.COLOR_WINDOW),
+        .text = win32.GetSysColor(win32.COLOR_WINDOWTEXT),
+        .face = win32.GetSysColor(win32.COLOR_BTNFACE),
+        .face_text = win32.GetSysColor(win32.COLOR_BTNTEXT),
+        .highlight = win32.GetSysColor(win32.COLOR_HIGHLIGHT),
+        .highlight_text = win32.GetSysColor(win32.COLOR_HIGHLIGHTTEXT),
+    };
 }
 
 /// The system's accent; where Windows does not say, its highlight colour,
@@ -214,21 +331,21 @@ test "win32: the accent is read once, and again as the system's colours change" 
     defer test_accent = test_default;
     // Nothing is drawn in it yet: a change is not one, and asks nothing.
     test_accent = instead(win32.rgb(1, 2, 3));
-    try testing.expect(!changed());
+    try testing.expectEqual(Changed{}, changed());
     test_accent = test_default;
     try testing.expectEqual(test_default, accent());
-    try testing.expect(!changed());
+    try testing.expectEqual(Changed{}, changed());
 
     // Another: kept as it was until a frame hears of it, then new once.
     test_accent = instead(win32.rgb(0xe0, 0x60, 0x00));
     try testing.expectEqual(test_default, accent());
-    try testing.expect(changed());
+    try testing.expectEqual(Changed{ .accent = true }, changed());
     try testing.expectEqual(win32.rgb(0xe0, 0x60, 0x00), accent().on(true).fill);
-    try testing.expect(!changed());
+    try testing.expectEqual(Changed{}, changed());
 
     // One that only a shade tells apart.
     test_accent.on_dark.text = win32.rgb(1, 2, 3);
-    try testing.expect(changed());
+    try testing.expectEqual(Changed{ .accent = true }, changed());
 
     // With no frame to hear of it.
     test_accent = test_default;
@@ -246,4 +363,73 @@ test "win32: without the system's accent, its highlight colour is taken" {
     try testing.expect(win32.lerp(a.base, win32.rgb(0xff, 0xff, 0xff), 450) == a.on(true).text);
     try testing.expect(win32.lerp(a.base, 0, 150) == a.on(false).text);
     try testing.expect(a.on(true).text != a.on(false).text);
+}
+
+test "win32: the contrast theme is asked for" {
+    // The request itself (`askContrast`), which no other test makes: a
+    // struct of another size is refused. The theme that is on, or that
+    // none is, is the system's.
+    var now: win32.HIGHCONTRASTW = .{};
+    try std.testing.expect(win32.SystemParametersInfoW(win32.SPI_GETHIGHCONTRAST, now.cbSize, &now, 0).toBool());
+    const on_now = now.dwFlags & win32.HCF_HIGHCONTRASTON != 0;
+    const got = askContrast();
+    try std.testing.expectEqual(on_now, got != null);
+    if (got) |c| try std.testing.expectEqual(win32.GetSysColor(win32.COLOR_HIGHLIGHTTEXT), c.highlight_text);
+}
+
+test "win32: what is on a contrast theme's colour is in the one that goes with it" {
+    const testing = std.testing;
+    forget();
+    defer forget();
+    defer test_contrast = null;
+    const other = win32.rgb(1, 2, 3);
+    try testing.expectEqual(other, on(test_contrasts[0].window, other));
+
+    for (test_contrasts) |c| {
+        test_contrast = c;
+        forget();
+        try testing.expectEqual(c, contrast().?);
+        try testing.expectEqual(c.text, on(c.window, other));
+        try testing.expectEqual(c.face_text, on(c.face, other));
+        try testing.expectEqual(c.highlight_text, on(c.highlight, other));
+        try testing.expectEqual(c.window, on(c.text, other));
+        // A colour that is none of the theme's, as a terminal's.
+        try testing.expectEqual(other, on(win32.rgb(9, 9, 9), other));
+        // The accent is the theme's highlight, whatever the user's is.
+        for ([_]bool{ false, true }) |dark| {
+            try testing.expectEqual(Accent.On{ .fill = c.highlight, .text = c.highlight }, accent().on(dark));
+        }
+    }
+
+    // A theme whose bar is its highlight's colour: what is written on it
+    // is still one that goes with a ground of that colour.
+    var same = test_contrasts[0];
+    same.face = same.highlight;
+    test_contrast = same;
+    forget();
+    try testing.expectEqual(same.highlight_text, on(same.face, other));
+}
+
+test "win32: a contrast theme is read once, and again as the system's colours change" {
+    const testing = std.testing;
+    forget();
+    defer forget();
+    defer test_contrast = null;
+    // Never asked for: nothing shows it.
+    test_contrast = test_contrasts[0];
+    try testing.expectEqual(Changed{}, changed());
+    test_contrast = null;
+    try testing.expectEqual(null, contrast());
+    test_contrast = test_contrasts[0];
+    try testing.expectEqual(null, contrast());
+    try testing.expectEqual(Changed{ .contrast = true }, changed());
+    try testing.expectEqual(test_contrasts[0], contrast().?);
+    try testing.expectEqual(Changed{}, changed());
+    // One colour of the theme that is on.
+    test_contrast.?.face_text = win32.rgb(1, 2, 3);
+    try testing.expectEqual(Changed{ .contrast = true }, changed());
+    try testing.expectEqual(win32.rgb(1, 2, 3), contrast().?.face_text);
+    test_contrast = null;
+    try testing.expectEqual(Changed{ .contrast = true }, changed());
+    try testing.expectEqual(null, contrast());
 }

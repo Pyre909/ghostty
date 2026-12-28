@@ -37,6 +37,7 @@ const SearchBar = @import("SearchBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
 const TabColor = @import("tab_color.zig").TabColor;
 const Dib = @import("Dib.zig");
+const SystemColors = @import("SystemColors.zig");
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -718,7 +719,8 @@ pub fn scaleDpi(height: i32, to: u32, from: u32) i32 {
     return @intCast(if (n < 0) -q else q);
 }
 
-/// The bar's colours: the frame's own under `window-theme = ghostty`
+/// The bar's colours: a contrast theme's while one is on
+/// (`SystemColors.contrast`); the frame's own under `window-theme = ghostty`
 /// (`Window.shownColors`, darker while it is inactive), else by whether
 /// the title bar is dark (`Window.dark_frame`), as the frame follows
 /// `window-theme`.
@@ -728,8 +730,21 @@ pub const Colors = struct {
     hover: win32.COLORREF,
     text: win32.COLORREF,
     dim: win32.COLORREF,
+    /// Of a line around the shown tab and under the rest of the bar; null
+    /// for none, as the shown tab's own ground shows it.
+    line: ?win32.COLORREF = null,
 
     pub fn of(window: *const Window) Colors {
+        // As in WinUI's TabView (TabView_themeresources.xaml), whose shown
+        // tab writes in the highlight: that is no pair, and may not show.
+        if (SystemColors.contrast()) |c| return .{
+            .bar = c.face,
+            .shown = c.window,
+            .hover = c.highlight,
+            .text = c.text,
+            .dim = c.face_text,
+            .line = c.highlight,
+        };
         if (window.shownColors()) |c| {
             const t = c.tabBar();
             return .{ .bar = t.bar, .shown = t.shown, .hover = t.hover, .text = t.text, .dim = t.dim };
@@ -1190,6 +1205,7 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces
     // A dragged tab is drawn last, over the others, under the pointer;
     // nothing is highlighted meanwhile.
     const drag: ?Drag = if (window.bar.drag) |d| (if (d.active) d else null) else null;
+    if (colors.line) |c| canvas.fill(underIn(.{ .left = 0, .top = 0, .right = l.width, .bottom = l.m.height }, l.m), c);
     for (window.tabs.items, 0..) |t, index| {
         if (drag) |d| if (d.index == index) continue;
         const hover: Hover = if (drag != null)
@@ -1209,13 +1225,21 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces
     }
 
     // Where a tab held over this bar from another window's would go.
-    if (window.bar.drop_mark) |index| canvas.fill(l.markRect(index), colors.text);
+    if (window.bar.drop_mark) |index| canvas.fill(l.markRect(index), SystemColors.on(colors.bar, colors.text));
 
     // Over any tab scrolled under it.
     const plus = l.plusRect();
     canvas.erase(plus, colors.bar);
-    if (window.bar.hover == .plus) canvas.round(plus, l.m.box_round, colors.hover);
-    canvas.text(L("+")[0..1], plus, faces.glyph, colors.text);
+    if (colors.line) |c| canvas.fill(underIn(plus, l.m), c);
+    const hovered = window.bar.hover == .plus;
+    if (hovered) canvas.round(plus, l.m.box_round, colors.hover);
+    canvas.text(L("+")[0..1], plus, faces.glyph, SystemColors.on(if (hovered) colors.hover else colors.bar, colors.text));
+}
+
+/// Where the line under `r`, on the bar's bottom edge, goes
+/// (`Colors.line`).
+fn underIn(r: RECT, m: Metrics) RECT {
+    return .{ .left = r.left, .top = r.bottom - m.line, .right = r.right, .bottom = r.bottom };
 }
 
 /// What of a tab the pointer is over, for its highlight.
@@ -1241,7 +1265,15 @@ fn drawTab(
         // round, the lower ones drawn below the edge.
         var whole = r;
         if (canvas == .layer) whole.bottom += l.m.tab_round;
-        canvas.round(whole, l.m.tab_round, back);
+        const line = if (shown) colors.line else null;
+        canvas.round(whole, l.m.tab_round, line orelse back);
+        // Open below, onto the terminal.
+        if (line != null) {
+            whole.left += l.m.line;
+            whole.top += l.m.line;
+            whole.right -= l.m.line;
+            canvas.round(whole, l.m.tab_round - l.m.line, back);
+        }
     }
     if (t.color) |color| drawMark(canvas, markIn(l.m, r), color, back);
 
@@ -1251,12 +1283,13 @@ fn drawTab(
     defer if (title) |w| alloc.free(w);
     if (title) |w| {
         Chrome.oneLine(w);
-        canvas.text(w, labelIn(l.m, r, t.color != null), faces.title, if (shown) colors.text else colors.dim);
+        canvas.text(w, labelIn(l.m, r, t.color != null), faces.title, SystemColors.on(back, if (shown) colors.text else colors.dim));
     }
 
     // The one of the two the tab itself is not.
-    if (hover == .close) canvas.round(close, l.m.box_round, if (shown) colors.hover else colors.shown);
-    canvas.text(L("\u{00D7}")[0..1], close, faces.glyph, colors.dim);
+    const box = if (hover != .close) back else if (shown) colors.hover else colors.shown;
+    if (hover == .close) canvas.round(close, l.m.box_round, box);
+    canvas.text(L("\u{00D7}")[0..1], close, faces.glyph, SystemColors.on(box, colors.dim));
 }
 
 /// The most pixels across a tab's colour mark is drawn: past any scale
@@ -1319,6 +1352,8 @@ pub const Metrics = struct {
     /// The radius of a button's corners under the pointer, Windows 11's for
     /// a control.
     box_round: i32,
+    /// How wide `Colors.line` is.
+    line: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -1333,6 +1368,7 @@ pub const Metrics = struct {
             .mark_size = scale(10, dpi),
             .tab_round = scale(8, dpi),
             .box_round = scale(4, dpi),
+            .line = @max(1, scale(1, dpi)),
         };
     }
 
