@@ -24288,6 +24288,16 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     try std.testing.expectEqual(null, dwm.timed(lone.hwnd));
     try std.testing.expectEqual(0, TestClear.asked);
 
+    // With a bar, but its Mica refused: no reach is asked for either.
+    TestClear.refuse_backdrop = true;
+    _ = try testTab(&app, lone);
+    lone.relayout();
+    try std.testing.expect(lone.barHeight() > 0);
+    try std.testing.expect(lone.backdrop == .default);
+    try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(lone.hwnd));
+    try std.testing.expectEqual(null, dwm.timed(lone.hwnd));
+    TestClear.refuse_backdrop = false;
+
     const t = try TestOverview.init(&app);
     const window = t.window;
     const height = window.barHeight();
