@@ -62,6 +62,7 @@ const CommandPalette = @import("CommandPalette.zig");
 const TabOverview = @import("TabOverview.zig");
 const Transparency = @import("Transparency.zig");
 const RenderWindow = @import("RenderWindow.zig");
+const DropTarget = @import("DropTarget.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
 const Mica = @import("Mica.zig");
@@ -236,8 +237,8 @@ pub const App = struct {
     /// `terminate` to leave.
     com_initialized: bool,
 
-    /// `init` started OLE on this thread too, for `terminate` to end:
-    /// each terminal then has a drop target (`DropTarget.register`).
+    /// OLE is started on this thread too (`startOle`), for `terminate` to
+    /// end: each terminal then has a drop target (`DropTarget.register`).
     ole_initialized: bool,
 
     /// Windows' light or dark mode for apps, read when the app starts and
@@ -1433,11 +1434,6 @@ pub const App = struct {
         const com_hr = win32.CoInitializeEx(null, win32.COINIT_APARTMENTTHREADED | win32.COINIT_DISABLE_OLE1DDE);
         if (com_hr < 0) log.warn("CoInitializeEx failed hr=0x{x}", .{@as(u32, @bitCast(com_hr))});
         errdefer if (com_hr >= 0) win32.CoUninitialize();
-        // Drag and drop needs OLE as well (`DropTarget`). Without it a
-        // terminal still takes files, as WM_DROPFILES.
-        const ole_hr = if (com_hr >= 0) win32.OleInitialize(null) else com_hr;
-        if (com_hr >= 0 and ole_hr < 0) log.warn("OleInitialize failed hr=0x{x}", .{@as(u32, @bitCast(ole_hr))});
-        errdefer if (ole_hr >= 0) win32.OleUninitialize();
         const taskbar_created = win32.RegisterWindowMessageW(L("TaskbarButtonCreated"));
         if (taskbar_created == 0) log.warn("RegisterWindowMessageW failed err={}", .{win32.GetLastError()});
 
@@ -1480,7 +1476,8 @@ pub const App = struct {
             .toast_tag = 0,
             .pending_click = null,
             .com_initialized = com_hr >= 0,
-            .ole_initialized = ole_hr >= 0,
+            // `startOle`, after the first window.
+            .ole_initialized = false,
             .system_scheme = systemColorScheme(),
             .reported_scheme = null,
             .window_theme_override = .config,
@@ -1936,6 +1933,7 @@ pub const App = struct {
         // window, and saved ones stay for the user's next launch.
         if (self.awaiting_handoff) {
             self.waitForHandoff();
+            self.startOle();
             self.showConfigErrors();
             return;
         }
@@ -1943,6 +1941,7 @@ pub const App = struct {
         // The windows a session's end closed come back in place of the
         // initial window, as macOS has them.
         if (self.restoreSession(arguments) > 0) {
+            self.startOle();
             self.showConfigErrors();
             return;
         }
@@ -1961,7 +1960,26 @@ pub const App = struct {
                 return err;
             };
         }
+        self.startOle();
         self.showConfigErrors();
+    }
+
+    /// Start OLE, which drag and drop needs besides COM, and give the
+    /// terminals there are their drop targets; each later one gets its own
+    /// as it is made (`DropTarget.register`). After the first windows, not
+    /// in `init`: the first registration of a process loads what a drag
+    /// takes, 5.9 ms in the VM, which would keep the first window off the
+    /// screen as long. Until then, or without OLE, a terminal takes files
+    /// as WM_DROPFILES.
+    fn startOle(self: *App) void {
+        if (!self.com_initialized) return;
+        const hr = win32.OleInitialize(null);
+        if (hr < 0) {
+            log.warn("OleInitialize failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
+            return;
+        }
+        self.ole_initialized = true;
+        for (self.surfaces.items) |surface| surface.drop_target = DropTarget.register(surface);
     }
 
     /// Open the saved windows this launch is to have (`Session.launch`),
@@ -7207,7 +7225,7 @@ fn testPane(app: *App, window: *Window) !*Surface {
     };
     // As `Surface.create` makes them.
     ScrollBar.made(surface);
-    surface.drop_target = @import("DropTarget.zig").register(surface);
+    surface.drop_target = DropTarget.register(surface);
     surface.render_hwnd = RenderWindow.create(surface);
     Overlays.create(surface);
     ResizeOverlay.start(surface);
@@ -19869,7 +19887,6 @@ const TestDropped = struct {
 /// hands them over. Each block is handed over with an object to release
 /// it through (`pUnkForRelease`), which frees it and counts.
 const TestDragData = struct {
-    const DropTarget = @import("DropTarget.zig");
     var text: ?[]const u16 = null;
     var files: ?[]const []const u16 = null;
     /// The text's block without a terminating zero: exactly the text's
@@ -19990,7 +20007,6 @@ const TestDragData = struct {
 
 test "win32: text and files dragged onto a terminal are pasted once the drop has returned, copied and never moved" {
     const alloc = std.testing.allocator;
-    const DropTarget = @import("DropTarget.zig");
     const u = std.unicode.utf8ToUtf16LeStringLiteral;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -20252,11 +20268,10 @@ var test_drop_frees: ?*Surface = null;
 fn testDropRegistered() !void {
     try std.testing.expect(win32.ImmDisableIME(0).toBool());
     const alloc = std.testing.allocator;
-    const DropTarget = @import("DropTarget.zig");
     const u = std.unicode.utf8ToUtf16LeStringLiteral;
     // OLE outlives every window, as in `App.terminate`.
-    try std.testing.expect(win32.OleInitialize(null) >= 0);
-    defer win32.OleUninitialize();
+    var ole = false;
+    defer if (ole) win32.OleUninitialize();
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
     var app: App = undefined;
@@ -20264,16 +20279,25 @@ fn testDropRegistered() !void {
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    app.ole_initialized = true;
 
     // DRAGDROP_E_NOTREGISTERED and DRAGDROP_E_ALREADYREGISTERED (winerror.h).
     const not_registered: win32.HRESULT = @bitCast(@as(u32, 0x80040100));
     const already_registered: win32.HRESULT = @bitCast(@as(u32, 0x80040101));
 
-    // Each terminal is given one as it is made (`testPane`, as
-    // `Surface.create`, whose own call the txd scenario shows).
+    // A terminal made before OLE starts is given one as it does; without
+    // COM it does not start.
     const window = try testFrame(&app);
     const a = try testPane(&app, window);
+    try std.testing.expect(a.drop_target == null);
+    app.startOle();
+    try std.testing.expect(!app.ole_initialized and a.drop_target == null);
+    app.com_initialized = true;
+    app.startOle();
+    ole = app.ole_initialized;
+    try std.testing.expect(ole);
+
+    // Each later one is given one as it is made (`testPane`, as
+    // `Surface.create`, whose own call the txd scenario shows).
     const b = try testPane(&app, window);
     const target = a.drop_target orelse return error.TestUnexpectedResult;
     try std.testing.expect(target.surface == a);
