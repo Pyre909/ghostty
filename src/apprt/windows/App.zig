@@ -28833,10 +28833,24 @@ test "win32: an offered update installs its package with msiexec, or opens its r
     app.window_theme_override = .dark;
     SystemColors.forget();
     defer SystemColors.forget();
-    for ([_]struct { *const fn (win32.HWND) anyerror!void, bool, [:0]const u16, usize }{
-        .{ &TestQuestion.last, true, W("Install"), 0 },
-        .{ &TestQuestion.first, true, W("Install"), 1 },
-        .{ &TestQuestion.first, false, W("Open Release Page"), 0 },
+    const link = struct {
+        /// The notes read, and then Later.
+        fn read(dialog: win32.HWND) !void {
+            var heading: [64:0]u16 = undefined;
+            _ = win32.GetWindowTextW(win32.GetDlgItem(dialog, MessageDialog.heading_id).?, &heading, heading.len + 1);
+            try TestQuestion.says(&heading, W("An update is available"));
+            try std.testing.expectEqual(null, Updater.test_opened);
+            _ = win32.SendMessageW(win32.GetDlgItem(dialog, MessageDialog.link_id).?, TestQuestion.BM_CLICK, 0, 0);
+            try std.testing.expect(Updater.test_opened != null);
+            try TestQuestion.last(dialog);
+        }
+    };
+    for ([_]struct { *const fn (win32.HWND) anyerror!void, bool, [:0]const u16, usize, bool }{
+        .{ &TestQuestion.last, true, W("Install"), 0, false },
+        .{ &TestQuestion.first, true, W("Install"), 1, false },
+        .{ &TestQuestion.enter, true, W("Install"), 1, false },
+        .{ &link.read, true, W("Install"), 0, true },
+        .{ &TestQuestion.first, false, W("Open Release Page"), 0, true },
     }) |case| {
         app.updater.installed = case[1];
         Updater.test_opened = null;
@@ -28851,7 +28865,8 @@ test "win32: an offered update installs its package with msiexec, or opens its r
         try TestQuestion.says(&TestQuestion.labels[1], W("Later"));
         try std.testing.expect(std.mem.indexOf(u16, std.mem.sliceTo(&TestQuestion.text, 0), W("999.0.0")) != null);
         try std.testing.expectEqual(installs + case[3], TestOffer.installs);
-        try std.testing.expectEqual(!case[1], Updater.test_opened != null);
+        try std.testing.expectEqual(case[4], Updater.test_opened != null);
+        if (Updater.test_opened) |url| try std.testing.expectEqualStrings(notes, url);
     }
     try std.testing.expectEqual(offers + 3, TestOffer.offers);
 }
