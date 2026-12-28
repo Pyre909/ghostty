@@ -1089,8 +1089,9 @@ test "win32: a control's layer that fails goes, for good unless its device is lo
 
 test "win32: a layer's line lies on GDI's pixels, with round ends" {
     // Straight ones cover the rows and columns GDI's pen does, whole, and
-    // nothing beside them; a slanted one covers its two ends, and its
-    // corners are not left open, as two lines that share an end are drawn.
+    // nothing beside them, and end in half a circle; a slanted one covers
+    // its two ends, and its corners are not left open, as two lines that
+    // share an end are drawn.
     const testing = std.testing;
     const hwnd = try testHwnd();
     defer _ = win32.DestroyWindow(hwnd);
@@ -1135,6 +1136,17 @@ test "win32: a layer's line lies on GDI's pixels, with round ends" {
         for (50..70) |x| try testing.expectEqual(win32.GetPixel(mem, @intCast(x), 20), TestPicture.at(x, 20) & 0xFF_FFFF);
         for ([_][2]usize{ .{ 75, 10 }, .{ 80, 15 }, .{ 85, 20 }, .{ 80, 25 }, .{ 75, 30 } }) |at| {
             try testing.expect(TestPicture.at(at[0], at[1]) & 0xFF > 0x60);
+        }
+
+        // At each end, the outermost corner pixel of the box round the
+        // line is covered in part: a flat end leaves it black, and a square
+        // one covers it whole. A line 1 wide covers its one pixel there
+        // whole, and a flat end half of it.
+        const n: usize = @intCast(width);
+        for ([_]usize{ 10 - n / 2, 40 + (n - 1) / 2 }) |x| {
+            const got = TestPicture.at(x, 20 - n / 2) & 0xFF;
+            errdefer std.debug.print("an end of a line {d} wide at {d}: {d} of 255\n", .{ width, x, got });
+            try testing.expect(if (n == 1) got > 0xC0 else got > 0x40 and got < 0xC0);
         }
     }
 }
