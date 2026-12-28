@@ -41,6 +41,7 @@ const Overlays = @import("Overlays.zig");
 const Dividers = @import("Dividers.zig");
 const ScrollBar = @import("ScrollBar.zig");
 const TitleDialog = @import("TitleDialog.zig");
+const ClipboardDialog = @import("ClipboardDialog.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
 const RenderWindow = @import("RenderWindow.zig");
@@ -4418,19 +4419,18 @@ pub fn applyTheme(self: *Window) void {
             if (!recolor) return;
         } else self.dark_frame = dark;
     }
-    // And its title prompt's and Kitty clipboard prompt's title bars, if
-    // they are open.
-    TitleDialog.setDark(self, dark);
-    if (self.clipboard_prompt) |prompt| TitleDialog.darkTitleBar(prompt, dark);
     self.invalidateControls();
 }
 
 /// Every control of the frame is drawn again, its palette and its tab
-/// overview too, as a colour they are drawn in changed.
+/// overview too, and its title prompt and Kitty clipboard prompt, if they
+/// are open, as a colour they are drawn in changed.
 pub fn invalidateControls(self: *Window) void {
     self.invalidateChrome();
     CommandPalette.invalidate(self);
     TabOverview.invalidate(self);
+    TitleDialog.followWindow(self);
+    if (self.clipboard_prompt) |prompt| ClipboardDialog.followWindow(prompt);
 }
 
 /// For tests: how many times a frame's child windows were drawn again

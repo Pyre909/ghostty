@@ -42,6 +42,7 @@ const win32 = @import("win32.zig");
 const App = @import("App.zig").App;
 const unsafeCodepoint = @import("App.zig").unsafeCodepoint;
 const TitleDialog = @import("TitleDialog.zig");
+const DialogLook = @import("DialogLook.zig");
 const Window = @import("Window.zig");
 const clipboard = @import("clipboard.zig");
 
@@ -94,11 +95,10 @@ pub var test_alloc: if (builtin.is_test) ?Allocator else void = if (builtin.is_t
 
 /// Ask whether the Kitty clipboard request `state` may go ahead, from the
 /// terminal `hwnd` in `window`, showing what it would read, `read`, or
-/// write. The title bar takes the window's mode and follows it while the
-/// dialog is open (`Window.clipboard_prompt`), as the title prompt's does
-/// (`TitleDialog.setDark`). Deny if the dialog cannot be made, or if a
-/// write has more parts than it holds (`writeParts`), each logged: the
-/// program is told it was refused.
+/// write. It takes the window's mode and follows it while it is open
+/// (`Window.clipboard_prompt`), as the title prompt does. Deny if the
+/// dialog cannot be made, or if a write has more parts than it holds
+/// (`writeParts`), each logged: the program is told it was refused.
 pub fn ask(
     app: *App,
     hwnd: ?win32.HWND,
@@ -134,6 +134,7 @@ pub fn ask(
         else => unreachable,
     };
     defer self.forgetPicture();
+    defer self.look.deinit();
 
     var template_buf: [template_capacity]u16 align(4) = undefined;
     var items: [max_items]Item = undefined;
@@ -197,9 +198,9 @@ const Dialog = struct {
     request: apprt.ClipboardRequestType,
     parts: []const Content,
     can_remember: bool,
-    /// The window of the terminal that asked, whose mode the title bar
-    /// takes.
+    /// The window of the terminal that asked, whose mode the dialog takes.
     window: *Window,
+    look: DialogLook = .{},
     /// The picture of the part shown, while it is one.
     picture: ?clipboard.Picture = null,
     answer: Answer = .deny,
@@ -369,11 +370,11 @@ const Dialog = struct {
         return n;
     }
 
-    /// WM_INITDIALOG: the title bar's mode, the place over the owner, the
+    /// WM_INITDIALOG: the window's mode, the place over the owner, the
     /// parts, what a write leaves out, and the first part shown, with the
     /// keyboard focus on Deny.
     fn init(self: *Dialog, hwnd: win32.HWND) void {
-        TitleDialog.darkTitleBar(hwnd, self.window.dark_frame);
+        self.look.apply(hwnd, self.window.dark_frame);
         self.window.clipboard_prompt = hwnd;
         if (win32.GetWindow(hwnd, win32.GW_OWNER)) |owner| TitleDialog.placeOverOwner(hwnd, owner);
         // GTK's heading and buttons. The box's words are this dialog's
@@ -516,7 +517,8 @@ const Dialog = struct {
     /// The stretch mode and brush origin it sets are put back, as
     /// WM_DRAWITEM asks that the control's DC be left in its default state.
     fn draw(self: *const Dialog, item: *const win32.DRAWITEMSTRUCT) void {
-        if (win32.GetSysColorBrush(win32.COLOR_BTNFACE)) |face| _ = win32.FillRect(item.hDC, &item.rcItem, face);
+        const face = if (self.look.dark) self.look.ground else win32.GetSysColorBrush(win32.COLOR_BTNFACE);
+        if (face) |f| _ = win32.FillRect(item.hDC, &item.rcItem, f);
         const p = self.picture orelse return;
         const at = fit(item.rcItem, p.width, p.height);
         const saved = win32.SaveDC(item.hDC);
@@ -619,8 +621,18 @@ fn dialogProc(
             self.draw(item);
             return 1;
         },
-        else => return 0,
+        else => {
+            const self = dialogOf(hwnd) orelse return 0;
+            return self.look.color(msg, wparam) orelse 0;
+        },
     }
+}
+
+/// Give the open prompt `hwnd` its window's mode again, as it changed
+/// (`Window.invalidateControls`).
+pub fn followWindow(hwnd: win32.HWND) void {
+    const self = dialogOf(hwnd) orelse return;
+    self.look.apply(hwnd, self.window.dark_frame);
 }
 
 fn dialogOf(hwnd: win32.HWND) ?*Dialog {

@@ -59,6 +59,7 @@ const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const Tab = @import("Tab.zig");
 const TabOverview = @import("TabOverview.zig");
+const DialogLook = @import("DialogLook.zig");
 const App = @import("App.zig").App;
 const label = @import("dialog.zig").label;
 const i18n = @import("../../os/main.zig").i18n;
@@ -88,6 +89,7 @@ pub const Prompt = struct {
     tab: ?*Tab = null,
     /// Disabled by `App.beginPrompt`, for `App.endPrompt` to enable again.
     prompt_disabled: bool = false,
+    look: DialogLook = .{},
 };
 
 /// The field's control id.
@@ -175,7 +177,7 @@ pub fn open(surface: *Surface, target: Target) bool {
         } else |err| log.warn("cannot show the title in the prompt err={}", .{err});
         _ = win32.SendMessageW(e, win32.EM_SETSEL, 0, -1);
     }
-    setDark(window, window.dark_frame);
+    followWindow(window);
 
     // Disabled after the dialog exists and before it shows, the order
     // DialogBox keeps, so that the activation goes from the frame straight
@@ -241,6 +243,7 @@ pub fn close(window: *Window) void {
 
 /// Forget `window`'s open prompt and let go of its frame (`close`).
 fn release(window: *Window) void {
+    window.title_prompt.look.deinit();
     window.title_prompt = .{};
     if (window.app.prompt_depth > 0) {
         window.prompt_disabled = true;
@@ -355,26 +358,12 @@ fn fieldText(alloc: std.mem.Allocator, hwnd: win32.HWND) ![:0]u8 {
     return editText(alloc, edit);
 }
 
-/// Give the prompt's title bar the frame's mode (`Window.applyTheme`): the
-/// dialog follows `window-theme` as the frames do.
-pub fn setDark(window: *Window, dark: bool) void {
+/// Give the prompt its frame's mode, as it opens and when the mode changes
+/// (`Window.invalidateControls`): it follows `window-theme` as the frames
+/// do.
+pub fn followWindow(window: *Window) void {
     const hwnd = window.title_prompt.hwnd orelse return;
-    darkTitleBar(hwnd, dark);
-}
-
-/// Give a dialog's title bar the frames' mode, dark or not. Its body stays
-/// light, as MessageBoxW's does; only undocumented APIs change that.
-pub fn darkTitleBar(hwnd: win32.HWND, dark: bool) void {
-    const value: win32.BOOL = if (dark) .TRUE else .FALSE;
-    const hr = win32.DwmSetWindowAttribute(
-        hwnd,
-        win32.DWMWA_USE_IMMERSIVE_DARK_MODE,
-        &value,
-        @sizeOf(win32.BOOL),
-    );
-    if (hr < 0) {
-        log.warn("cannot set a dialog's mode dark={} hr=0x{x}", .{ dark, @as(u32, @bitCast(hr)) });
-    }
+    window.title_prompt.look.apply(hwnd, window.dark_frame);
 }
 
 /// Centre the dialog over its frame, kept inside the work area of the
@@ -451,7 +440,10 @@ fn dialogProc(
             if (window.title_prompt.hwnd == hwnd) release(window);
             return 0;
         },
-        else => return 0,
+        else => {
+            const window = windowOf(hwnd) orelse return 0;
+            return window.title_prompt.look.color(msg, wparam) orelse 0;
+        },
     }
 }
 

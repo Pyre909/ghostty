@@ -178,6 +178,7 @@ pub const WS_EX_TRANSPARENT: DWORD = 0x00000020;
 /// Not in the taskbar or in the Alt+Tab switcher.
 /// https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles
 pub const WS_EX_TOOLWINDOW: DWORD = 0x00000080;
+pub const WS_EX_CLIENTEDGE: DWORD = 0x00000200;
 /// A layered window, which SetLayeredWindowAttributes can make
 /// translucent.
 /// https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles
@@ -274,6 +275,11 @@ pub const WM_NCCREATE: UINT = 0x0081;
 pub const WM_NCDESTROY: UINT = 0x0082;
 /// Sent as a window's caption is drawn active (wParam TRUE) or inactive.
 pub const WM_NCACTIVATE: UINT = 0x0086;
+pub const WM_GETDLGCODE: UINT = 0x0087;
+/// WM_GETDLGCODE's answer from a button of any kind.
+pub const DLGC_BUTTON: LRESULT = 0x2000;
+/// And from a field.
+pub const DLGC_HASSETSEL: LRESULT = 0x0008;
 pub const WM_KEYFIRST: UINT = 0x0100;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_KEYUP: UINT = 0x0101;
@@ -1936,6 +1942,17 @@ pub const CB_ADDSTRING: UINT = 0x0143;
 pub const CB_GETCOUNT: UINT = 0x0146;
 pub const CB_GETCURSEL: UINT = 0x0147;
 pub const CB_SETCURSEL: UINT = 0x014E;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-comboboxinfo
+pub const COMBOBOXINFO = extern struct {
+    cbSize: DWORD,
+    rcItem: RECT,
+    rcButton: RECT,
+    stateButton: DWORD,
+    hwndCombo: ?HWND,
+    hwndItem: ?HWND,
+    hwndList: ?HWND,
+};
+pub extern "user32" fn GetComboBoxInfo(combo: HWND, info: *COMBOBOXINFO) callconv(.winapi) BOOL;
 /// WM_COMMAND's notification: the combo box's selection changed.
 pub const CBN_SELCHANGE: u16 = 1;
 /// https://learn.microsoft.com/en-us/windows/win32/controls/edit-control-styles
@@ -1950,6 +1967,7 @@ pub const SS_OWNERDRAW: DWORD = 0x000D;
 pub const SS_ENDELLIPSIS: DWORD = 0x4000;
 /// https://learn.microsoft.com/en-us/windows/win32/controls/button-styles
 pub const BS_AUTOCHECKBOX: DWORD = 0x0003;
+pub const BS_TYPEMASK: DWORD = 0x000F;
 pub const BM_GETCHECK: UINT = 0x00F0;
 pub const BM_SETCHECK: UINT = 0x00F1;
 /// BM_GETCHECK's answer for a checked box, and BM_SETCHECK's to check it.
@@ -1970,6 +1988,9 @@ pub const WM_SETREDRAW: UINT = 0x000B;
 pub const WM_DRAWITEM: UINT = 0x002B;
 pub const WM_MEASUREITEM: UINT = 0x002C;
 pub const WM_CTLCOLORLISTBOX: UINT = 0x0134;
+pub const WM_CTLCOLORBTN: UINT = 0x0135;
+pub const WM_CTLCOLORDLG: UINT = 0x0136;
+pub const WM_CTLCOLORSTATIC: UINT = 0x0138;
 /// WM_ACTIVATE's low word of wParam when the window is deactivated.
 pub const WA_INACTIVE: u16 = 0;
 /// WM_ACTIVATE's wParam when the window is activated other than by a
@@ -2033,6 +2054,19 @@ pub const MEASUREITEMSTRUCT = extern struct {
 /// (`CommandPalette.applyListTheme`).
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-setwindowtheme
 pub extern "uxtheme" fn SetWindowTheme(hwnd: HWND, sub_app_name: ?LPCWSTR, sub_id_list: ?LPCWSTR) callconv(.winapi) HRESULT;
+pub const HTHEME = *opaque {};
+/// The visual style's part and state for a check box that is not checked,
+/// and the colour of a part's text (vssym32.h).
+/// https://learn.microsoft.com/en-us/windows/win32/controls/parts-and-states
+pub const BP_CHECKBOX: c_int = 3;
+pub const CBS_UNCHECKEDNORMAL: c_int = 1;
+pub const TMT_TEXTCOLOR: c_int = 3803;
+/// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-openthemedata
+pub extern "uxtheme" fn OpenThemeData(hwnd: ?HWND, classes: LPCWSTR) callconv(.winapi) ?HTHEME;
+/// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-closethemedata
+pub extern "uxtheme" fn CloseThemeData(theme: HTHEME) callconv(.winapi) HRESULT;
+/// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-getthemecolor
+pub extern "uxtheme" fn GetThemeColor(theme: HTHEME, part: c_int, state: c_int, prop: c_int, color: *COLORREF) callconv(.winapi) HRESULT;
 
 // Buffered painting: GDI drawn into a 32-bit buffer whose alpha can be
 // set before it is copied to the window, as GDI alone writes alpha 0

@@ -19493,6 +19493,211 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
     }
 }
 
+test "win32: a prompt's body follows its window's mode" {
+    // Windows draws a dialog light under a dark title bar too, unless it
+    // answers for its colours, and its controls by classes of their own.
+    const alloc = std.testing.allocator;
+    const clipboard = @import("clipboard.zig");
+    const ClipboardDialog = @import("ClipboardDialog.zig");
+    const DialogLook = @import("DialogLook.zig");
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{pane});
+    window.tab().focused = pane;
+    const saved = try clipboard.TestSaved.save(pane.hwnd);
+    defer saved.restore(pane.hwnd);
+    TestKittyCore.reset();
+    TestKittyCore.ask = true;
+    Surface.test_clipboard_core = &TestKittyCore.complete;
+    defer Surface.test_clipboard_core = null;
+    Surface.test_clipboard_deny = &TestKittyCore.deny;
+    defer Surface.test_clipboard_deny = null;
+    TestKittyPrompt.reset(pane.hwnd);
+    ClipboardDialog.test_run = &TestKittyPrompt.run;
+    defer ClipboardDialog.test_run = null;
+
+    const seen = struct {
+        extern "user32" fn GetClassNameW(win32.HWND, [*]u16, c_int) callconv(.winapi) c_int;
+
+        var frame: *Window = undefined;
+        var failed: ?anyerror = null;
+        /// Whether a check box with no visual style was seen.
+        var remember = false;
+        const white = 0xffffff;
+
+        /// The colour of the text of a part of `control`'s theme.
+        fn themed(control: win32.HWND, comptime part: []const u8) ?win32.COLORREF {
+            const theme = win32.OpenThemeData(control, L(part)) orelse return null;
+            defer _ = win32.CloseThemeData(theme);
+            var color: win32.COLORREF = 0;
+            return if (win32.GetThemeColor(theme, 1, 1, win32.TMT_TEXTCOLOR, &color) < 0) null else color;
+        }
+
+        /// That `control` is in one of the dark classes, by what only that
+        /// one has, or in Windows' own.
+        fn expectClass(control: win32.HWND, want: enum { own, explorer, cfd }) !void {
+            try std.testing.expectEqual(want == .explorer, themed(control, "Button") == white);
+            try std.testing.expectEqual(want == .cfd, themed(control, "Combobox") == white);
+        }
+
+        /// That `control` writes in `ink` on `ground`.
+        fn expectDrawn(control: win32.HWND, ground: win32.COLORREF, ink: win32.COLORREF) !void {
+            // A field of one line does not draw for WM_PRINTCLIENT.
+            const asks = win32.SendMessageW(control, win32.WM_GETDLGCODE, 0, 0) & win32.DLGC_HASSETSEL != 0;
+            const printed = if (asks) try Printed.shownBy(control) else try Printed.of(control);
+            defer printed.deinit();
+            if (!asks) {
+                // A list draws its entries' text on the ground it erased.
+                _ = win32.SendMessageW(control, win32.WM_ERASEBKGND, @intFromPtr(printed.dc), 0);
+                _ = win32.SendMessageW(control, win32.WM_PRINTCLIENT, @intFromPtr(printed.dc), win32.PRF_CLIENT);
+            }
+            var on: i32 = 0;
+            var written = false;
+            var y: i32 = 0;
+            while (y < printed.height) : (y += 1) {
+                var x: i32 = 0;
+                while (x < printed.width) : (x += 1) {
+                    if (printed.at(x, y) == ground) on += 1;
+                    if (printed.at(x, y) == ink) written = true;
+                }
+            }
+            errdefer std.debug.print("on {d} of {d}x{d}, written {}, first {x:0>6}\n", .{ on, printed.width, printed.height, written, printed.at(0, 0) });
+            try std.testing.expect(on * 2 > printed.width * printed.height);
+            try std.testing.expect(written);
+        }
+
+        fn expectBody(dialog: win32.HWND, dark: bool) !void {
+            const colors: SearchBar.Colors = .of(true);
+            const ground = if (dark) colors.bar else win32.GetSysColor(win32.COLOR_BTNFACE);
+            const field = if (dark) colors.field else win32.GetSysColor(win32.COLOR_WINDOW);
+            const ink = if (dark) colors.text else win32.GetSysColor(win32.COLOR_WINDOWTEXT);
+            {
+                const printed = try Printed.of(dialog);
+                defer printed.deinit();
+                _ = win32.SendMessageW(dialog, win32.WM_ERASEBKGND, @intFromPtr(printed.dc), 0);
+                try std.testing.expectEqual(ground, printed.at(0, 0));
+                // A picture's place, drawn over the body's own.
+                if (dialog == frame.clipboard_prompt) {
+                    var item: win32.DRAWITEMSTRUCT = std.mem.zeroes(win32.DRAWITEMSTRUCT);
+                    item.CtlID = ClipboardDialog.id_image;
+                    item.hDC = printed.dc;
+                    item.rcItem = .{ .left = 0, .top = 0, .right = 4, .bottom = 4 };
+                    SearchBar.fill(printed.dc, item.rcItem, 0x123456);
+                    _ = win32.SendMessageW(dialog, win32.WM_DRAWITEM, ClipboardDialog.id_image, @bitCast(@intFromPtr(&item)));
+                    try std.testing.expectEqual(ground, printed.at(0, 0));
+                }
+            }
+            var next = win32.GetWindow(dialog, win32.GW_CHILD);
+            while (next) |control| : (next = win32.GetWindow(control, win32.GW_HWNDNEXT)) {
+                var name: [32]u16 = undefined;
+                var utf8: [64]u8 = undefined;
+                const len: usize = @intCast(GetClassNameW(control, &name, name.len));
+                const class = utf8[0..try std.unicode.utf16LeToUtf8(&utf8, name[0..len])];
+                errdefer std.debug.print("a control of class {s}, dark {}\n", .{ class, dark });
+                const style = win32.GetWindowLongPtrW(control, win32.GWL_STYLE);
+                const ex_style = win32.GetWindowLongPtrW(control, win32.GWL_EXSTYLE);
+
+                if (std.mem.eql(u8, class, "Static")) {
+                    if (style & win32.WS_VISIBLE != 0) try expectDrawn(control, ground, ink);
+                } else if (std.mem.eql(u8, class, "Button") and dark and DialogLook.test_check_text != null and
+                    win32.GetDlgItem(dialog, ClipboardDialog.id_remember) == control)
+                {
+                    // With no visual style, it asks for its text's colour.
+                    try std.testing.expectEqual(null, win32.OpenThemeData(control, L("Button")));
+                    remember = true;
+                } else if (std.mem.eql(u8, class, "Button")) {
+                    try expectClass(control, if (dark) .explorer else .own);
+                } else if (std.mem.eql(u8, class, "ComboBox")) {
+                    try expectClass(control, if (dark) .cfd else .own);
+                    var info: win32.COMBOBOXINFO = std.mem.zeroes(win32.COMBOBOXINFO);
+                    info.cbSize = @sizeOf(win32.COMBOBOXINFO);
+                    try std.testing.expect(win32.GetComboBoxInfo(control, &info).toBool());
+                    try expectClass(info.hwndList.?, if (dark) .explorer else .own);
+                    try expectDrawn(info.hwndList.?, field, ink);
+                } else {
+                    // The title's field, or the preview, which is only read.
+                    try expectClass(control, if (dark) .explorer else .own);
+                    try std.testing.expectEqual(dark, style & win32.WS_BORDER != 0);
+                    try std.testing.expectEqual(!dark, ex_style & win32.WS_EX_CLIENTEDGE != 0);
+                    try expectDrawn(control, if (style & win32.ES_READONLY != 0) ground else field, ink);
+                }
+            }
+        }
+
+        /// `dialog` as the window's mode and the contrast theme change
+        /// while it is open. Under a contrast theme it is Windows' own.
+        fn expectFollows(dialog: win32.HWND) !void {
+            const steps = [_]struct { dark: bool, contrast: ?SystemColors.Contrast }{
+                .{ .dark = false, .contrast = null },
+                .{ .dark = true, .contrast = null },
+                .{ .dark = true, .contrast = SystemColors.test_contrasts[0] },
+                .{ .dark = true, .contrast = null },
+                .{ .dark = false, .contrast = null },
+                .{ .dark = true, .contrast = null },
+            };
+            for (steps, 0..) |step, i| {
+                errdefer std.debug.print("step {d}\n", .{i});
+                frame.app.window_theme_override = if (step.dark) .dark else .light;
+                frame.applyTheme();
+                SystemColors.test_contrast = step.contrast;
+                _ = win32.SendMessageW(frame.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+                try expectBody(dialog, step.dark and step.contrast == null);
+            }
+        }
+
+        fn both() !void {
+            _ = win32.ShowWindow(frame.clipboard_prompt.?, win32.SW_SHOWNOACTIVATE);
+            // As it opened, in the mode the title's prompt left.
+            try expectBody(frame.clipboard_prompt.?, true);
+            try expectFollows(frame.clipboard_prompt.?);
+            // Where the visual style has black text for a check box.
+            try std.testing.expect(!remember);
+            DialogLook.test_check_text = 0;
+            defer DialogLook.test_check_text = null;
+            try expectFollows(frame.clipboard_prompt.?);
+            try std.testing.expect(remember);
+        }
+
+        fn during() void {
+            both() catch |err| {
+                failed = err;
+            };
+        }
+    };
+    seen.frame = window;
+    // The prompt shows with its window, and only then draws its field.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    const title = try testPrompt(&app, pane, .surface);
+    _ = win32.SetWindowTextW(try testField(title), L("A title"));
+    try seen.expectFollows(title);
+    TitleDialog.close(window);
+    const again = try testPrompt(&app, pane, .surface);
+    _ = win32.SetWindowTextW(try testField(again), L("A title"));
+    try seen.expectBody(again, true);
+    TitleDialog.close(window);
+
+    TestKittyPrompt.during = &seen.during;
+    const req = try testKittyWriteOf(alloc, .standard, &.{
+        .{ .mime = "text/plain", .data = "one\ntwo\nthree" },
+        .{ .mime = "application/x-a", .data = "abcdefgh" },
+    });
+    req.pw = "secret";
+    req.name = "a program";
+    try std.testing.expectEqual(.started, try pane.clipboardRequest(.standard, .{ .kitty_write = req }));
+    if (seen.failed) |err| return err;
+}
+
 test "win32: a new configuration re-themes every title bar" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
@@ -37440,7 +37645,10 @@ const Printed = struct {
         errdefer _ = win32.DeleteDC(dc);
         const bitmap = win32.CreateCompatibleBitmap(screen, client.right, client.bottom) orelse return error.TestUnexpectedResult;
         const old = win32.SelectObject(dc, bitmap);
+        // A field of several lines leaves its clipping in the DC.
+        const saved = win32.SaveDC(dc);
         _ = win32.SendMessageW(hwnd, win32.WM_PRINTCLIENT, @intFromPtr(dc), win32.PRF_CLIENT);
+        _ = win32.RestoreDC(dc, saved);
         return .{ .dc = dc, .bitmap = bitmap, .old = old, .width = client.right, .height = client.bottom };
     }
 
