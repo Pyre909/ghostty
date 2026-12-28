@@ -928,7 +928,7 @@ pub const Look = struct {
     /// (`SystemColors.on`).
     pub fn ofContrast(c: SystemColors.Contrast) Look {
         return .{
-            .dark = !isLight(c.window),
+            .dark = !SystemColors.isLight(c.window),
             .back = c.window,
             .border = c.text,
             .text = c.text,
@@ -943,13 +943,13 @@ pub const Look = struct {
     pub fn of(background: win32.COLORREF, accent: SystemColors.Accent) Look {
         const white = win32.rgb(0xff, 0xff, 0xff);
         const black = win32.rgb(0, 0, 0);
-        const dark = !isLight(background);
+        const dark = !SystemColors.isLight(background);
         // Lifted towards white, or darkened, unless that crosses the line
         // between light and dark, as it does for a background near it:
         // then the other way, so the back stays on the side the text was
         // chosen for, as macOS's tint keeps its material's luminance.
         const lifted = if (dark) lerp(background, white, 80) else lerp(background, black, 30);
-        const back = if (isLight(lifted) != dark)
+        const back = if (SystemColors.isLight(lifted) != dark)
             lifted
         else if (dark)
             lerp(background, black, 30)
@@ -968,17 +968,6 @@ pub const Look = struct {
         };
     }
 };
-
-/// Whether `c` is light, by the measure macOS and GTK take of a terminal
-/// background's luminance (`RGB.perceivedLuminance`).
-pub fn isLight(c: win32.COLORREF) bool {
-    const bg: terminal.color.RGB = .{
-        .r = @truncate(c),
-        .g = @truncate(c >> 8),
-        .b = @truncate(c >> 16),
-    };
-    return bg.perceivedLuminance() > 0.5;
-}
 
 /// The DPI `window`'s palette is measured and drawn at: its frame's, at
 /// which its fonts were made (`Palette.applyFont`). Not the palette's own
@@ -2515,15 +2504,6 @@ test "win32: the command palette's field, divider and list, and a row's parts" {
 test "win32: the command palette's colours follow its terminal's background" {
     const white = win32.rgb(0xff, 0xff, 0xff);
     const black = win32.rgb(0, 0, 0);
-    // macOS's measure: Ghostty's default background is dark, a pale one
-    // light, and mid-grey on either side of a half.
-    try testing.expect(!isLight(win32.rgb(0x28, 0x2c, 0x34)));
-    try testing.expect(isLight(win32.rgb(0xfd, 0xf6, 0xe3)));
-    try testing.expect(isLight(win32.rgb(0x80, 0x80, 0x80)));
-    try testing.expect(!isLight(win32.rgb(0x7f, 0x7f, 0x7f)));
-    // Green weighs most, blue least.
-    try testing.expect(isLight(win32.rgb(0, 0xdb, 0)));
-    try testing.expect(!isLight(win32.rgb(0, 0, 0xff)));
     try testing.expectEqual(black, lerp(black, white, 0));
     try testing.expectEqual(white, lerp(black, white, 1000));
     try testing.expectEqual(win32.rgb(0x80, 0x80, 0x80), lerp(black, white, 500));
@@ -2534,12 +2514,12 @@ test "win32: the command palette's colours follow its terminal's background" {
     const accent = SystemColors.test_default;
     for ([_]win32.COLORREF{ black, win32.rgb(0x28, 0x2c, 0x34), white, win32.rgb(0xfd, 0xf6, 0xe3) }) |bg| {
         const look = Look.of(bg, accent);
-        try testing.expectEqual(!isLight(bg), look.dark);
+        try testing.expectEqual(!SystemColors.isLight(bg), look.dark);
         // Lifted off the terminal, the border further, the text readable
         // on it: lighter on a dark one, darker on a light one.
         try testing.expect(look.back != bg);
-        try testing.expectEqual(look.dark, !isLight(look.back));
-        try testing.expectEqual(look.dark, isLight(look.text));
+        try testing.expectEqual(look.dark, !SystemColors.isLight(look.back));
+        try testing.expectEqual(look.dark, SystemColors.isLight(look.text));
         try testing.expect(distance(look.border, bg) > distance(look.back, bg));
         // The selection's tint, and the hover's, set apart from the back;
         // a match's letters, from the selection's tint and the text.
@@ -2556,8 +2536,8 @@ test "win32: the command palette's colours follow its terminal's background" {
         const bg = win32.rgb(c -| tint[0], c -| tint[1], c -| tint[2]);
         const look = Look.of(bg, accent);
         try testing.expect(look.back != bg);
-        try testing.expectEqual(look.dark, !isLight(look.back));
-        try testing.expectEqual(look.dark, isLight(look.text));
+        try testing.expectEqual(look.dark, !SystemColors.isLight(look.back));
+        try testing.expectEqual(look.dark, SystemColors.isLight(look.text));
     };
 }
 

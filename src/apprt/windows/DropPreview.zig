@@ -88,7 +88,7 @@ pub const Preview = struct {
         _ = dpi;
         _ = dark;
         _ = font;
-        SearchBar.fill(hdc, client, SystemColors.accent().on(!CommandPalette.isLight(background)).fill);
+        SearchBar.fill(hdc, client, SystemColors.accent().on(!SystemColors.isLight(background)).fill);
     }
 };
 

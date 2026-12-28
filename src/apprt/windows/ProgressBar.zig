@@ -128,7 +128,7 @@ pub const Bar = struct {
         return switch (self.progress.state) {
             .@"error" => red,
             .paused => orange,
-            .none, .normal, .indeterminate => SystemColors.accent().on(!CommandPalette.isLight(background)).fill,
+            .none, .normal, .indeterminate => SystemColors.accent().on(!SystemColors.isLight(background)).fill,
         };
     }
 

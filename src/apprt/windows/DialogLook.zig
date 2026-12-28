@@ -101,10 +101,7 @@ fn isCheckBox(control: win32.HWND) bool {
 /// and then in the colour the dialog gives (`color`).
 /// https://github.com/wxWidgets/wxWidgets/blob/083d5055dde8f8c098bfe93e07b961534952bf4b/src/msw/darkmode.cpp
 fn darkCheckBox(control: win32.HWND) void {
-    if (themedText(control)) |ink| {
-        const light = 0x808080;
-        if (ink & light == light) return;
-    }
+    if (themedText(control)) |ink| if (SystemColors.isLight(ink)) return;
     const none = L("");
     const hr = win32.SetWindowTheme(control, none, none);
     if (hr < 0) log.warn("cannot take a check box's theme off hr=0x{x}", .{@as(u32, @bitCast(hr))});

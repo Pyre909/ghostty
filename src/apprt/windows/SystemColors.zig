@@ -32,6 +32,7 @@ const windows = std.os.windows;
 
 const win32 = @import("win32.zig");
 const com = @import("../../os/com.zig");
+const terminal = @import("../../terminal/main.zig");
 
 const HRESULT = win32.HRESULT;
 const GUID = windows.GUID;
@@ -144,6 +145,17 @@ pub const test_contrasts = [_]Contrast{ .{
     .highlight = win32.rgb(0x00, 0x00, 0x80),
     .highlight_text = win32.rgb(0x00, 0xe0, 0x60),
 } };
+
+/// Whether `c` is light, by the measure macOS and GTK take of a terminal
+/// background's luminance (`RGB.perceivedLuminance`).
+pub fn isLight(c: win32.COLORREF) bool {
+    const bg: terminal.color.RGB = .{
+        .r = @truncate(c),
+        .g = @truncate(c >> 8),
+        .b = @truncate(c >> 16),
+    };
+    return bg.perceivedLuminance() > 0.5;
+}
 
 /// The contrast theme's colours while one is on; else null.
 pub fn contrast() ?Contrast {
@@ -383,6 +395,19 @@ test "win32: the contrast theme is asked for" {
     const got = askContrast();
     try std.testing.expectEqual(on_now, got != null);
     if (got) |c| try std.testing.expectEqual(win32.GetSysColor(win32.COLOR_HIGHLIGHTTEXT), c.highlight_text);
+}
+
+test "win32: a colour is light or dark as macOS and GTK say" {
+    const testing = std.testing;
+    // Ghostty's default background is dark, a pale one
+    // light, and mid-gray on either side of a half.
+    try testing.expect(!isLight(win32.rgb(0x28, 0x2c, 0x34)));
+    try testing.expect(isLight(win32.rgb(0xfd, 0xf6, 0xe3)));
+    try testing.expect(isLight(win32.rgb(0x80, 0x80, 0x80)));
+    try testing.expect(!isLight(win32.rgb(0x7f, 0x7f, 0x7f)));
+    // Green weighs most, blue least.
+    try testing.expect(isLight(win32.rgb(0, 0xdb, 0)));
+    try testing.expect(!isLight(win32.rgb(0, 0, 0xff)));
 }
 
 test "win32: no colour of the tests' contrast themes passes for another" {
