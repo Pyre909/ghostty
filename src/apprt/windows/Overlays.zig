@@ -341,14 +341,15 @@ fn isRound(comptime class: []const u8) bool {
     @compileError("no overlay's class: " ++ class);
 }
 
-/// An overlay could not be given its pixels, as GetLastError says: said
-/// once, and it and all others with round corners are square from now on,
-/// layered as other chrome is (`Transparency.chromeAgain`) and drawn by GDI.
-fn allSquare(app: *App) void {
-    const err = win32.GetLastError();
+/// An overlay could not be given its pixels, for `err`, or does not stay
+/// layered for them (null): said once, and it and all others with round
+/// corners are square from now on, layered as other chrome is
+/// (`Transparency.chromeAgain`) and drawn by GDI.
+fn allSquare(app: *App, err: ?@TypeOf(win32.GetLastError())) void {
     if (square) return;
     square = true;
-    log.warn("a terminal's labels have square corners: one could not be given its pixels err={}", .{err});
+    const why = "a terminal's labels have square corners: one ";
+    if (err) |e| log.warn(why ++ "could not be given its pixels err={}", .{e}) else log.warn(why ++ "does not stay layered", .{});
     for (app.surfaces.items) |surface| {
         inline for (stack) |name| {
             const o = &@field(surface.overlays, name);
@@ -416,7 +417,7 @@ pub fn place(surface: *Surface) void {
                 } else {
                     // Nothing, not what it showed last, until it is painted.
                     if (comptime @hasDecl(@TypeOf(o.*), "corners")) {
-                        if (!square and !SearchBar.visibleStyle(hwnd) and !Transparency.layerForPixels(hwnd)) allSquare(surface.app);
+                        if (!square and !SearchBar.visibleStyle(hwnd) and !Transparency.layerForPixels(hwnd)) allSquare(surface.app, null);
                     }
                     const moved = put(window, hwnd, under, at);
                     if (moved or p.redraw) _ = win32.InvalidateRect(hwnd, null, .FALSE);
@@ -667,7 +668,7 @@ fn give(surface: *Surface, hwnd: win32.HWND) bool {
             const line = lookOf(o, colors, background).line;
             Dib.roundOff(dib.pixels, @intCast(client.right), lineOf(dpi), line, o.corners(dpi));
             if (Transparency.setPixels(hwnd, dc, .{ .cx = client.right, .cy = client.bottom })) return true;
-            allSquare(surface.app);
+            allSquare(surface.app, win32.GetLastError());
             return false;
         };
     }
