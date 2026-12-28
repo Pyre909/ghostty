@@ -1089,7 +1089,7 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, c
     if (made) if (bar.editor.edit) |edit| {
         _ = Transparency.layer(edit);
     };
-    draw(window, hwnd, .{ .layer = .{ .painter = painter, .formats = formats } }, client, colors);
+    draw(window, hwnd, .{ .layer = .{ .painter = painter, .formats = formats } }, colors);
     painter.end() catch |err| return refused(app, err);
 
     // What the window paints itself shows where the layer is clear, and
@@ -1169,7 +1169,8 @@ fn drawGdi(window: *Window, hwnd: win32.HWND, mem: win32.HDC, client: RECT, colo
         _ = win32.SelectObject(mem, f);
     };
     _ = win32.SetBkMode(mem, win32.TRANSPARENT);
-    draw(window, hwnd, .{ .gdi = .{ .hdc = mem, .glyph_font = window.bar.glyphFont() } }, client, colors);
+    fillGdi(mem, client, colors.bar);
+    draw(window, hwnd, .{ .gdi = .{ .hdc = mem, .glyph_font = window.bar.glyphFont() } }, colors);
 }
 
 /// What the bar is drawn on: its layer, or a DC with GDI, which has the
@@ -1250,11 +1251,10 @@ const Canvas = union(enum) {
     }
 };
 
-/// Draw the bar on `canvas`, over its whole client area, `client`: its
-/// background, the tabs, the dragged one last, and the "+" button.
-fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, client: RECT, colors: Colors) void {
+/// Draw the bar on `canvas`, which has nothing but its background yet: the
+/// tabs, the dragged one last, and the "+" button.
+fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors) void {
     const l = layoutOf(window, hwnd);
-    canvas.erase(client, colors.bar);
 
     // A dragged tab is drawn last, over the others, under the pointer;
     // nothing is highlighted meanwhile.
