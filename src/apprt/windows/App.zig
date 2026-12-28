@@ -26505,6 +26505,12 @@ const TitledSeen = struct {
         );
     }
 
+    /// `app` reloads its configuration, a copy of `config`.
+    fn reload(app: *App, config: *const Config) !void {
+        try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = config }));
+        app.createRequested();
+    }
+
     /// What `hwnd` answers for the point `x`, `y` of its client area.
     fn hit(hwnd: win32.HWND, x: i32, y: i32) !win32.LRESULT {
         var at: win32.POINT = .{ .x = x, .y = y };
@@ -26544,7 +26550,6 @@ test "win32: with the tabs in the title bar the client area takes the caption's 
     try std.testing.expect(!window.titleTabs());
     try std.testing.expect(!window.barShown());
 
-    // `app.config` is a copy of the one given.
     var tabs: Config = try .default(alloc);
     defer tabs.deinit();
     tabs.@"windows-titlebar-style" = .tabs;
@@ -26552,12 +26557,7 @@ test "win32: with the tabs in the title bar the client area takes the caption's 
     var native: Config = try .default(alloc);
     defer native.deinit();
     native.@"window-show-tab-bar" = .never;
-    const reload = struct {
-        fn f(a: *App, config: *const Config) !void {
-            try std.testing.expect(try a.performAction(.app, .config_change, .{ .config = config }));
-            a.createRequested();
-        }
-    }.f;
+    const reload = TitledSeen.reload;
 
     try reload(&app, &tabs);
     try std.testing.expectEqual(placed, try windowRect(window.hwnd));
@@ -26977,8 +26977,7 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
         window.tab().tree = try .init(alloc, pane);
         window.tab().focused = pane;
         for ([_]*const Config{ &native, &tabs, &native }) |config| {
-            try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = config }));
-            app.createRequested();
+            try TitledSeen.reload(&app, config);
             try std.testing.expect(window.barShown());
             const reach = if (config == &tabs) window.barHeight() else 0;
             try std.testing.expectEqual(config == &tabs, window.titleTabs());
@@ -27132,6 +27131,15 @@ test "win32: with the tabs in the title bar the caption has the bar's colours, o
             try std.testing.expectEqual(if (colors) |c| c.bar else win32.DWMWA_COLOR_DEFAULT, caption);
             try std.testing.expectEqual(if (colors) |c| c.text else win32.DWMWA_COLOR_DEFAULT, text);
         }
+        /// Maximized and back: the bar is then below the monitor's edge,
+        /// which the frame's top is over, and the reach is as much more.
+        fn expectZoomed(window: *const Window, mica: bool, colors: ?TabBar.Colors) !void {
+            _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWMAXIMIZED);
+            try std.testing.expect(TitleBar.top(window) > 0);
+            try expect(window, TitleBar.top(window) + window.barHeight(), mica, colors);
+            _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+            try expect(window, window.barHeight(), mica, colors);
+        }
     };
     TestClear.start(4);
     defer TestClear.stop();
@@ -27159,12 +27167,7 @@ test "win32: with the tabs in the title bar the caption has the bar's colours, o
     var config: Config = try .default(alloc);
     defer config.deinit();
     config.@"windows-titlebar-style" = .tabs;
-    const reload = struct {
-        fn f(a: *App, to: *const Config) !void {
-            try std.testing.expect(try a.performAction(.app, .config_change, .{ .config = to }));
-            a.createRequested();
-        }
-    }.f;
+    const reload = TitledSeen.reload;
     var before: ?win32.COLORREF = null;
     for ([_]Config.WindowTheme{ .dark, .light }) |theme| {
         config.@"window-theme" = theme;
@@ -27239,9 +27242,11 @@ test "win32: with the tabs in the title bar the caption has the bar's colours, o
     try dwm.expect(window, 0, false, null);
     window.toggleFullscreen();
     try dwm.expect(window, window.barHeight(), false, .of(window));
+    try dwm.expectZoomed(window, false, .of(window));
     try std.testing.expect(window.setTransparent(false));
     window.relayout();
     try dwm.expect(window, window.barHeight(), true, null);
+    try dwm.expectZoomed(window, true, null);
 
     // Covering its monitor, and with the normal title bar: nothing left.
     window.toggleFullscreen();
