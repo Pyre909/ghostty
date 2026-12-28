@@ -320,6 +320,36 @@ pub fn layer(hwnd: win32.HWND) bool {
     return false;
 }
 
+/// Layer `hwnd` for pixels of its own with their own alpha (`setPixels`),
+/// none yet, or none any more, so that it shows nothing until it has them;
+/// whether it is layered. One layered at an alpha (`layer`) refuses such
+/// pixels until the style is taken off and put back, which also lets go of
+/// those it had.
+pub fn layerForPixels(hwnd: win32.HWND) bool {
+    if (builtin.is_test) if (test_pixels) |answer| return answer(hwnd, null, .{ .cx = 0, .cy = 0 });
+    const style = win32.GetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE);
+    const layered: isize = win32.WS_EX_LAYERED;
+    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style & ~layered);
+    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style | layered);
+    return win32.GetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE) & layered != 0;
+}
+
+/// For tests: answers in place of UpdateLayeredWindow in `setPixels`, given
+/// the pixels, and for `layerForPixels`, given none, as the test runner has
+/// no manifest, and so cannot layer a child window.
+pub var test_pixels: if (builtin.is_test) ?*const fn (win32.HWND, ?win32.HDC, win32.SIZE) bool else void =
+    if (builtin.is_test) null else {};
+
+/// Give `hwnd` (`layerForPixels`) the pixels of the bitmap in `dc`, `size`
+/// big, premultiplied, and that size; whether it took them, GetLastError
+/// saying why not.
+pub fn setPixels(hwnd: win32.HWND, dc: win32.HDC, size: win32.SIZE) bool {
+    if (builtin.is_test) if (test_pixels) |answer| return answer(hwnd, dc, size);
+    const from: win32.POINT = .{ .x = 0, .y = 0 };
+    const blend: win32.BLENDFUNCTION = .{};
+    return win32.UpdateLayeredWindow(hwnd, null, null, &size, dc, &from, 0, &blend, win32.ULW_ALPHA).toBool();
+}
+
 /// Make `hwnd` layered at `alpha`; whether it is. One that cannot be may
 /// keep WS_EX_LAYERED and show nothing, and GetLastError says why: its
 /// caller takes the style off again (`layer`) or destroys it

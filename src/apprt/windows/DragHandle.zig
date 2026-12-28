@@ -41,6 +41,7 @@ const App = @import("App.zig").App;
 const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const Overlays = @import("Overlays.zig");
+const Transparency = @import("Transparency.zig");
 const SearchBar = @import("SearchBar.zig");
 const Dib = @import("Dib.zig");
 const DropPreview = @import("DropPreview.zig");
@@ -329,13 +330,8 @@ fn make(surface: *Surface) ?win32.HWND {
         log.warn("cannot make a terminal's drag handle err={}", .{win32.GetLastError()});
         return null;
     };
-    // Over a transparent terminal `Overlays.make` layers it at 255
-    // (`Transparency.chrome`), after which UpdateLayeredWindow is refused
-    // until the style is taken off and put back.
-    const style = win32.GetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE);
-    const layered: isize = win32.WS_EX_LAYERED;
-    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style & ~layered);
-    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style | layered);
+    // One that cannot be layered says so as it is given its pixels.
+    _ = Transparency.layerForPixels(hwnd);
     return hwnd;
 }
 
@@ -487,10 +483,7 @@ fn update(hwnd: win32.HWND, size: Size, dpi: u32, color: win32.COLORREF) bool {
     paint(dib.pixels, @intCast(size.width), @intCast(size.height), dpi, color);
     const old = win32.SelectObject(dc, dib.bitmap) orelse return false;
     defer _ = win32.SelectObject(dc, old);
-    const src: POINT = .{ .x = 0, .y = 0 };
-    const blend: win32.BLENDFUNCTION = .{};
-    const sized: win32.SIZE = .{ .cx = size.width, .cy = size.height };
-    if (win32.UpdateLayeredWindow(hwnd, null, null, &sized, dc, &src, 0, &blend, win32.ULW_ALPHA).toBool()) return true;
+    if (Transparency.setPixels(hwnd, dc, .{ .cx = size.width, .cy = size.height })) return true;
     log.warn("terminals have no drag handle: its window cannot be layered err={}", .{win32.GetLastError()});
     cannot_layer = true;
     return false;

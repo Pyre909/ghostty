@@ -1,7 +1,7 @@
 //! A 32-bit top-down DIB section whose pixels the program writes, for a
-//! bitmap drawn by hand: the bell's taskbar badge (BellBadge.zig) and a
-//! terminal's drag handle (DragHandle.zig). Also the coverage of a disc,
-//! which both blend their round edges by.
+//! bitmap drawn by hand: the bell's taskbar badge (BellBadge.zig), a
+//! terminal's drag handle (DragHandle.zig) and its labels (Overlays.zig).
+//! Also the coverage of a disc, which all blend their round edges by.
 
 const std = @import("std");
 
@@ -60,6 +60,130 @@ pub fn discCoverage(dx: f32, dy: f32, radius: f32) f32 {
 pub fn discIn(size: u32, x: u32, y: u32, radius: f32) f32 {
     const c = @as(f32, @floatFromInt(size)) / 2;
     return discCoverage(@as(f32, @floatFromInt(x)) + 0.5 - c, @as(f32, @floatFromInt(y)) + 0.5 - c, radius);
+}
+
+/// The radii of a rectangle's corners in pixels, 0 for a square one, as CSS
+/// lists them: clockwise from the upper left.
+pub const Corners = struct {
+    upper_left: i32 = 0,
+    upper_right: i32 = 0,
+    lower_right: i32 = 0,
+    lower_left: i32 = 0,
+
+    pub fn all(radius: i32) Corners {
+        return .{ .upper_left = radius, .upper_right = radius, .lower_right = radius, .lower_left = radius };
+    }
+};
+
+/// Give what GDI drew into `pixels`, `width` wide, the alpha it leaves out,
+/// for UpdateLayeredWindow: opaque, but round at `corners`, with the frame,
+/// `line` pixels wide and `rgb` (blue, green, red), drawn round with them,
+/// and premultiplied. The pixels GDI drew inside the frame's curve stay,
+/// so text cut at a corner is cut by the curve.
+pub fn roundOff(pixels: [][4]u8, width: usize, line: i32, rgb: [3]u8, corners: Corners) void {
+    const height = pixels.len / width;
+    std.debug.assert(pixels.len == width * height);
+    for (pixels) |*p| p[3] = 255;
+    // Two corners along a side share it.
+    const most: i32 = @intCast(@min(width, height) / 2);
+    for ([_]i32{ corners.upper_left, corners.upper_right, corners.lower_right, corners.lower_left }, 0..) |wanted, i| {
+        const radius = @min(wanted, most);
+        if (radius <= 0) continue;
+        const n: usize = @intCast(radius);
+        const right = i == 1 or i == 2;
+        const lower = i >= 2;
+        const outer: f32 = @floatFromInt(radius);
+        const inner: f32 = @floatFromInt(radius - line);
+        for (0..n) |y| for (0..n) |x| {
+            // From the corner's own centre, `radius` in from both edges.
+            const dx = outer - @as(f32, @floatFromInt(x)) - 0.5;
+            const dy = outer - @as(f32, @floatFromInt(y)) - 0.5;
+            const covered = discCoverage(dx, dy, outer);
+            const inside = @min(covered, discCoverage(dx, dy, inner));
+            const at = (if (lower) height - 1 - y else y) * width + if (right) width - 1 - x else x;
+            const p = &pixels[at];
+            for (p[0..3], rgb) |*c, l| c.* = @intFromFloat(@round(@as(f32, @floatFromInt(c.*)) * inside + @as(f32, @floatFromInt(l)) * (covered - inside)));
+            p[3] = @intFromFloat(@round(255 * covered));
+        };
+    }
+}
+
+test "win32: a label's pixels are opaque but for its round corners, where its frame goes round and its text is cut" {
+    const testing = std.testing;
+    const width = 40;
+    const height = 24;
+    const fill = [4]u8{ 10, 20, 30, 0 };
+    const frame = [3]u8{ 200, 150, 100 };
+    // As GDI leaves it: a square frame, one pixel wide, the alpha unset.
+    var square: [width * height][4]u8 = undefined;
+    for (&square, 0..) |*p, i| {
+        const x = i % width;
+        const y = i / width;
+        p.* = if (x == 0 or y == 0 or x == width - 1 or y == height - 1) .{ frame[0], frame[1], frame[2], 0 } else fill;
+    }
+
+    // No round corner: only the alpha is new.
+    var pixels = square;
+    roundOff(&pixels, width, 1, frame, .{});
+    for (pixels, square) |p, was| try testing.expectEqual([4]u8{ was[0], was[1], was[2], 255 }, p);
+
+    pixels = square;
+    roundOff(&pixels, width, 1, frame, .all(8));
+    var clear: usize = 0;
+    var blended: usize = 0;
+    for (0..height) |y| for (0..width) |x| {
+        const p = pixels[y * width + x];
+        // Premultiplied, and the same in each corner.
+        for (p[0..3]) |c| try testing.expect(c <= p[3]);
+        try testing.expectEqual(p, pixels[y * width + width - 1 - x]);
+        try testing.expectEqual(p, pixels[(height - 1 - y) * width + x]);
+        const corner = @min(x, width - 1 - x) < 8 and @min(y, height - 1 - y) < 8;
+        if (!corner) {
+            const was = square[y * width + x];
+            try testing.expectEqual([4]u8{ was[0], was[1], was[2], 255 }, p);
+        }
+        if (p[3] == 0) clear += 1 else if (p[3] < 255) blended += 1;
+    };
+    // The tip of each corner is gone, its edge is smooth, and what the
+    // four take away is what circles of that radius leave of their squares.
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, pixels[0]);
+    try testing.expect(clear >= 4 * 4);
+    try testing.expect(blended >= 4 * 6);
+    var taken: f64 = 0;
+    for (pixels) |p| taken += 1 - @as(f64, @floatFromInt(p[3])) / 255;
+    try testing.expectApproxEqRel((4 - std.math.pi) * 64, taken, 0.05);
+    // The frame goes round: half way round the curve is its colour, 45
+    // degrees in from the corner, and the fill just inside it.
+    const on: usize = 2;
+    try testing.expect(pixels[on * width + on][3] >= 128);
+    try testing.expect(pixels[on * width + on][0] > 100);
+    try testing.expectEqual([4]u8{ 10, 20, 30, 255 }, pixels[(on + 2) * width + on + 2]);
+
+    // One corner alone, as a link preview's: the other three stay square.
+    pixels = square;
+    roundOff(&pixels, width, 1, frame, .{ .upper_right = 6 });
+    try testing.expectEqual(0, pixels[width - 1][3]);
+    for ([_]usize{ 0, (height - 1) * width, height * width - 1 }) |i| try testing.expectEqual(255, pixels[i][3]);
+    pixels = square;
+    roundOff(&pixels, width, 1, frame, .{ .upper_left = 6 });
+    try testing.expectEqual(0, pixels[0][3]);
+    for ([_]usize{ width - 1, (height - 1) * width, height * width - 1 }) |i| try testing.expectEqual(255, pixels[i][3]);
+
+    // Text cut at a corner: kept inside the curve, gone outside it.
+    pixels = square;
+    for (0..8) |i| pixels[(i + 1) * width + i + 1] = .{ 255, 255, 255, 0 };
+    roundOff(&pixels, width, 1, frame, .all(8));
+    try testing.expectEqual([4]u8{ 255, 255, 255, 255 }, pixels[7 * width + 7]);
+    try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, pixels[0]);
+
+    // Corners wider than the label meet in its middle, and one a pixel
+    // high has none.
+    pixels = square;
+    roundOff(&pixels, width, 1, frame, .all(100));
+    try testing.expectEqual(0, pixels[0][3]);
+    try testing.expect(pixels[(height / 2) * width][3] > 250);
+    roundOff(pixels[0..width], width, 1, frame, .all(8));
+    for (pixels[0..width]) |p| try testing.expectEqual(255, p[3]);
 }
 
 test "win32: a disc in a square is whole in the middle, nothing at the corners, and the same in each quarter" {
