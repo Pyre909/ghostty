@@ -26542,6 +26542,74 @@ test "win32: a right click on the title bar's empty part opens the window's menu
     try std.testing.expect(!seen.carryOut(window.hwnd));
 }
 
+test "win32: a frame refused Mica gives up its reach with the tabs in the title bar" {
+    // Which it has over its bar for the caption to be there, whatever is
+    // behind it. Left reaching with its bar no longer the title bar, it
+    // showed black there. With the backdrop refused, then the buffered
+    // painting Mica takes as well, before DWM is asked for it.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    const dwm = struct {
+        var reach: i32 = 0;
+        fn extend(_: win32.HWND, t: i32) bool {
+            reach = t;
+            return true;
+        }
+        fn color(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    TestClear.start(0);
+    defer TestClear.stop();
+    TestClear.refuse_backdrop = true;
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.color;
+    defer Window.test_caption = null;
+    defer Transparency.test_no_buffered_paint = false;
+
+    // The bar shows either way.
+    var tabs: Config = try .default(alloc);
+    defer tabs.deinit();
+    tabs.@"windows-titlebar-style" = .tabs;
+    tabs.@"window-show-tab-bar" = .always;
+    var native: Config = try .default(alloc);
+    defer native.deinit();
+    native.@"window-show-tab-bar" = .always;
+
+    for ([_]bool{ false, true }) |no_buffer| {
+        Transparency.test_no_buffered_paint = no_buffer;
+        TestClear.backdrop_count = 0;
+        const window = try testFrame(&app);
+        testResize(window, 700, 300);
+        const pane = try testPane(&app, window);
+        window.tab().tree = try .init(alloc, pane);
+        window.tab().focused = pane;
+        for ([_]*const Config{ &native, &tabs, &native }) |config| {
+            try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = config }));
+            app.createRequested();
+            try std.testing.expect(window.barShown());
+            const reach = if (config == &tabs) window.barHeight() else 0;
+            try std.testing.expectEqual(config == &tabs, window.titleTabs());
+            try std.testing.expectEqual(reach, window.reach);
+            try std.testing.expectEqual(reach, dwm.reach);
+            try std.testing.expect(!window.over_mica);
+        }
+        try std.testing.expect(window.backdrop == .default);
+        // DWM was asked, at each layout again, unless there was no buffer.
+        try std.testing.expectEqual(no_buffer, TestClear.backdrop_count == 0);
+        try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
+    }
+}
+
 test "win32: with the tabs in the title bar the caption has the bar's colours, or Mica behind both" {
     // The caption shows beside the bar, under Windows' buttons. Without
     // Mica it is given the bar's colours, as they are now; under

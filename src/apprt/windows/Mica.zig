@@ -48,14 +48,11 @@ pub fn apply(window: *Window) void {
     // default, as they did before.
     if (builtin.is_test and test_extend == null) return;
     // As the title bar the bar is reached over whatever is behind it
-    // (TitleBar.zig), in a transparent frame too, which gives that up like
-    // any other when it is the title bar no longer.
+    // (TitleBar.zig), in a transparent frame too. A frame gives that up
+    // when it is the title bar no longer, one refused Mica as well.
     const title = window.titleTabs();
-    if (window.transparent and !title and window.reach == 0) return;
-    const want = wanted(window);
     const had = window.backdrop == .mica;
-    const mica = want and (had or ask(window));
-    if (want and !mica and !title) return;
+    const mica = wanted(window) and (had or ask(window));
     const top = if (mica or title) window.barBottom() else 0;
     // As it is, unless left extended under another backdrop: a frame
     // DWM would not take the reach from as it turned transparent
