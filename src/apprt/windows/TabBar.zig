@@ -1243,13 +1243,7 @@ fn drawTab(
         if (canvas == .layer) whole.bottom += l.m.tab_round;
         canvas.round(whole, l.m.tab_round, back);
     }
-    if (t.color) |color| switch (canvas) {
-        .gdi => |hdc| drawMark(hdc, markIn(l.m, r), color, back),
-        .layer => |painter| {
-            const rgb = color.rgb();
-            painter.disc(markIn(l.m, r), win32.rgb(rgb[0], rgb[1], rgb[2]));
-        },
-    };
+    if (t.color) |color| drawMark(canvas, markIn(l.m, r), color, back);
 
     const close = closeIn(l.m, r);
     const alloc = window.app.core_app.alloc;
@@ -1275,11 +1269,15 @@ const mark_max = 64;
 /// smooth, and whole pixels of `back` at the corners, which over Mica
 /// are then made transparent with the rest of the bar (`keyBuffer`)
 /// when `back` is the bar's colour.
-pub fn drawMark(hdc: win32.HDC, r: RECT, color: TabColor, back: win32.COLORREF) void {
-    const size: u32 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
-    if (size == 0) return;
+pub fn drawMark(canvas: Canvas, r: RECT, color: TabColor, back: win32.COLORREF) void {
     const rgb = color.rgb();
     const fore = win32.rgb(rgb[0], rgb[1], rgb[2]);
+    const hdc = switch (canvas) {
+        .gdi => |hdc| hdc,
+        .layer => |painter| return painter.disc(r, fore),
+    };
+    const size: u32 = @intCast(std.math.clamp(r.right - r.left, 0, mark_max));
+    if (size == 0) return;
     const radius = @as(f32, @floatFromInt(size)) / 2;
     // Rows from the top down, a pixel blue, green, red and unused.
     var pixels: [mark_max * mark_max][4]u8 = undefined;

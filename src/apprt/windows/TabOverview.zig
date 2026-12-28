@@ -11,6 +11,9 @@
 //! A card's preview is its terminal's background, with nothing of its
 //! screen: a hidden tab's terminals have no frame to copy, and to draw
 //! one they would have to be told they show.
+//!
+//! It is painted on a layer (Chrome.zig), its cards with round corners, or
+//! with GDI and square ones, while there is no device for a layer.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -20,6 +23,8 @@ const win32 = @import("win32.zig");
 const App = @import("App.zig").App;
 const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
+const Canvas = @import("Canvas.zig").Canvas;
+const Chrome = @import("Chrome.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const SearchBar = @import("SearchBar.zig");
 const Transparency = @import("Transparency.zig");
@@ -59,6 +64,12 @@ pub const Metrics = struct {
     /// How wide and high a tab's colour mark is, the tab bar's
     /// (`TabBar.Metrics.mark_size`).
     mark: i32,
+    /// The frames' and the glyphs' lines.
+    line: i32,
+    /// The radius of a card's corners on a layer, a tab's in the bar, and
+    /// of those of the field's box and of a button under the pointer.
+    corner: i32,
+    box_corner: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -72,6 +83,9 @@ pub const Metrics = struct {
             .inset = scale(8, dpi),
             .ring = scale(2, dpi),
             .mark = TabBar.Metrics.init(dpi).mark_size,
+            .line = @max(1, scale(1, dpi)),
+            .corner = TabBar.Metrics.init(dpi).tab_round,
+            .box_corner = TabBar.Metrics.init(dpi).box_round,
         };
     }
 
@@ -423,6 +437,10 @@ pub const Overview = struct {
     font: ?win32.HGDIOBJ = null,
     font_dpi: u32 = 0,
     text_height: i32 = 0,
+    /// The overview's layer, and `font` as it draws it, made at its next
+    /// picture.
+    layer: Chrome.Layer = .{},
+    formats: ?Formats = null,
     /// The brush the field is painted with, of `brush_color`.
     brush: ?win32.HGDIOBJ = null,
     brush_color: win32.COLORREF = 0,
@@ -449,9 +467,25 @@ pub const Overview = struct {
         const font = messageFont(dpi) orelse return;
         _ = win32.SendMessageW(edit, win32.WM_SETFONT, @intFromPtr(font), 1);
         if (self.font) |old| _ = win32.DeleteObject(old);
+        if (self.formats) |old| old.deinit();
+        self.formats = null;
+        // The layer may have been refused for the font.
+        self.layer.refused = false;
         self.font = font;
         self.font_dpi = dpi;
         self.text_height = SearchBar.textHeight(edit, font);
+    }
+
+    /// `font` as the layer draws it, made once for each `font`. Null if
+    /// there is no font, or DirectWrite does not have it.
+    fn formatsFor(self: *Overview, device: *const Chrome.Device) ?Formats {
+        if (self.formats) |formats| return formats;
+        const font = self.font orelse return null;
+        self.formats = Formats.init(device, font) catch |err| {
+            log.warn("GDI draws the tab overview, as DirectWrite cannot draw its font err={}", .{err});
+            return null;
+        };
+        return self.formats;
     }
 
     fn brushOf(self: *Overview, color: win32.COLORREF) ?win32.HGDIOBJ {
@@ -485,6 +519,8 @@ pub const Overview = struct {
 
     /// Free everything, as its window is destroyed.
     fn free(self: *Overview, alloc: Allocator) void {
+        self.layer.release(alloc, null);
+        if (self.formats) |formats| formats.deinit();
         if (self.arena) |*a| a.deinit();
         self.kept.deinit(alloc);
         if (self.font) |f| _ = win32.DeleteObject(f);
@@ -826,6 +862,23 @@ fn setHover(window: *Window, hit: Hit) void {
     if (o.hwnd) |h| _ = win32.InvalidateRect(h, null, .FALSE);
 }
 
+/// `Overview.font` as a layer draws it: a card's label, and its shortcut.
+const Formats = struct {
+    label: Chrome.Format,
+    shortcut: Chrome.Format,
+
+    fn init(device: *const Chrome.Device, font: win32.HGDIOBJ) !Formats {
+        const label: Chrome.Format = try .init(device, font, .LEADING);
+        errdefer label.deinit();
+        return .{ .label = label, .shortcut = try .init(device, font, .TRAILING) };
+    }
+
+    fn deinit(self: Formats) void {
+        self.label.deinit();
+        self.shortcut.deinit();
+    }
+};
+
 /// The overview's window procedure. WM_NCCREATE brings its window.
 pub fn wndProc(
     hwnd: win32.HWND,
@@ -860,7 +913,7 @@ pub fn wndProc(
         // Drawn into the DC it is given, as WM_PRINT's default asks of a
         // window's client area.
         win32.WM_PRINTCLIENT => {
-            if (@as(?win32.HDC, @ptrFromInt(wparam))) |hdc| draw(window, hwnd, hdc);
+            if (@as(?win32.HDC, @ptrFromInt(wparam))) |hdc| paintGdi(window, hwnd, hdc);
             return 0;
         },
 
@@ -1065,47 +1118,70 @@ fn editProc(
     return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
 }
 
-/// A frame `width` thick just inside `r`.
-fn frame(hdc: win32.HDC, r: RECT, width: i32, color: win32.COLORREF) void {
-    SearchBar.fill(hdc, .{ .left = r.left, .top = r.top, .right = r.right, .bottom = r.top + width }, color);
-    SearchBar.fill(hdc, .{ .left = r.left, .top = r.bottom - width, .right = r.right, .bottom = r.bottom }, color);
-    SearchBar.fill(hdc, .{ .left = r.left, .top = r.top, .right = r.left + width, .bottom = r.bottom }, color);
-    SearchBar.fill(hdc, .{ .left = r.right - width, .top = r.top, .right = r.right, .bottom = r.bottom }, color);
-}
-
 /// A plus or a cross in the middle of `r`, drawn with lines so that it is
 /// the same in every font.
-fn glyph(hdc: win32.HDC, r: RECT, cross: bool, color: win32.COLORREF, width: i32) void {
-    const pen = win32.CreatePen(win32.PS_SOLID, width, color) orelse return;
-    defer _ = win32.DeleteObject(pen);
-    const old = win32.SelectObject(hdc, pen);
-    defer if (old) |v| {
-        _ = win32.SelectObject(hdc, v);
-    };
+fn glyph(canvas: Canvas, r: RECT, cross: bool, color: win32.COLORREF, width: i32) void {
     const cx = @divTrunc(r.left + r.right, 2);
     const cy = @divTrunc(r.top + r.bottom, 2);
     const h = @max(2, @divTrunc(r.right - r.left, 5));
     const a: [2]win32.POINT, const b: [2]win32.POINT = if (cross) .{
-        .{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h + 1, .y = cy + h + 1 } },
-        .{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h - 1, .y = cy + h + 1 } },
+        .{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h, .y = cy + h } },
+        .{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h, .y = cy + h } },
     } else .{
-        .{ .{ .x = cx - h, .y = cy }, .{ .x = cx + h + 1, .y = cy } },
-        .{ .{ .x = cx, .y = cy - h }, .{ .x = cx, .y = cy + h + 1 } },
+        .{ .{ .x = cx - h, .y = cy }, .{ .x = cx + h, .y = cy } },
+        .{ .{ .x = cx, .y = cy - h }, .{ .x = cx, .y = cy + h } },
     };
-    _ = win32.Polyline(hdc, &a, a.len);
-    _ = win32.Polyline(hdc, &b, b.len);
+    canvas.lines(a.len, a, width, color);
+    canvas.lines(b.len, b, width, color);
 }
 
-/// The overview: the cards, then the header over what of them scrolled
-/// under it. A card is its preview, the terminals' background, over a row
-/// with its label, its shortcut and its close glyph; the shown tab's is
-/// framed in the system's highlight colour, and the selected one has a
-/// ring around it.
 fn paint(window: *Window, hwnd: win32.HWND) void {
     var ps: win32.PAINTSTRUCT = undefined;
     const hdc = win32.BeginPaint(hwnd, &ps) orelse return;
     defer _ = win32.EndPaint(hwnd, &ps);
-    draw(window, hwnd, hdc);
+    if (window.overview.hwnd != hwnd) return;
+    if (!paintLayer(window, hwnd, hdc)) paintGdi(window, hwnd, hdc);
+}
+
+/// Paint the overview on its layer, if the device it takes is there, as the
+/// tab bar is (`TabBar.paintLayer`). False if it is GDI's to paint.
+fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
+    const app = window.app;
+    const alloc = app.core_app.alloc;
+    const o = &window.overview;
+    var client: RECT = undefined;
+    if (!win32.GetClientRect(hwnd, &client).toBool()) return false;
+    if (client.right <= 0 or client.bottom <= 0) return false;
+    app.chrome.want(alloc, app.msg_hwnd);
+    const device = app.chrome.take(alloc) orelse return false;
+    if (o.layer.refused) return false;
+    const formats = o.formatsFor(device) orelse {
+        o.layer.refuse(alloc, device);
+        return false;
+    };
+    const colors = SearchBar.Colors.ofFrame(window);
+    const made = o.layer.bound == null;
+    const painter = o.layer.begin(
+        alloc,
+        device,
+        hwnd,
+        @intCast(client.right),
+        @intCast(client.bottom),
+        .{ .color = colors.bar },
+    ) catch |err| return TabBar.refused(app, err);
+    // The field shows over a layer only if it is layered.
+    if (made) if (o.edit) |edit| {
+        _ = Transparency.layer(edit);
+    };
+    draw(window, .{ .layer = painter }, client, hdc, colors, .{
+        .label = .{ .font = null, .format = formats.label, .across = .left },
+        .shortcut = .{ .font = null, .format = formats.shortcut, .across = .right },
+    });
+    painter.end() catch |err| return TabBar.refused(app, err);
+    // Before the layer has the window's new size, what the window paints
+    // itself shows.
+    SearchBar.fill(hdc, client, colors.bar);
+    return true;
 }
 
 /// Where a card whose title row is `title` has its tab's colour mark,
@@ -1115,9 +1191,9 @@ pub fn markPlace(m: Metrics, title: RECT) TabBar.MarkPlace {
     return TabBar.markBefore(title, title.left + m.inset, m.mark, @divTrunc(m.inset, 2));
 }
 
-/// Draw the overview into `hdc`: a paint's, or the DC a WM_PRINTCLIENT
-/// hands it.
-fn draw(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
+/// Draw the overview into `hdc` with GDI: a paint's, or the DC a
+/// WM_PRINTCLIENT hands it.
+fn paintGdi(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
     const o = &window.overview;
     if (o.hwnd != hwnd) return;
 
@@ -1135,23 +1211,46 @@ fn draw(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
         _ = win32.SelectObject(mem, b);
     };
 
-    const alloc = window.app.core_app.alloc;
-    const dpi = Window.dpiOf(window.app, window.hwnd);
     const colors = SearchBar.Colors.ofFrame(window);
-    const m: Metrics = .init(dpi);
-    const line = @max(1, SearchBar.Metrics.scale(1, dpi));
     SearchBar.fill(mem, client, colors.bar);
-    const l = Layout.init(m, o.kept.items.len, client.right, client.bottom, o.scroll) orelse {
-        _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
-        return;
-    };
+    draw(window, .{ .gdi = mem }, client, mem, colors, .{
+        .label = .{ .font = o.font, .format = null, .across = .left },
+        .shortcut = .{ .font = o.font, .format = null, .across = .right },
+    });
+    _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
+}
 
-    _ = win32.SetBkMode(mem, win32.TRANSPARENT);
-    const old_font = if (o.font) |f| win32.SelectObject(mem, f) else null;
+/// The overview's font for a card's label and for its shortcut.
+const Faces = struct {
+    label: Canvas.Face,
+    shortcut: Canvas.Face,
+};
+
+/// Draw the overview on `canvas`, over its whole client area, `client`,
+/// which has nothing but its colour yet: the cards, then the header over
+/// what of them scrolled under it. A card is its preview, the terminals'
+/// background, over a row with its label, its shortcut and its close
+/// glyph; the shown tab's is framed in the system's highlight colour, and
+/// the selected one has a ring around it. Text is measured on `hdc`, on
+/// either canvas, so that both draw the same.
+fn draw(
+    window: *Window,
+    canvas: Canvas,
+    client: RECT,
+    hdc: win32.HDC,
+    colors: SearchBar.Colors,
+    faces: Faces,
+) void {
+    const o = &window.overview;
+    const alloc = window.app.core_app.alloc;
+    const m: Metrics = .init(Window.dpiOf(window.app, window.hwnd));
+    const line = m.line;
+    const l = Layout.init(m, o.kept.items.len, client.right, client.bottom, o.scroll) orelse return;
+
+    const old_font = if (o.font) |f| win32.SelectObject(hdc, f) else null;
     defer if (old_font) |f| {
-        _ = win32.SelectObject(mem, f);
+        _ = win32.SelectObject(hdc, f);
     };
-    const flags = win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_VCENTER;
     const bg = window.app.config.background;
     const accent = win32.GetSysColor(win32.COLOR_HIGHLIGHT);
 
@@ -1164,19 +1263,26 @@ fn draw(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
             .none, .plus => false,
         };
         if (at == o.selected) {
-            const around: RECT = SearchBar.inset(card, -(m.ring + line));
-            frame(mem, around, m.ring, colors.text);
+            const gap = SearchBar.inset(card, -line);
+            canvas.round(SearchBar.inset(gap, -m.ring), m.corner + line + m.ring, colors.text);
+            canvas.round(gap, m.corner + line, colors.bar);
         }
-        SearchBar.fill(mem, l.previewRect(at), win32.rgb(bg.r, bg.g, bg.b));
+        canvas.round(card, m.corner, if (index == window.selected) accent else colors.border);
+        const inside = SearchBar.inset(card, line);
         const title = l.titleRect(at);
-        SearchBar.fill(mem, title, if (hovered) colors.hover else colors.field);
-        frame(mem, card, line, if (index == window.selected) accent else colors.border);
+        const row = if (hovered) colors.hover else colors.field;
+        var part = inside;
+        part.bottom = title.top;
+        canvas.roundPart(part, inside, m.corner - line, win32.rgb(bg.r, bg.g, bg.b));
+        part = inside;
+        part.top = title.top;
+        canvas.roundPart(part, inside, m.corner - line, row);
 
         const x = l.closeRect(at);
         if (hovered or at == o.selected) {
             const on_close = std.meta.eql(o.hover, Hit{ .close = at });
-            if (on_close) SearchBar.fill(mem, x, colors.border);
-            glyph(mem, x, true, colors.text, line);
+            if (on_close) canvas.round(x, m.box_corner, colors.border);
+            glyph(canvas, x, true, colors.text, line);
         }
         // The shortcut's width first, as the label gives way to it.
         var text: RECT = .{ .left = title.left + m.inset, .top = title.top, .right = x.left - m.inset, .bottom = title.bottom };
@@ -1184,44 +1290,75 @@ fn draw(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
         // overview shows the tab's indicator.
         if (tab.color) |color| {
             const marked = markPlace(m, title);
-            TabBar.drawMark(mem, marked.mark, color, if (hovered) colors.hover else colors.field);
+            TabBar.drawMark(canvas, marked.mark, color, row);
             text.left = marked.text_left;
         }
         if (tab.shortcut.len > 0) if (wideFromUtf8(alloc, tab.shortcut)) |s| {
             defer alloc.free(s);
+            Chrome.oneLine(s);
             var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
-            _ = win32.DrawTextW(mem, s.ptr, @intCast(s.len), &r, flags | win32.DT_CALCRECT);
+            _ = win32.DrawTextW(hdc, s.ptr, @intCast(s.len), &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
             // Not where it would leave the label less than half the row.
             if (r.right - r.left <= @divTrunc(text.right - text.left, 2)) {
-                var at_right = text;
-                _ = win32.SetTextColor(mem, colors.dim);
-                _ = win32.DrawTextW(mem, s.ptr, @intCast(s.len), &at_right, flags | win32.DT_RIGHT);
+                canvas.text(s, text, faces.shortcut, colors.dim);
                 text.right -= r.right - r.left + m.inset;
             }
         } else |_| {};
         if (wideFromUtf8(alloc, tab.title)) |s| {
             defer alloc.free(s);
-            _ = win32.SetTextColor(mem, colors.text);
-            _ = win32.DrawTextW(mem, s.ptr, @intCast(s.len), &text, flags | win32.DT_END_ELLIPSIS);
+            Chrome.oneLine(s);
+            canvas.text(s, text, faces.label, colors.text);
         } else |_| {}
     }
 
     // The header, over the cards scrolled under it: the field's box,
     // framed, behind the EDIT, and the "+".
     const grid = l.gridRect();
-    SearchBar.fill(mem, .{ .left = 0, .top = 0, .right = client.right, .bottom = grid.top - @divTrunc(m.pad, 2) }, colors.bar);
+    canvas.fill(.{ .left = 0, .top = 0, .right = client.right, .bottom = grid.top - @divTrunc(m.pad, 2) }, colors.bar);
     const box = l.fieldRect();
-    SearchBar.fill(mem, box, colors.border);
-    SearchBar.fill(mem, SearchBar.inset(box, line), colors.field);
+    canvas.round(box, m.box_corner, colors.border);
+    canvas.round(SearchBar.inset(box, line), m.box_corner - line, colors.field);
     const plus = l.plusRect();
     if (o.pressed == .plus) {
-        SearchBar.fill(mem, plus, colors.border);
+        canvas.round(plus, m.box_corner, colors.border);
     } else if (o.hover == .plus) {
-        SearchBar.fill(mem, plus, colors.hover);
+        canvas.round(plus, m.box_corner, colors.hover);
     }
-    glyph(mem, plus, false, colors.text, line);
+    glyph(canvas, plus, false, colors.text, line);
+}
 
-    _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
+/// For tests: whether the pixel at `at` may differ between the overview
+/// drawn with GDI and on its layer: text's, a glyph's, a mark's, or a
+/// round corner's. The header is over the cards.
+pub fn testSmooth(l: Layout, at: win32.POINT) bool {
+    const m = l.m;
+    if (at.y < l.gridRect().top - @divTrunc(m.pad, 2)) {
+        const plus = l.plusRect();
+        return inCorner(l.fieldRect(), m.box_corner, at) or inCorner(plus, m.box_corner, at) or
+            contains(SearchBar.inset(plus, @divTrunc(m.header, 5)), at.x, at.y);
+    }
+    for (0..l.count) |i| {
+        // As far as the ring goes, a square of its corner's radius.
+        const out = m.line + m.ring;
+        const around = SearchBar.inset(l.cardRect(i), -out);
+        if (!contains(around, at.x, at.y)) continue;
+        if (inCorner(around, m.corner + out, at)) return true;
+        const title = l.titleRect(i);
+        return contains(.{
+            .left = title.left + m.inset,
+            .top = title.top + m.line,
+            .right = title.right - m.inset,
+            .bottom = title.bottom - m.line,
+        }, at.x, at.y);
+    }
+    return false;
+}
+
+/// For tests: whether `at` is in one of the squares of `radius` in `r`'s
+/// corners.
+fn inCorner(r: RECT, radius: i32, at: win32.POINT) bool {
+    if (!contains(r, at.x, at.y)) return false;
+    return @min(at.x - r.left, r.right - 1 - at.x) < radius and @min(at.y - r.top, r.bottom - 1 - at.y) < radius;
 }
 
 test "win32: the tab overview's card has its tab's colour mark at its inset, the bar's size, and its label after" {

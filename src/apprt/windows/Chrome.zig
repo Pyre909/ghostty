@@ -814,6 +814,14 @@ pub const Painter = struct {
         t.vtable.FillRoundedRectangle(t, &.{ .rect = rectOf(r), .radiusX = f, .radiusY = f }, self.colored(color));
     }
 
+    /// `part` of `whole`, whose corners are rounded to `radius`.
+    pub fn roundPart(self: Painter, part: RECT, whole: RECT, radius: i32, color: win32.COLORREF) void {
+        const t = self.target();
+        t.vtable.PushAxisAlignedClip(t, &rectOf(part), .ALIASED);
+        self.round(whole, radius, color);
+        t.vtable.PopAxisAlignedClip(t);
+    }
+
     /// The circle that fills `r`, a square.
     pub fn disc(self: Painter, r: RECT, color: win32.COLORREF) void {
         const t = self.target();
@@ -887,7 +895,7 @@ pub const Painter = struct {
 /// For tests: the pixels of a layer's picture before it is shown, BGRA as
 /// a u32 is, alpha highest.
 pub const TestPicture = struct {
-    var pixels: [1200 * 120]u32 = undefined;
+    var pixels: [1200 * 800]u32 = undefined;
     /// How wide the last picture is.
     pub var width: usize = 0;
     var height: usize = 0;

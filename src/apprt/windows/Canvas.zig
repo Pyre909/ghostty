@@ -55,6 +55,15 @@ pub const Canvas = union(enum) {
         }
     }
 
+    /// `part` of `whole`, on a layer with the corners that `whole` rounded
+    /// to `radius` has there.
+    pub fn roundPart(self: Canvas, part: RECT, whole: RECT, radius: i32, color: win32.COLORREF) void {
+        switch (self) {
+            .gdi => |hdc| fillGdi(hdc, part, color),
+            .layer => |painter| painter.roundPart(part, whole, radius, color),
+        }
+    }
+
     /// Lines `width` wide from each of `points`, two at least, to the next.
     pub fn lines(self: Canvas, comptime n: usize, points: [n]win32.POINT, width: i32, color: win32.COLORREF) void {
         comptime std.debug.assert(n >= 2);

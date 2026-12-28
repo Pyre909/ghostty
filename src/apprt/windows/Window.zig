@@ -1677,9 +1677,10 @@ pub fn setTransparent(self: *Window, on: bool) bool {
         self.transparent = false;
     }
 
-    // Made for the bar as it was, layered or not: the paint below makes
-    // another. A search bar is layered in either.
+    // Made for the bar and the tab overview as they were, layered or not:
+    // the paint below makes others. A search bar is layered in either.
     self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.bar.layer);
+    self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.overview.layer);
     Transparency.chromeAgain(self, self.bar.hwnd);
     Transparency.chromeAgain(self, self.bar.overview);
     for (self.app.surfaces.items) |surface| {

@@ -4190,7 +4190,10 @@ pub const App = struct {
     fn chromeChanged(self: *App) void {
         const device = self.chrome.take(self.core_app.alloc) orelse return;
         if (device.lost()) return self.chromeLost();
-        for (self.windows.items) |window| window.bar.invalidate();
+        for (self.windows.items) |window| {
+            window.bar.invalidate();
+            TabOverview.invalidate(window);
+        }
         for (self.surfaces.items) |surface| surface.search_bar.invalidate();
     }
 
@@ -4203,9 +4206,14 @@ pub const App = struct {
         const alloc = self.core_app.alloc;
         const again = if (self.chrome.device) |device| device.shown else false;
         for (self.windows.items) |window| {
-            if (window.bar.layer.bound == null) continue;
-            self.chrome.releaseLayer(alloc, &window.bar.layer);
-            window.bar.invalidate();
+            if (window.bar.layer.bound != null) {
+                self.chrome.releaseLayer(alloc, &window.bar.layer);
+                window.bar.invalidate();
+            }
+            if (window.overview.layer.bound != null) {
+                self.chrome.releaseLayer(alloc, &window.overview.layer);
+                TabOverview.invalidate(window);
+            }
         }
         for (self.surfaces.items) |surface| {
             const bar = &surface.search_bar;
@@ -33113,6 +33121,191 @@ test "win32: toggle_tab_overview opens the tab overview over its window, and clo
     try std.testing.expect(o.hwnd != null);
     _ = Window.wndProc(window.hwnd, win32.WM_SIZE, win32.SIZE_MINIMIZED, 0);
     try std.testing.expect(o.hwnd == null);
+}
+
+test "win32: the tab overview's layer and GDI draw the same overview" {
+    // Every pixel but those of the text, the glyphs, the marks and the
+    // round corners, which are smooth on one and not on the other
+    // (`TabOverview.testSmooth`): with the pointer over a card, its close
+    // glyph and the "+", and that pressed, scrolled so that cards are
+    // under the header, in light and dark; and the frames of the shown
+    // and the selected card, each in its colour.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(0);
+    defer TestClear.stop();
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    window.tabs.items[1].color = .red;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+    try toggleOverview(&app, t.panes[0]);
+    const o = &window.overview;
+    const hwnd = o.hwnd.?;
+
+    var scrolled: usize = 0;
+    const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700 };
+    for ([_]Case{
+        .{},
+        .{ .selected = 2 },
+        .{ .hover = .{ .card = 1 }, .dark = false },
+        .{ .hover = .{ .close = 1 } },
+        .{ .hover = .plus, .dark = false, .selected = 1 },
+        .{ .hover = .plus, .pressed = .plus },
+        // One column of three cards, the first under the header.
+        .{ .width = 420, .height = 500, .scroll = 60 },
+        .{ .width = 420, .height = 500, .scroll = 100_000, .selected = 2, .dark = false },
+    }) |c| {
+        testResize(window, c.width, c.height);
+        window.dark_frame = c.dark;
+        o.hover = c.hover;
+        o.pressed = c.pressed;
+        o.selected = c.selected;
+        o.scroll = c.scroll;
+        TabOverview.invalidate(window);
+        _ = win32.UpdateWindow(hwnd);
+        const width: usize = o.layer.bound.?.width;
+        const height: usize = o.layer.bound.?.height;
+        try std.testing.expectEqual(width, Chrome.TestPicture.width);
+        const l = TabOverview.layoutOf(window).?;
+        if (l.scroll > 0) scrolled += 1;
+
+        const gdi = try Printed.of(hwnd);
+        defer gdi.deinit();
+        try std.testing.expectEqual(width, @as(usize, @intCast(gdi.width)));
+        try std.testing.expectEqual(height, @as(usize, @intCast(gdi.height)));
+        const layer = struct {
+            fn at(x: i32, y: i32) win32.COLORREF {
+                const p = Chrome.TestPicture.at(@intCast(x), @intCast(y));
+                return win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p));
+            }
+        };
+        var same: usize = 0;
+        for (0..height) |y| for (0..width) |x| {
+            const at: win32.POINT = .{ .x = @intCast(x), .y = @intCast(y) };
+            if (TabOverview.testSmooth(l, at)) continue;
+            const want = gdi.at(at.x, at.y);
+            const got = layer.at(at.x, at.y);
+            if (want != got) {
+                std.debug.print("pixel {d},{d}: GDI {x} layer {x}, {any}\n", .{ x, y, want, got, c });
+                return error.TestUnexpectedResult;
+            }
+            same += 1;
+        };
+        // Most of the overview is compared.
+        try std.testing.expect(same > width * height / 2);
+
+        // Both could be wrong the same way: what each part's colour is.
+        const colors = SearchBar.Colors.ofFrame(window);
+        const accent = win32.GetSysColor(win32.COLOR_HIGHLIGHT);
+        const bg = app.config.background;
+        try std.testing.expectEqual(colors.bar, layer.at(0, 0));
+        for (0..l.count) |i| {
+            const card = l.cardRect(i);
+            const preview = l.previewRect(i);
+            const x = @divTrunc(card.left + card.right, 2);
+            const y = @divTrunc(preview.top + preview.bottom, 2);
+            if (y < l.gridRect().top or y >= gdi.height) continue;
+            try std.testing.expectEqual(win32.rgb(bg.r, bg.g, bg.b), layer.at(x, y));
+            try std.testing.expectEqual(if (i == window.selected) accent else colors.border, layer.at(card.left, y));
+            try std.testing.expectEqual(if (i == c.selected) colors.text else colors.bar, layer.at(card.left - l.m.line - 1, y));
+        }
+
+        // A card's corner is the overview's colour on its layer, where
+        // GDI has the card's frame.
+        const first = l.cardRect(if (c.selected == 1) 0 else 1);
+        if (first.top > l.gridRect().top) {
+            try std.testing.expectEqual(colors.bar, layer.at(first.left, first.top));
+            try std.testing.expect(gdi.at(first.left, first.top) != colors.bar);
+        }
+    }
+    try std.testing.expectEqual(2, scrolled);
+}
+
+test "win32: the tab overview has a layer while there is a device, and is GDI's without one" {
+    // GDI's until the device is there, which it asks for, and as it is
+    // lost; the layer's with the next one; made again as its frame turns
+    // transparent or opaque, for it is layered in one and not the other;
+    // and gone as it closes, another as it opens again. Its field shows
+    // over the layer.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(1);
+    defer TestClear.stop();
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    // As `run` dispatches the message.
+    const told = struct {
+        fn f(of: *Window) !void {
+            try std.testing.expect(Chrome.testTold(of.app.msg_hwnd));
+            _ = App.wndProc(of.app.msg_hwnd, WM_GHOSTTY_CHROME, 0, 0);
+            _ = win32.UpdateWindow(of.overview.hwnd.?);
+        }
+    }.f;
+
+    try toggleOverview(&app, t.panes[0]);
+    const o = &window.overview;
+    _ = win32.UpdateWindow(o.hwnd.?);
+    try std.testing.expect(app.chrome.maker != null and o.layer.bound == null);
+    try std.testing.expect(!TestClear.isLayered(o.edit));
+    try told(window);
+    try std.testing.expect(o.layer.bound != null and !o.layer.bound.?.clear);
+    try std.testing.expect(TestClear.isLayered(o.edit));
+
+    // Lost, and with the next device.
+    Chrome.test_lost = true;
+    app.chromeChanged();
+    Chrome.test_lost = false;
+    try std.testing.expect(app.chrome.device == null and o.layer.bound == null and !o.layer.refused);
+    try told(window);
+    try std.testing.expect(o.layer.bound != null);
+
+    // Made for the window as it is.
+    for ([_]bool{ true, false }) |on| {
+        try std.testing.expect(window.setTransparent(on));
+        try std.testing.expect(o.layer.bound == null);
+        _ = win32.UpdateWindow(o.hwnd.?);
+        try std.testing.expect(o.layer.bound != null);
+    }
+
+    // Closed, it has none, nor a format of its font; opened, both.
+    try std.testing.expect(o.formats != null);
+    try toggleOverview(&app, t.panes[0]);
+    try std.testing.expect(o.layer.bound == null and o.formats == null);
+    app.chromeChanged();
+    try toggleOverview(&app, t.panes[0]);
+    _ = win32.UpdateWindow(o.hwnd.?);
+    try std.testing.expect(o.layer.bound != null);
 }
 
 test "win32: the tab overview's keys move its selection, show a tab and close one" {
