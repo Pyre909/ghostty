@@ -62,7 +62,12 @@ pub fn apply(window: *Window) void {
         }
         window.backdrop = .mica;
     }
-    if (!extend(window.hwnd, top)) return;
+    if (extend(window.hwnd, top)) reaches(window, top);
+}
+
+/// DWM took `top` as the reach of `window`'s frame over its bar: record
+/// it, and draw the bar again, over Mica or not.
+fn reaches(window: *Window, top: i32) void {
     window.mica_top = top;
     // A field open in the bar as Mica comes would show added to it.
     if (top > 0) if (window.bar.editor.edit) |edit| {
@@ -75,13 +80,21 @@ pub fn apply(window: *Window) void {
 /// bar away and give it back; what DWM answered, not logged
 /// (`Window.askDwmAgain`). After a reset of the graphics driver DWM was
 /// measured showing black there instead of Mica until the reach changes:
-/// the same one asked for again does nothing. Both halves are to be asked
-/// again if DWM refuses either.
-pub fn composedAgain(window: *const Window) win32.HRESULT {
-    const top = window.mica_top;
-    if (top == 0 or window.transparent) return win32.S_OK;
-    const hr = askExtend(window.hwnd, 0);
-    return if (hr < 0) hr else askExtend(window.hwnd, top);
+/// the same one asked for again does nothing. What DWM refuses of it is to
+/// be asked again. Until it gives the reach back the bar is drawn without
+/// Mica, and the next layout asks as well (`apply`).
+pub fn composedAgain(window: *Window) win32.HRESULT {
+    if (window.transparent or window.backdrop != .mica) return win32.S_OK;
+    if (window.mica_top != 0) {
+        const hr = askExtend(window.hwnd, 0);
+        if (hr < 0) return hr;
+        reaches(window, 0);
+    }
+    const top = wanted(window);
+    if (top == 0) return win32.S_OK;
+    const hr = askExtend(window.hwnd, top);
+    if (hr >= 0) reaches(window, top);
+    return hr;
 }
 
 /// Take the frame's reach over its bar away, as `window` turns

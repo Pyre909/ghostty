@@ -24292,16 +24292,37 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
     try std.testing.expectEqual(backdrops, TestClear.backdrop_count);
     try std.testing.expectEqual(0, TestClear.asked);
 
-    // Refused either half, both are asked for again.
+    // Refused either half, that one is asked for again. Between the two
+    // the frame does not reach over its bar, which is drawn again: only a
+    // window that shows is ever to be.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const bar = window.bar.hwnd.?;
+    try std.testing.expect(shown(bar));
     dwm.refuse = 0;
     try std.testing.expectEqualSlices(i32, &.{0}, dwm.asked(window.hwnd));
     try std.testing.expectEqualSlices(i32, &.{0}, dwm.timed(window.hwnd).?);
+    try std.testing.expectEqual(height, window.mica_top);
     dwm.refuse = height;
+    _ = win32.ValidateRect(bar, null);
     try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.timed(window.hwnd).?);
+    try std.testing.expectEqual(0, window.mica_top);
+    try std.testing.expect(win32.GetUpdateRect(bar, null, .FALSE).toBool());
+    try std.testing.expectEqualSlices(i32, &.{height}, dwm.timed(window.hwnd).?);
     dwm.refuse = null;
-    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.timed(window.hwnd).?);
+    _ = win32.ValidateRect(bar, null);
+    try std.testing.expectEqualSlices(i32, &.{height}, dwm.timed(window.hwnd).?);
     try std.testing.expectEqual(null, dwm.timed(window.hwnd));
     try std.testing.expectEqual(height, window.mica_top);
+    try std.testing.expect(win32.GetUpdateRect(bar, null, .FALSE).toBool());
+
+    // DWM's second message, which it takes, comes while the timer of the
+    // first is still to fire: the timer goes.
+    dwm.refuse = 0;
+    try std.testing.expectEqualSlices(i32, &.{0}, dwm.asked(window.hwnd));
+    dwm.refuse = null;
+    try std.testing.expectEqualSlices(i32, &.{ 0, height }, dwm.asked(window.hwnd));
+    try std.testing.expectEqual(null, dwm.timed(window.hwnd));
 
     // Not for ever, and as often again once DWM says so again.
     dwm.refuse = 0;
@@ -24311,9 +24332,25 @@ test "win32: a frame asks DWM again for its Mica or its transparency when DWM st
         while (dwm.timed(window.hwnd)) |_| refusals += 1;
         try std.testing.expectEqual(Window.dwm_refusals_max, refusals);
     }
-    dwm.refuse = null;
+    try std.testing.expectEqual(height, window.mica_top);
 
+    // Given up on with the reach gone, the next layout asks for it.
+    dwm.refuse = height;
+    _ = dwm.asked(window.hwnd);
+    while (dwm.timed(window.hwnd)) |_| {}
+    try std.testing.expectEqual(0, window.mica_top);
+    dwm.refuse = null;
+    dwm.count = 0;
+    window.relayout();
+    try std.testing.expectEqualSlices(i32, &.{height}, dwm.tops[0..dwm.count]);
+    try std.testing.expectEqual(height, window.mica_top);
+
+    // A frame turned transparent asks for its transparency alone, one DWM
+    // left reaching over its bar as well (`Mica.leave`).
+    dwm.refuse = 0;
     try std.testing.expect(window.setTransparent(true));
+    dwm.refuse = null;
+    try std.testing.expectEqual(height, window.mica_top);
     try std.testing.expectEqual(1, TestClear.asked);
     try std.testing.expectEqualSlices(i32, &.{}, dwm.asked(window.hwnd));
     try std.testing.expectEqual(2, TestClear.asked);
