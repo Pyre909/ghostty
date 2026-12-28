@@ -13,6 +13,7 @@
 //! Ref: https://www.w3.org/TR/WCAG22/#contrast-minimum
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 const win32 = @import("win32.zig");
 const Overlays = @import("Overlays.zig");
@@ -73,6 +74,9 @@ pub fn paint(
     return true;
 }
 
+/// For tests: how often a field was given a hint of Windows' own.
+pub var test_banners: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
 /// What the field `edit`, an EDIT of the procedure `proc`, answers to a
 /// message that concerns its hint, or null: the message is the field's.
 pub fn answer(
@@ -83,6 +87,7 @@ pub fn answer(
     wparam: win32.WPARAM,
     lparam: win32.LPARAM,
 ) ?win32.LRESULT {
+    if (builtin.is_test and msg == win32.EM_SETCUEBANNER) test_banners += 1;
     switch (msg) {
         win32.EM_GETCUEBANNER => return self.give(wparam, lparam),
         // The EDIT draws itself at both, empty.

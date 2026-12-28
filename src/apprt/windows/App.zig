@@ -19489,6 +19489,8 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
     const a = t.panes[0];
     const target: apprt.Target = .{ .surface = &a.core_surface };
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    const Hint = @import("Hint.zig");
+    Hint.test_banners = 0;
 
     const check = struct {
         extern "user32" fn HideCaret(win32.HWND) callconv(.winapi) win32.BOOL;
@@ -19588,6 +19590,7 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
             try toggleOverview(&app, a);
             try check(window.overview.edit.?, TabOverview.hint.text.?, colors.field, colors.text, colors.dim);
             try toggleOverview(&app, a);
+            try std.testing.expectEqual(0, Hint.test_banners);
         }
     }
 }

@@ -1767,8 +1767,11 @@ pub const EM_REPLACESEL: UINT = 0x00C2;
 /// An EDIT copies its selection, and pastes the clipboard's text.
 pub const WM_COPY: UINT = 0x0301;
 pub const WM_PASTE: UINT = 0x0302;
-/// ECM_FIRST + 2: the hint an empty EDIT shows, asked for.
+/// ECM_FIRST + 1 and 2: the hint an empty EDIT shows, given it, and asked
+/// for.
+/// https://learn.microsoft.com/en-us/windows/win32/controls/em-setcuebanner
 /// https://learn.microsoft.com/en-us/windows/win32/controls/em-getcuebanner
+pub const EM_SETCUEBANNER: UINT = 0x1501;
 pub const EM_GETCUEBANNER: UINT = 0x1502;
 pub const VK_BACK: WPARAM = 0x08;
 pub const VK_TAB: WPARAM = 0x09;
