@@ -32,7 +32,7 @@ const windows = std.os.windows;
 
 const win32 = @import("win32.zig");
 const com = @import("../../os/com.zig");
-const terminal = @import("../../terminal/main.zig");
+const FrameColors = @import("FrameColors.zig");
 
 const HRESULT = win32.HRESULT;
 const GUID = windows.GUID;
@@ -149,12 +149,7 @@ pub const test_contrasts = [_]Contrast{ .{
 /// Whether `c` is light, by the measure macOS and GTK take of a terminal
 /// background's luminance (`RGB.perceivedLuminance`).
 pub fn isLight(c: win32.COLORREF) bool {
-    const bg: terminal.color.RGB = .{
-        .r = @truncate(c),
-        .g = @truncate(c >> 8),
-        .b = @truncate(c >> 16),
-    };
-    return bg.perceivedLuminance() > 0.5;
+    return FrameColors.rgbOf(c).perceivedLuminance() > 0.5;
 }
 
 /// The contrast theme's colours while one is on; else null.

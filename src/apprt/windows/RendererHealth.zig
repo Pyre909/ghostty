@@ -28,10 +28,10 @@ const std = @import("std");
 
 const apprt = @import("../../apprt.zig");
 const renderer = @import("../../renderer.zig");
-const terminal = @import("../../terminal/main.zig");
 const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
+const FrameColors = @import("FrameColors.zig");
 const SearchBar = @import("SearchBar.zig");
 const TabBar = @import("TabBar.zig");
 const icon_resource_id = @import("App.zig").icon_resource_id;
@@ -184,12 +184,7 @@ fn measure(hdc: win32.HDC, font: ?win32.HGDIOBJ, text: [:0]const u16, format: wi
 /// Black or white, whichever has the higher WCAG 2 contrast ratio with
 /// `background` (`RGB.contrast`); black on a tie.
 pub fn textOn(background: win32.COLORREF) win32.COLORREF {
-    // A COLORREF is 0x00BBGGRR.
-    const bg: terminal.color.RGB = .{
-        .r = @truncate(background),
-        .g = @truncate(background >> 8),
-        .b = @truncate(background >> 16),
-    };
+    const bg = FrameColors.rgbOf(background);
     const black = bg.contrast(.{ .r = 0, .g = 0, .b = 0 });
     const white = bg.contrast(.{ .r = 255, .g = 255, .b = 255 });
     return if (black >= white) win32.rgb(0, 0, 0) else win32.rgb(255, 255, 255);
