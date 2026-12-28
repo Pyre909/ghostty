@@ -12564,9 +12564,11 @@ test "win32: a tab that cannot move to a new window stays as it was" {
 
 test "win32: a new window is transparent while background-opacity is below 1, if DWM lets it" {
     // Asked as its frame is made (`Window.createBare`), before its bar,
-    // which is layered then, as the link preview made with its terminal
-    // is (`Transparency.chrome`); not the terminal, whose renderer
-    // presents with alpha instead (`Surface.renderTarget`). At opacity 1
+    // which is layered then (`Transparency.chrome`); not the terminal,
+    // whose renderer presents with alpha instead (`Surface.renderTarget`).
+    // The link preview made with it is layered for pixels of its own only
+    // as it shows, unless labels are square (`Overlays.square`), which is
+    // for the whole process: both ways, whatever ran before. At opacity 1
     // DWM is not asked; refused, the window is opaque, and nothing in it
     // is layered. So too if buffered painting, which its dividers need,
     // cannot start (`Transparency.frameMade`): then blur-behind, taken,
@@ -12583,14 +12585,18 @@ test "win32: a new window is transparent while background-opacity is below 1, if
     // As `new_window` makes one.
     Window.test_create_pane = &testCreatePane;
     defer Window.test_create_pane = null;
+    const was = TestPixels.install();
+    defer TestPixels.uninstall(was);
 
     const Case = struct { opacity: f64, takes: usize, paints: bool = true, transparent: bool };
-    for ([_]Case{
+    for ([_]bool{ false, true }) |square| for ([_]Case{
         .{ .opacity = 1, .takes = 1, .transparent = false },
         .{ .opacity = 0.5, .takes = 1, .transparent = true },
         .{ .opacity = 0.5, .takes = 0, .transparent = false },
         .{ .opacity = 0.5, .takes = 1, .paints = false, .transparent = false },
     }) |case| {
+        Overlays.square = square;
+        const preview = case.transparent and square;
         app.config.@"background-opacity" = case.opacity;
         TestClear.start(case.takes);
         Transparency.test_no_buffered_paint = !case.paints;
@@ -12602,10 +12608,10 @@ test "win32: a new window is transparent while background-opacity is below 1, if
         try std.testing.expectEqual(@intFromBool(case.opacity < 1), TestClear.asked);
         try std.testing.expectEqual(@intFromBool(!case.paints), TestClear.undone);
         try std.testing.expectEqual(case.transparent, TestClear.isLayered(window.bar.hwnd));
-        try std.testing.expectEqual(case.transparent, TestClear.isLayered(pane.overlays.link_preview.hwnd));
+        try std.testing.expectEqual(preview, TestClear.isLayered(pane.overlays.link_preview.hwnd));
         try std.testing.expect(!TestClear.isLayered(pane.hwnd));
-        try std.testing.expectEqual(@as(usize, if (case.transparent) 2 else 0), TestClear.layered_count);
-    }
+        try std.testing.expectEqual(@as(usize, @intFromBool(case.transparent)) + @intFromBool(preview), TestClear.layered_count);
+    };
 }
 
 test "win32: a transparent window's backdrop is acrylic while background-blur is on, from build 22621" {
@@ -33953,6 +33959,7 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
     // colour mark showed.
     var under: usize = 0;
     var marks: usize = 0;
+    var boxes: usize = 0;
     const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700, contrast: ?usize = null };
     defer SystemColors.forget();
     defer SystemColors.test_contrast = null;
@@ -34049,6 +34056,18 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
             marks += 1;
         }
 
+        // The box under the pointer's close glyph, beside the glyph.
+        switch (c.hover) {
+            .close => |i| {
+                const box = l.closeRect(i);
+                const y = @divTrunc(box.top + box.bottom, 2);
+                try std.testing.expectEqual(colors.border, layer.at(box.left + 1, y));
+                try std.testing.expectEqual(colors.border, gdi.at(box.left + 1, y));
+                boxes += 1;
+            },
+            else => {},
+        }
+
         // The header covers the cards scrolled under it, to its last line.
         for (0..l.count) |i| {
             const card = l.cardRect(i);
@@ -34075,7 +34094,7 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
         }
     }
     try std.testing.expectEqual(2, scrolled);
-    try std.testing.expect(under > 0 and marks > 0);
+    try std.testing.expect(under > 0 and marks > 0 and boxes > 0);
 }
 
 test "win32: the tab overview has a layer while there is a device, and is GDI's without one" {
