@@ -25589,7 +25589,6 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     for ([_]bool{ true, false, true, false }, [_]bool{ false, false, true, false }) |on, refuse| {
         dwm.refuse = refuse;
         try std.testing.expect(window.setTransparent(on));
-        dwm.refuse = false;
         try std.testing.expect(bar.layer.bound == null);
         window.relayout();
         _ = win32.UpdateWindow(bar.hwnd.?);
@@ -25608,6 +25607,10 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
         try std.testing.expectEqual(layered + 1, TestClear.layered_count);
         try std.testing.expectEqual(field, TestClear.layered[layered]);
         TabTitleEditor.finish(window, .cancel);
+        // The next layout asks again for the reach DWM would not take.
+        dwm.refuse = false;
+        window.relayout();
+        try std.testing.expectEqual(0, window.reach);
     }
 
     // A failure that is no lost device is that bar's alone, whose layer
@@ -26564,6 +26567,12 @@ test "win32: with the tabs in the title bar the caption has the bar's colours, o
     try dwm.expect(window, window.barHeight(), false, .of(window));
     dwm.reach = -1;
     _ = win32.SendMessageW(window.hwnd, win32.WM_DWMCOMPOSITIONCHANGED, 0, 0);
+    try dwm.expect(window, window.barHeight(), false, .of(window));
+    // And follows the bar, which is not there while the frame covers its
+    // monitor.
+    window.toggleFullscreen();
+    try dwm.expect(window, 0, false, null);
+    window.toggleFullscreen();
     try dwm.expect(window, window.barHeight(), false, .of(window));
     try std.testing.expect(window.setTransparent(false));
     window.relayout();

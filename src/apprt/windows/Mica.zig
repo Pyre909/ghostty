@@ -48,9 +48,10 @@ pub fn apply(window: *Window) void {
     // default, as they did before.
     if (builtin.is_test and test_extend == null) return;
     // As the title bar the bar is reached over whatever is behind it
-    // (TitleBar.zig).
+    // (TitleBar.zig), in a transparent frame too, which gives that up like
+    // any other when it is the title bar no longer.
     const title = window.titleTabs();
-    if (window.transparent and !title) return;
+    if (window.transparent and !title and window.reach == 0) return;
     const want = wanted(window);
     const had = window.backdrop == .mica;
     const mica = want and (had or ask(window));
@@ -115,8 +116,7 @@ pub fn composedAgain(window: *Window) win32.HRESULT {
 /// transparent (`Window.setTransparent`): a transparent frame's backdrop
 /// is `background-blur`'s (`Transparency.applyBlur`), which replaces
 /// Mica, and its bar is layered, with the title field in it. Left
-/// extended, logged, if DWM refuses; the next turn to opaque applies
-/// Mica again.
+/// extended, logged, if DWM refuses; the next layout asks again (`apply`).
 pub fn leave(window: *Window) void {
     if (window.over_mica) {
         const top = if (window.titleTabs()) window.reach else 0;
