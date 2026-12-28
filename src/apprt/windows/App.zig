@@ -20658,6 +20658,51 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
     const after = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
     errdefer std.debug.print("{d} GDI objects, then {d}\n", .{ before, after });
     try std.testing.expect(after < before + rounds);
+
+    // Nor where a font of its own could not be selected out of the device
+    // context again: it is not made, and one that is does not draw.
+    const unsaved = struct {
+        fn look(dialog: win32.HWND) !void {
+            const control = win32.GetDlgItem(dialog, MessageDialog.heading_id).?;
+            const printed = try Printed.of(control);
+            defer printed.deinit();
+            var it: win32.DRAWITEMSTRUCT = std.mem.zeroes(win32.DRAWITEMSTRUCT);
+            it.CtlID = MessageDialog.heading_id;
+            it.hwndItem = control;
+            it.hDC = printed.dc;
+            it.rcItem = try clientRect(control);
+            MessageDialog.test_no_saved_dc = true;
+            defer MessageDialog.test_no_saved_dc = false;
+            const had = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+            for (0..rounds) |_| _ = win32.SendMessageW(dialog, win32.WM_DRAWITEM, MessageDialog.heading_id, @bitCast(@intFromPtr(&it)));
+            const has = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+            errdefer std.debug.print("drawn: {d} GDI objects, then {d}\n", .{ had, has });
+            try std.testing.expect(has < had + rounds / 2);
+        }
+    };
+    const message: MessageDialog.Message = .{
+        .caption = L("Ghostty"),
+        .icon = .warning,
+        .heading = L("An update is available"),
+        .text = L("It goes."),
+        .buttons = &.{.{ .id = win32.IDOK, .words = "OK" }},
+        .default = win32.IDOK,
+        .cancel = win32.IDOK,
+    };
+    app.beginPrompt(window.hwnd);
+    defer app.endPrompt();
+    Q.reset(&app, window, &unsaved.look);
+    try std.testing.expect(MessageDialog.show(&app, window.hwnd, &message) != null);
+    if (Q.failed) |err| return err;
+    try std.testing.expectEqual(1, Q.times);
+    MessageDialog.test_no_saved_dc = true;
+    defer MessageDialog.test_no_saved_dc = false;
+    const had = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+    for (0..rounds) |_| try std.testing.expectEqual(null, MessageDialog.show(&app, window.hwnd, &message));
+    const has = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
+    errdefer std.debug.print("not made: {d} GDI objects, then {d}\n", .{ had, has });
+    try std.testing.expect(has < had + rounds / 2);
+    try std.testing.expectEqual(1, Q.times);
 }
 
 test "win32: a dark question's sign is made for its size, and let go" {

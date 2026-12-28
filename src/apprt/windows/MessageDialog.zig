@@ -104,6 +104,9 @@ pub var test_fail: if (builtin.is_test) bool else void = if (builtin.is_test) fa
 /// For tests: how many warnings were heard.
 pub var test_beeps: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {};
 
+/// For tests: a device context cannot be saved.
+pub var test_no_saved_dc: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
+
 app: *App,
 message: *const Message,
 /// The window it is over, whose mode it takes; null for one of no window.
@@ -264,24 +267,25 @@ pub const Units = struct {
 
     pub fn init(dialog: *const MessageDialog, dpi: u32) ?Units {
         const dc = win32.GetDC(null) orelse return null;
-        const font = dialog.font.make(dpi) orelse {
+        const font = dialog.font.make(dpi);
+        const heading_font = dialog.headingFont(dpi);
+        const saved = saveDC(dc);
+        if (font == null or heading_font == null or saved == 0) {
+            if (saved != 0) _ = win32.RestoreDC(dc, saved);
+            if (font) |f| _ = win32.DeleteObject(f);
+            if (heading_font) |f| _ = win32.DeleteObject(f);
             _ = win32.ReleaseDC(null, dc);
             return null;
-        };
-        const heading_font = dialog.headingFont(dpi) orelse {
-            _ = win32.DeleteObject(font);
-            _ = win32.ReleaseDC(null, dc);
-            return null;
-        };
+        }
         var self: Units = .{
             .dc = dc,
-            .saved = win32.SaveDC(dc),
-            .font = font,
-            .heading_font = heading_font,
+            .saved = saved,
+            .font = font.?,
+            .heading_font = heading_font.?,
             .x = undefined,
             .y = undefined,
         };
-        _ = win32.SelectObject(dc, font);
+        _ = win32.SelectObject(dc, self.font);
         var tm: win32.TEXTMETRICW = std.mem.zeroes(win32.TEXTMETRICW);
         _ = win32.GetTextMetricsW(dc, &tm);
         const letters = L("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
@@ -293,7 +297,7 @@ pub const Units = struct {
     }
 
     pub fn deinit(self: *Units) void {
-        if (self.saved != 0) _ = win32.RestoreDC(self.dc, self.saved);
+        _ = win32.RestoreDC(self.dc, self.saved);
         _ = win32.DeleteObject(self.font);
         _ = win32.DeleteObject(self.heading_font);
         _ = win32.ReleaseDC(null, self.dc);
@@ -311,6 +315,14 @@ pub const Units = struct {
         };
     }
 };
+
+/// SaveDC, whose RestoreDC takes a font of ours out of `dc` before it is
+/// deleted: one still selected is not, and leaks. Without it (0) none is to
+/// be selected.
+fn saveDC(dc: win32.HDC) c_int {
+    if (builtin.is_test) if (test_no_saved_dc) return 0;
+    return win32.SaveDC(dc);
+}
 
 /// The DPI a dialog over `owner` is made at.
 fn dpiOf(owner: ?win32.HWND) u32 {
@@ -644,10 +656,9 @@ fn draw(self: *const MessageDialog, it: *const win32.DRAWITEMSTRUCT) void {
     const text = if (it.CtlID == link_id) &self.link.buf else self.message.heading orelse return;
     const color = if (it.CtlID == link_id) SystemColors.on(ground, SystemColors.accent().on(self.look.dark).text) else SystemColors.on(ground, ink);
 
-    const saved = win32.SaveDC(dc);
-    defer if (saved != 0) {
-        _ = win32.RestoreDC(dc, saved);
-    };
+    const saved = saveDC(dc);
+    if (saved == 0) return;
+    defer _ = win32.RestoreDC(dc, saved);
     if (font) |f| _ = win32.SelectObject(dc, f);
     _ = win32.SetBkMode(dc, win32.TRANSPARENT);
     _ = win32.SetTextColor(dc, color);
