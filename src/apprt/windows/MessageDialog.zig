@@ -105,6 +105,9 @@ pub var test_fail: if (builtin.is_test) bool else void = if (builtin.is_test) fa
 /// For tests: how many warnings were heard.
 pub var test_beeps: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {};
 
+/// For tests: how many dialogs were told to end.
+pub var test_ended: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {};
+
 /// For tests: a device context cannot be saved.
 pub var test_no_saved_dc: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
@@ -546,6 +549,7 @@ fn command(self: *MessageDialog, hwnd: win32.HWND, id: u16) bool {
     self.answer = for (self.message.buttons) |button| {
         if (button.id == id) break id;
     } else if (id == win32.IDCANCEL) self.message.cancel else return false;
+    if (builtin.is_test) test_ended += 1;
     _ = win32.EndDialog(hwnd, 1);
     return true;
 }

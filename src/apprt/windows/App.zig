@@ -20216,6 +20216,7 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
 
         fn ask(dialog: win32.HWND) !void {
             const link = win32.GetDlgItem(dialog, MessageDialog.link_id).?;
+            MessageDialog.test_ended = 0;
             _ = win32.SendMessageW(link, TestQuestion.BM_CLICK, 0, 0);
             try std.testing.expectEqual(1, opened);
             _ = win32.SetFocus(link);
@@ -20229,7 +20230,8 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
             }
             try std.testing.expectEqual(4, opened);
             // Still open, as none of these is an answer.
-            try std.testing.expectEqual(@as(?*MessageDialog, over.message), Q.app.windows.items[0].message);
+            try std.testing.expectEqual(0, MessageDialog.test_ended);
+            try std.testing.expectEqual(dialog, over.message.?.hwnd.?);
             try std.testing.expect(win32.GetFocus().? == link);
 
             // Ctrl+C in any of its controls, and C alone nothing.
@@ -20248,7 +20250,9 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
                     "An update\r\nOne.\r\nTwo.\r\nhttps://example.com/notes\r\n" ++
                     "---------------------------\r\nInstall   Later & After   \r\n---------------------------\r\n");
             }
+            try std.testing.expectEqual(0, MessageDialog.test_ended);
             _ = win32.SendMessageW(win32.GetDlgItem(dialog, 100).?, TestQuestion.BM_CLICK, 0, 0);
+            try std.testing.expectEqual(1, MessageDialog.test_ended);
         }
 
         fn expectCopied(dialog: win32.HWND, want: []const u8) !void {
