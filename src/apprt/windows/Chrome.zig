@@ -64,6 +64,14 @@ pub var test_makes: if (builtin.is_test) bool else void = if (builtin.is_test) f
 /// For tests: whether every device answers that it is lost.
 pub var test_lost: if (builtin.is_test) bool else void = if (builtin.is_test) false else {};
 
+/// For tests: how many devices there are.
+pub var test_devices: if (builtin.is_test) std.atomic.Value(u32) else void = if (builtin.is_test) .init(0) else {};
+
+/// For tests: what `Device.checkLost` takes the next answer it is given of
+/// `what` for, once.
+pub var test_fail: if (builtin.is_test) ?struct { what: []const u8, hr: win32.HRESULT } else void =
+    if (builtin.is_test) null else {};
+
 /// For tests: called with each picture once it is drawn, before it is
 /// shown.
 pub var test_drawn: if (builtin.is_test) ?*const fn (Painter) void else void =
@@ -236,6 +244,7 @@ pub const Device = struct {
         };
         errdefer com.release(compositor);
 
+        if (builtin.is_test) _ = test_devices.fetchAdd(1, .monotonic);
         return .{
             .d3d = made.device,
             .context = made.context,
@@ -260,6 +269,7 @@ pub const Device = struct {
         com.release(self.context);
         com.release(self.d3d);
         self.* = undefined;
+        if (builtin.is_test) _ = test_devices.fetchSub(1, .monotonic);
     }
 
     /// Whether the device is gone: only another shows anything again.
@@ -269,7 +279,12 @@ pub const Device = struct {
     }
 
     /// `check`, telling a lost device apart.
-    fn checkLost(self: *const Device, what: []const u8, hr: win32.HRESULT) Error!void {
+    fn checkLost(self: *const Device, what: []const u8, answer: win32.HRESULT) Error!void {
+        var hr = answer;
+        if (builtin.is_test) if (test_fail) |fail| if (std.mem.eql(u8, fail.what, what)) {
+            hr = fail.hr;
+            test_fail = null;
+        };
         if (com.succeeded(hr)) return;
         if (hr == d2d1.D2DERR_RECREATE_TARGET or self.lost()) {
             log.warn("the controls' device was lost in {s} hr=0x{x}", .{ what, @as(u32, @bitCast(hr)) });
@@ -833,9 +848,11 @@ pub const Painter = struct {
 /// a u32 is, alpha highest.
 pub const TestPicture = struct {
     var pixels: [1200 * 120]u32 = undefined;
+    /// How wide the last picture is.
     pub var width: usize = 0;
     var height: usize = 0;
 
+    /// For `test_drawn`: the picture is read back.
     pub fn drawn(painter: Painter) void {
         read(painter) catch |err| std.debug.panic("no picture read back err={}", .{err});
     }
@@ -875,10 +892,24 @@ pub const TestPicture = struct {
         }
     }
 
+    /// The last picture's rows, with nothing between them.
+    fn all() []const u32 {
+        return pixels[0 .. width * height];
+    }
+
+    /// The last picture's pixel at `x`, `y`.
     pub fn at(x: usize, y: usize) u32 {
-        return pixels[y * width + x];
+        return all()[y * width + x];
     }
 };
+
+/// For tests: the tab titles' font for `family`, one that ships with
+/// Windows; an error where it is not installed, for which a title would take
+/// the message font (`TabBar.titleFont`). The caller deletes it.
+fn testFont(dpi: u32, family: []const u8) !win32.HGDIOBJ {
+    const lf = @import("TabBar.zig").titleLogFont(dpi, family) orelse return error.TestUnexpectedResult;
+    return win32.CreateFontIndirectW(&lf) orelse error.TestUnexpectedResult;
+}
 
 /// For tests: a hidden window for a layer.
 fn testHwnd() !win32.HWND {
@@ -980,11 +1011,47 @@ test "win32: a control's layer shows what it is drawn, on its colour or on nothi
     try painter.end();
 }
 
+test "win32: a control's layer that fails goes, for good unless its device is lost" {
+    // Whichever call it is that fails, after a picture that was shown. With
+    // a lost device the next one's layer is welcome; else the control is
+    // GDI's until the layer is released.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const hwnd = try testHwnd();
+    defer _ = win32.DestroyWindow(hwnd);
+    var device = try Device.init(hwnd);
+    defer device.deinit();
+    defer test_fail = null;
+    var layer: Layer = .{};
+    defer layer.release(alloc, &device);
+
+    for ([_][]const u8{ "CreateSwapChainForComposition", "CreateBitmapFromDxgiSurface", "ResizeBuffers", "EndDraw", "Present" }) |what| {
+        for ([_]bool{ true, false }) |lost| {
+            const first = try layer.begin(alloc, &device, hwnd, 200, 40, .clear);
+            try first.end();
+            try testing.expect(layer.bound.?.shown);
+
+            test_fail = .{ .what = what, .hr = if (lost) d2d1.D2DERR_RECREATE_TARGET else com.E_FAIL };
+            // Another size, for which the buffers are resized, or another
+            // ground, for which the chain is made again.
+            const ground: Ground = if (std.mem.eql(u8, what, "CreateSwapChainForComposition")) .{ .color = 0 } else .clear;
+            const result: Error!void = if (layer.begin(alloc, &device, hwnd, 300, 40, ground)) |painter| painter.end() else |err| err;
+            try testing.expectError(if (lost) error.ChromeLost else error.ChromeFailed, result);
+            try testing.expect(test_fail == null);
+            try testing.expect(layer.bound == null);
+            try testing.expectEqual(!lost, layer.refused);
+            if (lost) continue;
+            try testing.expectError(error.ChromeFailed, layer.begin(alloc, &device, hwnd, 200, 40, .clear));
+            layer.release(alloc, &device);
+        }
+    }
+}
+
 test "win32: a layer's text stands where GDI puts it" {
     // The bar changes from one to the other as the device comes and goes,
     // and its text is not to jump. The ink of the same text in the same
-    // box, at five DPIs, in the message font and one of another shape: on
-    // the same rows of pixels.
+    // box, at five DPIs, in the message font and one of another shape,
+    // Consolas, which ships with Windows: on the same rows of pixels.
     const testing = std.testing;
     const TabBar = @import("TabBar.zig");
     const Dib = @import("Dib.zig");
@@ -1000,8 +1067,8 @@ test "win32: a layer's text stands where GDI puts it" {
     defer _ = win32.ReleaseDC(null, screen);
 
     const text = L("Hxgp 12");
-    for ([_]u32{ 96, 120, 144, 192, 240 }) |dpi| for ([_]?[:0]const u8{ null, "Consolas" }) |family| {
-        const font = (if (family) |f| TabBar.titleFont(dpi, f) else TabBar.messageFont(dpi)) orelse return error.TestUnexpectedResult;
+    for ([_]u32{ 96, 120, 144, 192, 240 }) |dpi| for ([_]?[]const u8{ null, "Consolas" }) |family| {
+        const font = if (family) |f| try testFont(dpi, f) else TabBar.messageFont(dpi) orelse return error.TestUnexpectedResult;
         defer _ = win32.DeleteObject(font);
         const box: RECT = .{ .left = 12, .top = 0, .right = 380, .bottom = @intCast(34 * dpi / 96) };
 
@@ -1025,7 +1092,7 @@ test "win32: a layer's text stands where GDI puts it" {
         const painter = try layer.begin(testing.allocator, &device, hwnd, 400, 120, .{ .color = 0 });
         painter.text(text, box, format, win32.rgb(255, 255, 255));
         try painter.end();
-        const drawn = inkOf(&TestPicture.pixels, 400);
+        const drawn = inkOf(TestPicture.all(), 400);
         try testing.expectEqual(gdi.top, drawn.top);
         try testing.expectEqual(gdi.bottom, drawn.bottom);
         // Glyphs lie between pixels, and are as wide as they were designed,
@@ -1039,8 +1106,8 @@ test "win32: a layer keeps text laid out for as long as its pictures have it" {
     // The same picture whether its text is laid out by Direct2D itself, as
     // with no memory to keep it in, for this picture, or for the last one.
     // Each row differs from the first in one thing: the box's width or its
-    // height, where the text goes in it, the font, or the text, which is as
-    // long.
+    // height, where the text goes in it, the font (Consolas ships with
+    // Windows), or the text, which is as long.
     const testing = std.testing;
     const alloc = testing.allocator;
     const TabBar = @import("TabBar.zig");
@@ -1054,7 +1121,7 @@ test "win32: a layer keeps text laid out for as long as its pictures have it" {
     defer layer.release(alloc, &device);
     const message = TabBar.messageFont(96) orelse return error.TestUnexpectedResult;
     defer _ = win32.DeleteObject(message);
-    const consolas = TabBar.titleFont(96, "Consolas") orelse return error.TestUnexpectedResult;
+    const consolas = try testFont(96, "Consolas");
     defer _ = win32.DeleteObject(consolas);
     const one: Format = try .init(&device, message, .LEADING);
     defer one.deinit();
@@ -1080,7 +1147,8 @@ test "win32: a layer keeps text laid out for as long as its pictures have it" {
                 painter.text(row.str, .{ .left = 10, .top = top, .right = 10 + row.width, .bottom = top + row.height }, row.format, win32.rgb(255, 255, 255));
             }
             try painter.end();
-            const pixels = TestPicture.pixels[0 .. 400 * 120];
+            const pixels = TestPicture.all();
+            try testing.expectEqual(400 * 120, pixels.len);
             for (0..some.len) |i| {
                 const ink = inkOf(pixels[i * 20 * 400 ..][0 .. 20 * 400], 400);
                 try testing.expect(ink.right > ink.left);
@@ -1128,15 +1196,12 @@ fn inkOf(pixels: []const u32, width: usize) RECT {
 
 test "win32: a font DirectWrite does not have leaves the control to GDI" {
     // A bitmap font, which GDI has and DirectWrite does not: no other face
-    // takes its place unasked.
+    // takes its place unasked. Fixedsys ships with Windows.
     const hwnd = try testHwnd();
     defer _ = win32.DestroyWindow(hwnd);
     var device = try Device.init(hwnd);
     defer device.deinit();
-    var lf = std.mem.zeroes(win32.LOGFONTW);
-    lf.lfHeight = -13;
-    lf.lfFaceName[0.."Fixedsys".len].* = L("Fixedsys").*;
-    const font = win32.CreateFontIndirectW(&lf) orelse return error.TestUnexpectedResult;
+    const font = try testFont(96, "Fixedsys");
     defer _ = win32.DeleteObject(font);
     try std.testing.expectError(error.DirectWriteFailed, Format.init(&device, font, .LEADING));
 }
@@ -1150,6 +1215,7 @@ test "win32: the controls' device is made on a thread, once, and tells when it i
     defer test_makes = false;
 
     // Not there until its thread is done, whose message says so.
+    const devices = test_devices.load(.monotonic);
     var chrome: Chrome = .{};
     defer chrome.release(alloc);
     try testing.expect(chrome.take(alloc) == null);
@@ -1160,6 +1226,7 @@ test "win32: the controls' device is made on a thread, once, and tells when it i
     try testing.expect(testTold(hwnd));
     const device = chrome.take(alloc) orelse return error.TestUnexpectedResult;
     try testing.expect(chrome.maker == null);
+    try testing.expectEqual(devices + 1, test_devices.load(.monotonic));
     try testing.expect(!device.lost());
     chrome.want(alloc, hwnd);
     try testing.expect(chrome.maker == null);
@@ -1172,9 +1239,11 @@ test "win32: the controls' device is made on a thread, once, and tells when it i
 
     // Released while the thread still makes one: waited for, not leaked.
     chrome.release(alloc);
+    try testing.expectEqual(devices, test_devices.load(.monotonic));
     chrome.want(alloc, hwnd);
     chrome.release(alloc);
     try testing.expect(chrome.device == null and chrome.maker == null);
+    try testing.expectEqual(devices, test_devices.load(.monotonic));
     // Its message is still there, which finds no device.
     try testing.expect(testMessage(hwnd));
     try testing.expect(chrome.take(alloc) == null);

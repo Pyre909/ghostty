@@ -720,14 +720,14 @@ pub fn scaleDpi(height: i32, to: u32, from: u32) i32 {
 /// (`Window.shownColors`, darker while it is inactive), else by whether
 /// the title bar is dark (`Window.dark_frame`), as the frame follows
 /// `window-theme`.
-const Colors = struct {
+pub const Colors = struct {
     bar: win32.COLORREF,
     shown: win32.COLORREF,
     hover: win32.COLORREF,
     text: win32.COLORREF,
     dim: win32.COLORREF,
 
-    fn of(window: *const Window) Colors {
+    pub fn of(window: *const Window) Colors {
         if (window.shownColors()) |c| {
             const t = c.tabBar();
             return .{ .bar = t.bar, .shown = t.shown, .hover = t.hover, .text = t.text, .dim = t.dim };
@@ -2006,9 +2006,12 @@ pub fn testSmooth(l: Layout, tabs: []const *Window.Tab, at: win32.POINT) bool {
         if (!contains(r, at.x, at.y)) continue;
         // Its upper corners, its text, its glyph's button and its mark.
         if (!cornerless(r, l.m.tab_round, 0, at)) return true;
-        for ([_]RECT{ labelIn(l.m, r, t.color != null), closeIn(l.m, r) }) |part| {
-            if (contains(part, at.x, at.y)) return true;
+        const close = closeIn(l.m, r);
+        if (contains(close, at.x, at.y)) {
+            const glyph = @divTrunc(3 * l.m.close, 4);
+            return !cornerless(close, l.m.box_round, l.m.box_round, at) or inMiddle(close, glyph, at);
         }
+        if (contains(labelIn(l.m, r, t.color != null), at.x, at.y)) return true;
         if (t.color != null) {
             const mark = markIn(l.m, r);
             if (contains(mark, at.x, at.y)) return true;

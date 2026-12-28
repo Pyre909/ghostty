@@ -23838,13 +23838,40 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     try std.testing.expect(app.chrome.device != null and bar.layer.bound != null);
     TabTitleEditor.finish(window, .cancel);
 
+    // Found lost by a paint, before any message: the same, and that paint
+    // is GDI's. Under a layer that is clear the window is black, also
+    // where the shown tab is.
+    const inTab = struct {
+        fn f(w: *Window) !win32.COLORREF {
+            const dc = win32.GetDC(w.bar.hwnd.?) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(w.bar.hwnd.?, dc);
+            const r = testBarLayout(w).tabRect(w.selected);
+            return win32.GetPixel(dc, @divTrunc(r.left + r.right, 2), 1);
+        }
+    }.f;
+    repaint(bar);
+    try std.testing.expectEqual(0, try inTab(window));
+    defer Chrome.test_fail = null;
+    Chrome.test_fail = .{ .what = "Present", .hr = @import("d2d1.zig").D2DERR_RECREATE_TARGET };
+    repaint(bar);
+    try std.testing.expect(Chrome.test_fail == null);
+    try std.testing.expect(app.chrome.device == null and app.chrome.maker != null);
+    try std.testing.expect(bar.layer.bound == null and !bar.layer.refused);
+    try std.testing.expect(try inTab(window) != 0);
+    try told(&app);
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null);
+    try std.testing.expectEqual(0, try inTab(window));
+
     // Lost before it showed a picture: not made again and again. A paint
     // asked for by something else tries again.
     app.chrome.device.?.shown = false;
+    const devices = Chrome.test_devices.load(.monotonic);
     Chrome.test_lost = true;
     app.chromeLost();
     Chrome.test_lost = false;
     try std.testing.expect(app.chrome.maker == null and app.chrome.device == null);
+    try std.testing.expectEqual(devices - 1, Chrome.test_devices.load(.monotonic));
     repaint(bar);
     try std.testing.expect(app.chrome.maker != null);
     try told(&app);
@@ -23891,11 +23918,23 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
         TabTitleEditor.finish(window, .cancel);
     }
 
+    // A failure that is no lost device is that bar's alone, whose layer
+    // is not tried again as it is painted, but as its font changes.
+    Chrome.test_fail = .{ .what = "Present", .hr = com.E_FAIL };
+    repaint(bar);
+    try std.testing.expect(Chrome.test_fail == null);
+    try std.testing.expect(app.chrome.device != null and app.chrome.maker == null);
+    try std.testing.expect(bar.layer.bound == null and bar.layer.refused);
+    try std.testing.expect(try inTab(window) != 0);
+    repaint(bar);
+    try std.testing.expect(bar.layer.bound == null);
+
     // GDI's again with a font only it has, a bitmap one, and the layer's
-    // with the next that both have.
+    // with the next that both have. Both ship with Windows.
     var changed: Config = try .default(alloc);
     defer changed.deinit();
     for ([_]?[:0]const u8{ "Fixedsys", "Consolas" }) |family| {
+        try std.testing.expect(TabBar.titleLogFont(96, family.?) != null);
         changed.@"window-title-font-family" = family;
         try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
         _ = win32.UpdateWindow(bar.hwnd.?);
@@ -23964,7 +24003,9 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     // Every pixel but those of the text, the marks and the round corners,
     // which are smooth on one and not on the other: three tabs, one shown,
     // one of a colour, then with the pointer on each part of the bar, a
-    // drag's drop mark, and scrolled under the "+" button.
+    // drag's drop mark, and scrolled under the "+" button. On the bar's
+    // colour, and over Mica, where the layer has nothing at all wherever
+    // GDI leaves that colour (`Mica.keyOut`), and is opaque elsewhere.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -23978,6 +24019,22 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     defer Chrome.test_makes = false;
     Chrome.test_drawn = &Chrome.TestPicture.drawn;
     defer Chrome.test_drawn = null;
+    TestClear.start(0);
+    defer TestClear.stop();
+    const dwm = struct {
+        var refuse = false;
+        fn extend(_: win32.HWND, _: i32) bool {
+            return !refuse;
+        }
+        fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    dwm.refuse = true;
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.caption;
+    defer Window.test_caption = null;
 
     const t = try TestOverview.init(&app);
     const window = t.window;
@@ -23989,20 +24046,27 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
     try std.testing.expect(Chrome.testTold(app.msg_hwnd));
 
     const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0 };
-    for ([_]Case{
+    for ([_]bool{ false, true }) |mica| for ([_]Case{
         .{},
         .{ .hover = .{ .tab = 1 } },
         .{ .hover = .{ .close = 0 } },
+        // On a tab that is not shown, whose colour the button's differs
+        // from.
+        .{ .hover = .{ .close = 2 } },
         .{ .hover = .plus },
         .{ .mark = 2 },
         .{ .width = 260, .scroll = 40, .hover = .plus },
     }) |c| {
+        dwm.refuse = !mica;
         testResize(window, c.width, 500);
         bar.hover = c.hover;
         bar.drop_mark = c.mark;
         bar.scroll = c.scroll;
         bar.invalidate();
         _ = win32.UpdateWindow(hwnd);
+        try std.testing.expectEqual(mica, window.mica_top > 0);
+        try std.testing.expectEqual(mica, bar.layer.bound.?.clear);
+        const ground = TabBar.Colors.of(window).bar;
         const width: usize = bar.layer.bound.?.width;
         const height: usize = bar.layer.bound.?.height;
         try std.testing.expectEqual(width, Chrome.TestPicture.width);
@@ -24017,15 +24081,17 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
             const want = gdi.at(at.x, at.y);
             const p = Chrome.TestPicture.at(x, y);
             const got = win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p));
-            if (want != got) {
-                std.debug.print("pixel {d},{d}: GDI {x} layer {x}, {any}\n", .{ x, y, want, got, c });
+            // An opaque chain's alpha is not asked about.
+            const right = if (!mica) want == got else if (want == ground) p == 0 else want == got and p >> 24 == 0xFF;
+            if (!right) {
+                std.debug.print("pixel {d},{d}: GDI {x} layer {x}, {any} mica={}\n", .{ x, y, want, p, c, mica });
                 return error.TestUnexpectedResult;
             }
             same += 1;
         };
         // Most of the bar is compared.
         try std.testing.expect(same > width * height / 3);
-    }
+    };
 }
 
 test "win32: Mica leaves a frame turned transparent at a reload, and comes back" {
