@@ -188,7 +188,8 @@ transparent: bool,
 
 /// Whether buffered painting was started for the frame
 /// (`Transparency.startBufferedPaint`), for a transparent frame's
-/// dividers or the bar over Mica; ended as the frame is destroyed.
+/// dividers or a bar the frame reaches over; ended as the frame is
+/// destroyed.
 buffered_paint: bool,
 
 /// The system backdrop DWM was last given for the frame
@@ -1712,6 +1713,7 @@ pub fn setTransparent(self: *Window, on: bool) bool {
     self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.bar.layer);
     self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.overview.layer);
     Transparency.chromeAgain(self, self.bar.hwnd);
+    Mica.layerField(self);
     Transparency.chromeAgain(self, self.bar.overview);
     for (self.app.surfaces.items) |surface| {
         if (surface.window != self) continue;

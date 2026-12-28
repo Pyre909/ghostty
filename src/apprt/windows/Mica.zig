@@ -58,6 +58,9 @@ pub fn apply(window: *Window) void {
     // DWM would not take the reach from as it turned transparent
     // (`leave`) asks for Mica again on turning opaque.
     if (top == window.reach and mica == window.over_mica and (had or !mica)) return;
+    // For the bar, with no Mica behind it either (`TabBar.paintReached`);
+    // without it, the bar is painted as well as it can be.
+    if (top > 0 and !window.transparent) _ = Transparency.startBufferedPaint(window);
     if (extend(window.hwnd, top)) reaches(window, top, mica);
 }
 
@@ -79,11 +82,22 @@ fn ask(window: *Window) bool {
 fn reaches(window: *Window, top: i32, mica: bool) void {
     window.reach = top;
     window.over_mica = mica;
-    // A field open in the bar as Mica comes would show added to it.
-    if (mica) if (window.bar.editor.edit) |edit| {
-        _ = Transparency.layer(edit);
-    };
+    layerField(window);
     window.bar.invalidate();
+}
+
+/// Whether what is drawn in `window`'s bar shows with the alpha it is
+/// drawn with, 0 for GDI's: the frame reaches over it. Not in a transparent
+/// frame, whose bar is layered.
+pub fn barHasAlpha(window: *const Window) bool {
+    return window.reach > 0 and !window.transparent;
+}
+
+/// Layer the title field open in `window`'s bar, if there is one, where
+/// GDI's text would show added to what is behind the bar.
+pub fn layerField(window: *const Window) void {
+    if (!barHasAlpha(window)) return;
+    if (window.bar.editor.edit) |edit| _ = Transparency.layer(edit);
 }
 
 /// If `window` shows Mica behind its bar, take the frame's reach over the

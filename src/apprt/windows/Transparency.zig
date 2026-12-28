@@ -103,17 +103,24 @@ pub fn frameOpaque(window: *Window) bool {
 pub var test_no_buffered_paint: if (builtin.is_test) bool else void =
     if (builtin.is_test) false else {};
 
+/// Whether `startBufferedPaint` has said once that it could not start it:
+/// a frame Mica is wanted for asks at every layout (`Mica.apply`).
+var init_failed_logged = false;
+
 /// Start buffered painting on this thread for `window`'s frame, once for
 /// its life (`Window.buffered_paint`), however often it turns transparent
-/// or gets Mica: each BufferedPaintInit is to be matched by a
+/// or reaches over its bar: each BufferedPaintInit is to be matched by a
 /// BufferedPaintUnInit (Learn), which the frame's WM_NCDESTROY makes
-/// (`frameDestroyed`). Whether it is started, logged if not.
+/// (`frameDestroyed`). Whether it is started, said once if not.
 pub fn startBufferedPaint(window: *Window) bool {
     if (window.buffered_paint) return true;
     if (builtin.is_test and test_no_buffered_paint) return false;
     const hr = win32.BufferedPaintInit();
     if (hr < 0) {
-        log.warn("a window is opaque: BufferedPaintInit failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
+        if (!init_failed_logged) {
+            init_failed_logged = true;
+            log.warn("a window can neither be transparent nor show Mica: BufferedPaintInit failed hr=0x{x}", .{@as(u32, @bitCast(hr))});
+        }
         return false;
     }
     window.buffered_paint = true;
@@ -412,11 +419,12 @@ pub fn paintTerminal(hwnd: win32.HWND) void {
 /// Whether `fillOpaque` has said once that it could not buffer a paint.
 var buffer_failed_logged = false;
 
-/// Fill `rect` of `hdc`, a transparent frame's paint DC, with `brush`,
-/// opaque: in a buffer whose alpha is set to 255 before it is copied to
-/// the frame, as GDI alone writes alpha 0, which DWM shows added to what
-/// is behind the frame (measured: the divider #131d3a over magenta
-/// showed #ff1dff). Filled directly, said once, if no buffer can be had.
+/// Fill `rect` of `hdc`, a paint DC of a transparent frame, or of a bar a
+/// frame reaches over (`Mica.barHasAlpha`), with `brush`, opaque: in a
+/// buffer whose alpha is set to 255 before it is copied to the window, as
+/// GDI alone writes alpha 0, which DWM shows added to what is behind it
+/// (measured: the divider #131d3a over magenta showed #ff1dff). Filled
+/// directly, said once, if no buffer can be had.
 pub fn fillOpaque(hdc: win32.HDC, rect: *const win32.RECT, brush: win32.HBRUSH) void {
     if (rect.right <= rect.left or rect.bottom <= rect.top) return;
     var mem: ?win32.HDC = null;
@@ -427,7 +435,7 @@ pub fn fillOpaque(hdc: win32.HDC, rect: *const win32.RECT, brush: win32.HBRUSH) 
     const buffer = began orelse {
         if (!buffer_failed_logged) {
             buffer_failed_logged = true;
-            log.warn("a transparent window's dividers show blended with what is behind it: BeginBufferedPaint failed err={}", .{win32.GetLastError()});
+            log.warn("a window's own painting shows added to what is behind it: BeginBufferedPaint failed err={}", .{win32.GetLastError()});
         }
         _ = win32.FillRect(hdc, rect, brush);
         return;

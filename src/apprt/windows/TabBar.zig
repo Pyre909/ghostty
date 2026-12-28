@@ -1077,9 +1077,7 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
 
     const colors = Colors.of(window);
     if (paintLayer(window, hwnd, hdc, client, colors)) return;
-    // Not in a transparent frame, which a refusal can leave extended
-    // (`Mica.leave`): its bar is layered, not over Mica.
-    if (window.over_mica and !window.transparent and paintOverMica(window, hwnd, hdc, client, colors, font)) return;
+    if (Mica.barHasAlpha(window) and paintReached(window, hwnd, hdc, client, colors, font)) return;
 
     // Drawn off the screen, then copied at once, so that it never flickers.
     const mem = win32.CreateCompatibleDC(hdc) orelse return;
@@ -1132,8 +1130,14 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, c
 
     // What the window paints itself shows where the layer is clear, and
     // before the layer has the window's new size: over Mica black, which
-    // GDI writes with alpha 0, else the bar's colour.
-    fillGdi(hdc, client, if (clear) 0 else colors.bar);
+    // GDI writes with alpha 0, else the bar's colour, opaque where the
+    // frame reaches over it.
+    if (clear or !Mica.barHasAlpha(window)) {
+        fillGdi(hdc, client, if (clear) 0 else colors.bar);
+    } else if (win32.CreateSolidBrush(colors.bar)) |brush| {
+        defer _ = win32.DeleteObject(brush);
+        Transparency.fillOpaque(hdc, &client, brush);
+    }
     return true;
 }
 
@@ -1146,18 +1150,20 @@ pub fn refused(app: *App, err: Chrome.Error) bool {
     return false;
 }
 
-/// Whether `paintOverMica` has said once that it could not buffer a paint.
-var mica_buffer_failed_logged = false;
+/// Whether `paintReached` has said once that it could not buffer a paint.
+var buffer_failed_logged = false;
 
-/// Paint the bar where the frame's Mica shows behind it (Mica.zig): drawn
-/// into a 32-bit buffer, whose pixels in the bar's colour are then made
-/// transparent and the rest opaque (`Mica.keyOut`), and copied with their
-/// alpha. The buffer is the whole bar (BPPF_NOCLIP), not the update
-/// region a partial repaint would clip it to, and the pixels made over
-/// are the ones it covers (`GetBufferedPaintTargetRect`). False, said
-/// once, if no buffer can be had: the bar is then painted as in any
-/// frame, its pixels added to the Mica.
-fn paintOverMica(
+/// Paint the bar where the frame reaches over it (`Mica.barHasAlpha`):
+/// drawn into a 32-bit buffer, and copied with the alpha its pixels are
+/// then given. Those in the bar's colour are transparent and the rest
+/// opaque where Mica is to show behind them (`Mica.keyOut`); all are opaque
+/// without it, as the caption behind the bar can have another colour. The
+/// buffer is the whole bar (BPPF_NOCLIP), not the update region a partial
+/// repaint would clip it to, and the pixels made over are the ones it
+/// covers (`GetBufferedPaintTargetRect`). False, said once, if no buffer
+/// can be had: the bar is then painted as in any frame, its pixels added to
+/// what is behind them.
+fn paintReached(
     window: *Window,
     hwnd: win32.HWND,
     hdc: win32.HDC,
@@ -1168,16 +1174,20 @@ fn paintOverMica(
     var mem: ?win32.HDC = null;
     const params: win32.BP_PAINTPARAMS = .{ .dwFlags = win32.BPPF_NOCLIP };
     const buffer = win32.BeginBufferedPaint(hdc, &client, win32.BPBF_TOPDOWNDIB, &params, &mem) orelse {
-        if (!mica_buffer_failed_logged) {
-            mica_buffer_failed_logged = true;
-            log.warn("the tab bar shows added to the Mica behind it: BeginBufferedPaint failed err={}", .{win32.GetLastError()});
+        if (!buffer_failed_logged) {
+            buffer_failed_logged = true;
+            log.warn("the tab bar shows added to what is behind it: BeginBufferedPaint failed err={}", .{win32.GetLastError()});
         }
         return false;
     };
     // The buffer's DC, set whenever the buffer is (Learn), takes the
     // target's coordinates, the bar's client area's.
     drawGdi(window, hwnd, mem.?, client, colors, font);
-    keyBuffer(buffer, colors.bar);
+    if (window.over_mica) {
+        keyBuffer(buffer, colors.bar);
+    } else {
+        _ = win32.BufferedPaintSetAlpha(buffer, null, 255);
+    }
     _ = win32.EndBufferedPaint(buffer, .TRUE);
     return true;
 }

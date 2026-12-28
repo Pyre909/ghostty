@@ -26,6 +26,7 @@ const win32 = @import("win32.zig");
 const App = @import("App.zig").App;
 const Window = @import("Window.zig");
 const SearchBar = @import("SearchBar.zig");
+const Mica = @import("Mica.zig");
 const Transparency = @import("Transparency.zig");
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const editText = @import("clipboard.zig").editText;
@@ -128,9 +129,10 @@ fn create(window: *Window, bar: win32.HWND, label: win32.RECT, editor: *Editor) 
         log.warn("cannot make a tab title field err={}", .{win32.GetLastError()});
         return null;
     };
-    // Over Mica, or GDI's text would show added to it; and over the bar's
-    // layer, which it would not show over in a transparent frame's bar.
-    if (window.over_mica or window.bar.layer.bound != null) _ = Transparency.layer(edit);
+    // Where the frame reaches over the bar, or GDI's text would show added
+    // to what is behind it; and over the bar's layer, which it would not
+    // show over in a transparent frame's bar.
+    if (Mica.barHasAlpha(window) or window.bar.layer.bound != null) _ = Transparency.layer(edit);
     const old = win32.SetWindowLongPtrW(edit, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&editProc)));
     if (edit_proc == null) edit_proc = @ptrFromInt(@as(usize, @bitCast(old)));
     // The bar's font, which the label is drawn in.

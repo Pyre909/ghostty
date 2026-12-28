@@ -26684,6 +26684,109 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
     }
 }
 
+test "win32: a bar the frame reaches over is opaque without Mica, painted by GDI or under its layer" {
+    // GDI writes alpha 0, which shows added to what the frame has there:
+    // #203040 showed as #406080. With Mica the bar's own colour is alpha 0
+    // on purpose, and in a frame that reaches over nothing no alpha counts.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    defer Chrome.test_makes = false;
+    const dwm = struct {
+        fn extend(_: win32.HWND, _: i32) bool {
+            return true;
+        }
+        fn color(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+        /// The alpha `hwnd` has of its own at `x`, `y`, once painted whole.
+        fn alpha(hwnd: win32.HWND, x: i32, y: i32) !u8 {
+            _ = win32.InvalidateRect(hwnd, null, .FALSE);
+            _ = win32.UpdateWindow(hwnd);
+            const own = win32.GetDC(hwnd) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(hwnd, own);
+            const dc = win32.CreateCompatibleDC(own) orelse return error.TestUnexpectedResult;
+            defer _ = win32.DeleteDC(dc);
+            const dib = @import("Dib.zig").init(dc, 1, 1) orelse return error.TestUnexpectedResult;
+            defer dib.deinit();
+            dib.pixels[0] = @splat(0x55);
+            const old = win32.SelectObject(dc, dib.bitmap);
+            defer _ = win32.SelectObject(dc, old.?);
+            if (!win32.BitBlt(dc, 0, 0, 1, 1, own, x, y, win32.SRCCOPY).toBool()) return error.TestUnexpectedResult;
+            _ = win32.GdiFlush();
+            return dib.pixels[0][3];
+        }
+    };
+    TestClear.start(1);
+    defer TestClear.stop();
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.color;
+    defer Window.test_caption = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const hwnd = window.bar.hwnd.?;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    var config: Config = try .default(alloc);
+    defer config.deinit();
+    const Case = struct { style: @TypeOf(config.@"windows-titlebar-style"), mica: bool, ground: u8, tab: u8 };
+    for ([_]bool{ false, true }) |device| {
+        Chrome.test_makes = device;
+        if (device) {
+            app.chrome.want(alloc, app.msg_hwnd);
+            try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+        }
+        for ([_]Case{
+            .{ .style = .native, .mica = false, .ground = 0, .tab = 0 },
+            .{ .style = .tabs, .mica = false, .ground = 255, .tab = 255 },
+            // The layer has the tab, over black.
+            .{ .style = .tabs, .mica = true, .ground = 0, .tab = if (device) 0 else 255 },
+        }) |c| {
+            errdefer std.debug.print("{any}, device {}\n", .{ c, device });
+            // The configured colours are the bar's, and no Mica's.
+            config.@"window-theme" = if (c.mica) .dark else .ghostty;
+            config.@"windows-titlebar-style" = c.style;
+            try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &config }));
+            app.createRequested();
+            try std.testing.expectEqual(c.mica, window.over_mica);
+            try std.testing.expectEqual(c.style == .tabs, window.reach > 0);
+            _ = win32.UpdateWindow(hwnd);
+            try std.testing.expectEqual(device, window.bar.layer.bound != null);
+            const l = testBarLayout(window);
+            // Beside the "+", and in the shown tab's upper middle.
+            const plus = l.plusRect();
+            const tab = l.tabRect(window.selected);
+            try std.testing.expectEqual(c.ground, try dwm.alpha(hwnd, plus.left + 1, @divTrunc(plus.bottom, 2)));
+            try std.testing.expectEqual(c.tab, try dwm.alpha(hwnd, @divTrunc(tab.left + tab.right, 2), 3));
+
+            // A field open in it is layered where its alpha would count,
+            // or the bar's layer cover it; one there as the frame turned
+            // opaque again as well.
+            TestClear.layered_count = 0;
+            TabTitleEditor.begin(window, 0, .{ .left = 10, .top = 2, .right = 100, .bottom = 20 });
+            const edit = window.bar.editor.edit orelse return error.TestUnexpectedResult;
+            defer TabTitleEditor.finish(window, .cancel);
+            try std.testing.expectEqual(c.style == .tabs or device, TestClear.layered_count > 0);
+            if (device or c.mica) continue;
+            TestClear.takes = 1;
+            try std.testing.expect(window.setTransparent(true));
+            const before = TestClear.layered_count;
+            try std.testing.expect(window.setTransparent(false));
+            const again = std.mem.indexOfScalar(win32.HWND, TestClear.layered[before..TestClear.layered_count], edit) != null;
+            try std.testing.expectEqual(c.style == .tabs, again);
+        }
+    }
+}
+
 test "win32: with the tabs in the title bar the caption has the bar's colours, or Mica behind both" {
     // The caption shows beside the bar, under Windows' buttons. Without
     // Mica it is given the bar's colours, as they are now; under
@@ -26909,7 +27012,7 @@ test "win32: an opaque frame's tab bar shows its Mica, but not under window-them
     window.applyTheme();
     try std.testing.expectEqual(calls, dwm.calls);
     try std.testing.expectEqual(1, TestClear.backdrop_count);
-    // Painted over it, shown (`TabBar.paintOverMica`).
+    // Painted over it, shown (`TabBar.paintReached`).
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
     window.relayout();
     _ = win32.InvalidateRect(window.bar.hwnd.?, null, .FALSE);
