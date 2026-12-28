@@ -20265,6 +20265,13 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
             try std.testing.expectEqual(dialog, over.message.?.hwnd.?);
         }
 
+        /// Asked over one of the window's dialogs, it is the window's.
+        fn owned(dialog: win32.HWND) !void {
+            try std.testing.expectEqual(dialog, over.message.?.hwnd.?);
+            try std.testing.expectEqual(over, over.message.?.window.?);
+            try Q.enter(dialog);
+        }
+
         fn inner(dialog: win32.HWND) !void {
             try std.testing.expect(over.message.? != below.?);
             try std.testing.expectEqual(below, over.message.?.below);
@@ -20306,7 +20313,7 @@ test "win32: a dark question's link opens, its text is copied, and one asked ove
 
     const title = try testPrompt(&app, pane, .surface);
     defer TitleDialog.close(window);
-    Q.reset(&app, window, &Q.enter);
+    Q.reset(&app, window, &seen.owned);
     try std.testing.expect(confirm(&app, pane.hwnd, L("It goes."), .ok));
     if (Q.failed) |err| return err;
     try std.testing.expectEqual(1, Q.times);

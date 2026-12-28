@@ -134,9 +134,7 @@ pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
         return null;
     }
     if (SystemColors.contrast() != null) return null;
-    const window: ?*Window = for (app.windows.items) |w| {
-        if (w.hwnd == owner or (owner != null and w.title_prompt.hwnd == owner)) break w;
-    } else null;
+    const window = if (owner) |o| app.windowOf(o) else null;
     if (!if (window) |w| w.dark_frame else Window.nextDark(app)) return null;
 
     var self: MessageDialog = .{ .app = app, .message = message, .window = window, .font = .system(), .answer = message.cancel };
