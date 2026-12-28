@@ -23905,6 +23905,61 @@ test "win32: the tab bar is GDI's until the controls' device is there, then its 
     }
 }
 
+test "win32: a window kept for undo lets its tab bar's layer go, and has another when it is back" {
+    // The device can be lost while the window is out of the app's windows,
+    // where `chromeLost` does not find its bar: drawn on with the next
+    // device, a layer of the lost one's would be refused, for good.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    try TestUndo.enable(&app);
+    defer Undo.test_now = null;
+    app.config.@"window-show-tab-bar" = .always;
+
+    // Another window, so that the app goes on.
+    const other = try testFrame(&app);
+    const other_pane = try testPane(&app, other);
+    other.tab().tree = try .init(alloc, other_pane);
+    other.tab().focused = other_pane;
+    const window = try testFrame(&app);
+    testResize(window, 800, 300);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const bar = &window.bar;
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+    bar.invalidate();
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null);
+
+    TestUndo.close(pane);
+    try std.testing.expectEqualSlices(*Window, &.{other}, app.windows.items);
+    try std.testing.expect(TestUndo.has(&app, pane));
+    try std.testing.expect(bar.layer.bound == null and !bar.layer.refused);
+
+    Chrome.test_lost = true;
+    app.chromeChanged();
+    Chrome.test_lost = false;
+    try std.testing.expect(app.chrome.device == null and app.chrome.maker != null);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+    try std.testing.expect(try app.performAction(.app, .undo, {}));
+    app.createRequested();
+    try std.testing.expectEqualSlices(*Window, &.{ other, window }, app.windows.items);
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try std.testing.expect(bar.layer.bound != null and !bar.layer.refused);
+}
+
 test "win32: the tab bar's layer and GDI draw the same bar" {
     // Every pixel but those of the text, the marks and the round corners,
     // which are smooth on one and not on the other: three tabs, one shown,

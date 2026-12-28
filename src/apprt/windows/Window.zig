@@ -744,6 +744,9 @@ pub fn park(self: *Window) void {
     // the drag no longer finds this bar to take it off
     // (`TabBar.Bar.clearMark`), and `undo` would show it again.
     self.bar.drop_mark = null;
+    // And the bar's layer: `App.chromeLost` no longer finds that either,
+    // and it could not be drawn on with the next device.
+    app.chrome.releaseLayer(app.core_app.alloc, &self.bar.layer);
     for (self.tabs.items) |t| parkTerminals(t);
     _ = win32.ShowWindow(self.hwnd, win32.SW_HIDE);
     const index = std.mem.indexOfScalar(*Window, app.windows.items, self).?;
