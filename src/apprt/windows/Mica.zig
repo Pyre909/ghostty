@@ -1,7 +1,15 @@
-//! Mica behind an opaque frame's tab bar, as behind its title bar, from
-//! Windows 11 22H2 (`Transparency.backdrop_build`). DWM gives an opaque
-//! frame's caption Mica by itself; for the tab bar under it, what was
-//! measured (build 26300) to take:
+//! How far a frame reaches over its tab bar, and Mica behind the bar.
+//!
+//! With `windows-titlebar-style = tabs` the bar is the title bar
+//! (TitleBar.zig), and the frame reaches over it for as long as it is, as
+//! DWM draws the caption's buttons there: transparent or opaque, under any
+//! theme, Mica behind it or not.
+//!
+//! Any other bar is reached over only for Mica: an opaque frame has it
+//! behind its tab bar, as behind its title bar, from Windows 11 22H2
+//! (`Transparency.backdrop_build`). DWM gives an opaque frame's caption
+//! Mica by itself; for the tab bar, what was measured (build 26300) to
+//! take:
 //!
 //! - The frame asks for Mica (DWMSBT_MAINWINDOW) and extends its frame
 //!   over the bar (DwmExtendFrameIntoClientArea). Where the bar then draws
@@ -17,12 +25,12 @@
 //! - Its title field, a child window there, is layered with alpha 255
 //!   (`Transparency.layer`), as a transparent frame's chrome is.
 //!
-//! Not under `window-theme = ghostty`, whose caption and bar are in its
-//! own colours; not for a transparent frame, whose backdrop is
-//! `background-blur`'s (Transparency.zig); not without a title bar, nor
-//! in the quick terminal, a pop-up; and not while the tab overview,
-//! which covers the bar, is open: such a frame keeps the default backdrop
-//! until it first reaches over its bar.
+//! No Mica (`wanted`) under `window-theme = ghostty`, whose caption and bar
+//! are in its own colours, or a contrast theme; nor for a transparent
+//! frame, whose backdrop is `background-blur`'s (Transparency.zig); nor
+//! without a title bar, or in the quick terminal, a pop-up; nor while the
+//! tab overview is open, where it covers the bar: such a frame keeps the
+//! default backdrop until it first has Mica behind its bar.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -33,12 +41,13 @@ const Window = @import("Window.zig");
 
 const log = std.log.scoped(.win32);
 
-/// Give `window`'s frame Mica behind its tab bar, or take it away, as
-/// its bar, theme, decoration and tab overview now ask (`wanted`). The
-/// backdrop is asked for as the frame first reaches over its bar, and then
-/// kept while the frame is opaque, with buffered painting for its bar
+/// Have `window`'s frame reach over its tab bar where the bar is the title
+/// bar, or has Mica behind it, and give or take that Mica, as its bar,
+/// theme, decoration and tab overview now ask (`wanted`). The backdrop is
+/// asked for as the bar first is to have Mica, and then kept while the
+/// frame is opaque, with buffered painting for its bar
 /// (`Transparency.startBufferedPaint`): a frame that never does keeps the
-/// default. The extension follows the bar. A failed call leaves
+/// default. The reach follows the bar. A failed call leaves
 /// `Window.backdrop` and `Window.reach` as they were, so the next
 /// layout tries again, and is said once for the process: a DWM that
 /// refuses would refuse at every WM_SIZE of a resize. Called after every
@@ -70,7 +79,7 @@ fn ask(window: *Window) bool {
     if (!Transparency.startBufferedPaint(window)) return false;
     const hr = Transparency.askBackdrop(window.hwnd, .mica);
     if (hr < 0) {
-        refused("set a window's backdrop to Mica", hr);
+        refused(.backdrop, hr);
         return false;
     }
     window.backdrop = .mica;
@@ -100,8 +109,8 @@ pub fn layerField(window: *const Window) void {
     if (window.bar.editor.edit) |edit| _ = Transparency.layer(edit);
 }
 
-/// If `window` shows Mica behind its bar, take the frame's reach over the
-/// bar away and give it back; what DWM answered, not logged
+/// If `window`'s frame reaches over its bar, or is to, take the reach away
+/// and give it back; what DWM answered, not logged
 /// (`Window.askDwmAgain`). After a reset of the graphics driver DWM was
 /// measured showing black there instead of Mica until the reach changes:
 /// the same one asked for again does nothing. What DWM refuses of it is to
@@ -123,11 +132,12 @@ pub fn composedAgain(window: *Window) win32.HRESULT {
     return hr;
 }
 
-/// Take the frame's reach over its bar away, as `window` turns
-/// transparent (`Window.setTransparent`): a transparent frame's backdrop
-/// is `background-blur`'s (`Transparency.applyBlur`), which replaces
-/// Mica, and its bar is layered, with the title field in it. Left
-/// extended, logged, if DWM refuses; the next layout asks again (`apply`).
+/// Mica goes from behind the bar, and with it the frame's reach over one
+/// that is not the title bar, as `window` turns transparent
+/// (`Window.setTransparent`): a transparent frame's backdrop is
+/// `background-blur`'s (`Transparency.applyBlur`), which replaces Mica, and
+/// its bar is layered, with the title field in it. Left extended, logged,
+/// if DWM refuses; the next layout asks again (`apply`).
 pub fn leave(window: *Window) void {
     if (window.over_mica) {
         const top = if (window.titleTabs()) window.reach else 0;
@@ -139,13 +149,19 @@ pub fn leave(window: *Window) void {
     if (window.bar.editor.edit) |edit| _ = Transparency.unlayer(edit);
 }
 
-/// Whether `refused` has said once that DWM refused.
-var refused_logged = false;
+const Request = enum { backdrop, reach };
 
-fn refused(what: []const u8, hr: win32.HRESULT) void {
-    if (refused_logged) return;
-    refused_logged = true;
-    log.warn("cannot {s}, so the tab bar shows no Mica behind it hr=0x{x}", .{ what, @as(u32, @bitCast(hr)) });
+/// What `refused` has said once that DWM refused.
+var refused_logged: std.EnumSet(Request) = .empty;
+
+fn refused(what: Request, hr: win32.HRESULT) void {
+    if (refused_logged.contains(what)) return;
+    refused_logged.insert(what);
+    const code: u32 = @bitCast(hr);
+    switch (what) {
+        .backdrop => log.warn("cannot set a window's backdrop to Mica, so its tab bar shows none behind it hr=0x{x}", .{code}),
+        .reach => log.warn("cannot change how far a window's frame reaches over its tab bar, so its caption buttons or the Mica there are wrong hr=0x{x}", .{code}),
+    }
 }
 
 /// Whether Mica is to show behind the tab bar. The quick terminal is a
@@ -173,7 +189,7 @@ pub var test_extend: if (builtin.is_test) ?*const fn (win32.HWND, i32) bool else
 fn extend(frame: win32.HWND, top: i32) bool {
     const hr = askExtend(frame, top);
     if (hr >= 0) return true;
-    refused("extend a window's frame over its tab bar", hr);
+    refused(.reach, hr);
     return false;
 }
 

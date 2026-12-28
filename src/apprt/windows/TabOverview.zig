@@ -602,7 +602,8 @@ pub fn open(surface: *Surface) bool {
     // No tab was shown at a sync yet, so this selects the shown one's card.
     sync(window);
     if (!place(window)) return false;
-    // It covers the bar, so the frame need not reach over it (Mica.zig).
+    // It covers a bar that is not the title bar, which the frame then need
+    // not reach over (Mica.zig).
     Mica.apply(window);
     reveal(window);
     window.setKeyboardFocus(edit, true);
