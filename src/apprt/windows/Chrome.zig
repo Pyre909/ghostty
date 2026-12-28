@@ -18,7 +18,11 @@
 //! - Such a field is to be layered with alpha 255 (`Transparency.layer`).
 //!   One that is not shows added to what is behind the frame over Mica.
 //! - In a transparent frame, whose controls are layered, what the layer
-//!   leaves clear shows black: such a control is painted opaque.
+//!   leaves clear shows black: such a control is painted opaque, but for
+//!   where its window is taken away under the layer (`Transparency.setKey`).
+//!   So are round corners over a terminal made, in any frame. The window
+//!   is not to be taken away under the rest: a click there would be the
+//!   terminal's, though the layer is over it.
 //! - A swap chain rather than a DirectComposition surface: as fast to
 //!   paint, and after a device was lost it showed one picture without the
 //!   control where the surface showed ten.

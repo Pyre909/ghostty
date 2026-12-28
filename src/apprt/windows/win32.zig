@@ -187,6 +187,8 @@ pub const WS_EX_LAYERED: DWORD = 0x00080000;
 pub const WS_EX_LAYOUTRTL: DWORD = 0x00400000;
 /// SetLayeredWindowAttributes: the alpha applies.
 pub const LWA_ALPHA: DWORD = 0x00000002;
+/// The window is not there where it paints the key.
+pub const LWA_COLORKEY: DWORD = 0x00000001;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes
 pub extern "user32" fn SetLayeredWindowAttributes(hwnd: HWND, key: COLORREF, alpha: BYTE, flags: DWORD) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-blendfunction
@@ -265,6 +267,7 @@ pub const WM_DISPLAYCHANGE: UINT = 0x007E;
 /// after a reset of the graphics driver).
 pub const WM_DWMCOMPOSITIONCHANGED: UINT = 0x031E;
 pub const WM_PAINT: UINT = 0x000F;
+pub const WM_SHOWWINDOW: UINT = 0x0018;
 pub const WM_NCCREATE: UINT = 0x0081;
 pub const WM_NCDESTROY: UINT = 0x0082;
 /// Sent as a window's caption is drawn active (wParam TRUE) or inactive.

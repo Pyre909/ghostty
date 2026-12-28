@@ -4188,6 +4188,7 @@ pub const App = struct {
         const device = self.chrome.take(self.core_app.alloc) orelse return;
         if (device.lost()) return self.chromeLost();
         for (self.windows.items) |window| window.bar.invalidate();
+        for (self.surfaces.items) |surface| surface.search_bar.invalidate();
     }
 
     /// The controls' device is lost: every layer made with it goes, which
@@ -4202,6 +4203,12 @@ pub const App = struct {
             if (window.bar.layer.bound == null) continue;
             self.chrome.releaseLayer(alloc, &window.bar.layer);
             window.bar.invalidate();
+        }
+        for (self.surfaces.items) |surface| {
+            const bar = &surface.search_bar;
+            if (bar.round.layer.bound == null) continue;
+            self.chrome.releaseLayer(alloc, &bar.round.layer);
+            bar.invalidate();
         }
         self.chrome.release(alloc);
         if (again) self.chrome.want(alloc, self.msg_hwnd);
@@ -7094,6 +7101,10 @@ const TestClear = struct {
     var refuse_backdrop = false;
     /// Whether DWM refuses to turn blur-behind off.
     var refuse_undo = false;
+    /// The colour a control was last taken away where it paints it
+    /// (`Transparency.test_set_key`), and whether Windows refuses.
+    var key: ?win32.COLORREF = null;
+    var refuse_key = false;
 
     fn start(dwm_takes: usize) void {
         takes = dwm_takes;
@@ -7103,6 +7114,9 @@ const TestClear = struct {
         backdrop_count = 0;
         refuse_backdrop = false;
         refuse_undo = false;
+        key = null;
+        refuse_key = false;
+        Transparency.test_set_key = &setKey;
         Transparency.test_blur_behind = &blur;
         Transparency.test_set_alpha = &alpha;
         Transparency.test_backdrop = &backdrop;
@@ -7110,6 +7124,7 @@ const TestClear = struct {
     }
 
     fn stop() void {
+        Transparency.test_set_key = null;
         Transparency.test_blur_behind = null;
         Transparency.test_set_alpha = null;
         Transparency.test_backdrop = null;
@@ -7133,6 +7148,12 @@ const TestClear = struct {
         asked += 1;
         if (takes == 0) return false;
         takes -= 1;
+        return true;
+    }
+
+    fn setKey(_: win32.HWND, color: ?win32.COLORREF) bool {
+        if (refuse_key) return false;
+        key = color;
         return true;
     }
 
@@ -13478,7 +13499,7 @@ test "win32: what is drawn over a transparent window's terminals is layered as i
     // fields, drawn into their surfaces, nor the terminals, whose
     // renderers present with alpha, nor the command palette, an opaque
     // pop-up of its own, its field, list and tip. In an opaque window
-    // none is.
+    // only the search bar is, for its round corners.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -13517,11 +13538,11 @@ test "win32: what is drawn over a transparent window's terminals is layered as i
             window.bar.hwnd,
             a.overlays.link_preview.hwnd,
             a.overlays.readonly.hwnd,
-            a.search_bar.hwnd,
         }) |hwnd| {
             try std.testing.expect(hwnd != null);
             try std.testing.expectEqual(transparent, TestClear.isLayered(hwnd));
         }
+        try std.testing.expect(TestClear.isLayered(a.search_bar.hwnd));
         try std.testing.expect(p.hwnd != null and a.search_bar.edit != null and p.edit != null and p.list != null);
         for ([_]?win32.HWND{ p.hwnd, a.search_bar.edit, p.edit, p.list, a.hwnd, p.tip }) |hwnd| {
             try std.testing.expect(!TestClear.isLayered(hwnd));
@@ -13534,7 +13555,7 @@ test "win32: what is drawn over a transparent window's terminals is layered as i
         app.applyPendingFocus();
     }
     try std.testing.expectEqual(1, TestClear.asked);
-    try std.testing.expectEqual(4, TestClear.layered_count);
+    try std.testing.expectEqual(5, TestClear.layered_count);
 }
 
 test "win32: a tab whose terminal cannot change frames stays where it was" {
@@ -30191,6 +30212,258 @@ test "win32: start_search opens a search bar over its terminal, its field to get
     try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .start_search, .{ .needle = "" }));
     app.forgetClosing(&a.core_surface);
     try std.testing.expect(app.search_focus == null);
+}
+
+test "win32: a search bar has round corners on its layer, while it shows, and is GDI's and square without one" {
+    // The layer is clear past the corners, where the window paints the
+    // colour that takes it away (`Transparency.setKey`), and nowhere else:
+    // the rest of it is what is clicked. The layer goes as the bar hides
+    // and as the device is lost, and another comes; GDI's bar has no
+    // colour that takes it away. A window that cannot be told one keeps
+    // square corners on an opaque layer.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(0);
+    defer TestClear.stop();
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 900, 500);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const bar = &a.search_bar;
+    const colors = SearchBar.Colors.ofFrame(window);
+
+    const step = struct {
+        fn open(of: *Surface) !void {
+            try std.testing.expect(try of.app.performAction(.{ .surface = &of.core_surface }, .start_search, .{ .needle = "" }));
+            of.app.applyPendingFocus();
+            _ = win32.UpdateWindow(of.search_bar.hwnd.?);
+        }
+        // As `run` dispatches the message.
+        fn told(of: *Surface) !void {
+            try std.testing.expect(Chrome.testTold(of.app.msg_hwnd));
+            _ = App.wndProc(of.app.msg_hwnd, WM_GHOSTTY_CHROME, 0, 0);
+            _ = win32.UpdateWindow(of.search_bar.hwnd.?);
+        }
+        /// What the window itself painted at a corner, and under the
+        /// count.
+        fn painted(of: *Surface) ![2]win32.COLORREF {
+            const hwnd = of.search_bar.hwnd.?;
+            const dc = win32.GetDC(hwnd) orelse return error.TestUnexpectedResult;
+            defer _ = win32.ReleaseDC(hwnd, dc);
+            const client = try clientRect(hwnd);
+            const l = searchLayout(of);
+            return .{ win32.GetPixel(dc, client.right - 1, client.bottom - 1), win32.GetPixel(dc, l.label.left, @divTrunc(client.bottom, 2)) };
+        }
+        fn round(of: *Surface, c: SearchBar.Colors) !void {
+            const b = &of.search_bar;
+            const bound = b.round.layer.bound orelse return error.TestUnexpectedResult;
+            try std.testing.expect(bound.clear and bound.shown);
+            try std.testing.expectEqual(c.bar ^ 1, TestClear.key);
+            try std.testing.expectEqual([2]win32.COLORREF{ c.bar ^ 1, c.bar }, try painted(of));
+            try std.testing.expectEqual(0, Chrome.TestPicture.at(0, 0));
+            try std.testing.expectEqual(0, Chrome.TestPicture.at(bound.width - 1, bound.height - 1));
+            // On its left edge, half way down.
+            try std.testing.expectEqual(0xFF, Chrome.TestPicture.at(0, bound.height / 2) >> 24);
+        }
+        fn square(of: *Surface, c: SearchBar.Colors) !void {
+            try std.testing.expect(of.search_bar.round.layer.bound == null);
+            try std.testing.expect(TestClear.key == null);
+            try std.testing.expectEqual([2]win32.COLORREF{ c.border, c.bar }, try painted(of));
+        }
+    };
+
+    // GDI's until the device is there, which it asks for.
+    try step.open(a);
+    try std.testing.expect(app.chrome.maker != null);
+    try step.square(a, colors);
+    try std.testing.expect(TestClear.isLayered(bar.hwnd));
+    try std.testing.expect(!TestClear.isLayered(bar.edit));
+    try step.told(a);
+    try step.round(a, colors);
+    // The field shows over a layer.
+    try std.testing.expect(TestClear.isLayered(bar.edit));
+
+    // Hidden, it has none; shown again, another, without waiting.
+    try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .end_search, {}));
+    app.applyPendingFocus();
+    try std.testing.expect(!shown(bar.hwnd.?));
+    try std.testing.expect(bar.round.layer.bound == null and !bar.round.layer.refused);
+    try step.open(a);
+    try step.round(a, colors);
+
+    // Lost, GDI's; and with the next device's a layer again.
+    Chrome.test_lost = true;
+    app.chromeChanged();
+    Chrome.test_lost = false;
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try step.square(a, colors);
+    TestClear.refuse_key = true;
+    try step.told(a);
+    try std.testing.expect(!bar.round.layer.bound.?.clear);
+    try std.testing.expectEqual([2]win32.COLORREF{ colors.bar, colors.bar }, try step.painted(a));
+    const corner = Chrome.TestPicture.at(0, 0);
+    try std.testing.expectEqual(colors.border, win32.rgb(@truncate(corner >> 16), @truncate(corner >> 8), @truncate(corner)));
+    // Told one again, at the next paint.
+    TestClear.refuse_key = false;
+    bar.invalidate();
+    _ = win32.UpdateWindow(bar.hwnd.?);
+    try step.round(a, colors);
+}
+
+test "win32: a search bar's layer and GDI draw the same bar" {
+    // Every pixel but those of the count, the glyphs and the round
+    // corners, which are smooth on one and not on the other
+    // (`SearchBar.testSmooth`): with the pointer over each button and
+    // each pressed, at two widths, in light and dark.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(0);
+    defer TestClear.stop();
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    testResize(window, 1000, 500);
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+    try std.testing.expect(try app.performAction(.{ .surface = &a.core_surface }, .start_search, .{ .needle = "" }));
+    app.applyPendingFocus();
+    const bar = &a.search_bar;
+    const hwnd = bar.hwnd.?;
+    const m = SearchBar.Metrics.init(Window.dpiOf(&app, hwnd));
+    const widest = (try clientRect(hwnd)).right;
+
+    // The box round what differs, by more than a fifth of the way from
+    // black to white, from the pixel at the box's upper left corner: in
+    // GDI's picture, or the layer's.
+    const ink = struct {
+        fn of(gdi: anytype, r: win32.RECT) ?win32.RECT {
+            var box: ?win32.RECT = null;
+            const back = at(gdi, r.left, r.top);
+            var y = r.top;
+            while (y < r.bottom) : (y += 1) {
+                var x = r.left;
+                while (x < r.right) : (x += 1) {
+                    if (@abs(at(gdi, x, y) - back) < 0x33) continue;
+                    const b = box orelse win32.RECT{ .left = x, .top = y, .right = x, .bottom = y };
+                    box = .{ .left = @min(b.left, x), .top = @min(b.top, y), .right = @max(b.right, x), .bottom = @max(b.bottom, y) };
+                }
+            }
+            return box;
+        }
+        /// Its green, the middle of ClearType's three.
+        fn at(gdi: anytype, x: i32, y: i32) i32 {
+            const c = if (@TypeOf(gdi) == void) Chrome.TestPicture.at(@intCast(x), @intCast(y)) else gdi.at(x, y);
+            return @intCast((c >> 8) & 0xFF);
+        }
+    };
+
+    const Case = struct { hover: SearchBar.Hit = .none, pressed: SearchBar.Hit = .none, dark: bool = true, width: i32 = 1000, matches: usize = 12 };
+    for ([_]Case{
+        .{},
+        .{ .hover = .up },
+        .{ .hover = .down },
+        .{ .hover = .close },
+        .{ .hover = .close, .pressed = .close },
+        .{ .pressed = .up, .dark = false },
+        .{ .hover = .down, .dark = false },
+        // A count wider than its box, which cuts it off at the left.
+        .{ .matches = 1234567 },
+        // As narrow as a terminal may be for the bar, give or take what
+        // the frame's borders take.
+        .{ .width = m.field_min + m.button * 6 + m.count },
+    }) |c| {
+        testResize(window, c.width, 500);
+        window.dark_frame = c.dark;
+        bar.hover = c.hover;
+        bar.pressed = c.pressed;
+        bar.total = c.matches;
+        bar.selected = c.matches - 9;
+        bar.invalidate();
+        _ = win32.UpdateWindow(hwnd);
+        try std.testing.expect(shown(hwnd));
+        const width: usize = bar.round.layer.bound.?.width;
+        const height: usize = bar.round.layer.bound.?.height;
+        try std.testing.expectEqual(width, Chrome.TestPicture.width);
+        try std.testing.expectEqual(c.width == 1000, width == widest);
+
+        const gdi = try Printed.of(hwnd);
+        defer gdi.deinit();
+        var same: usize = 0;
+        for (0..height) |y| for (0..width) |x| {
+            const at: win32.POINT = .{ .x = @intCast(x), .y = @intCast(y) };
+            if (SearchBar.testSmooth(m, gdi.width, gdi.height, bar.text_height, at)) continue;
+            const want = gdi.at(at.x, at.y);
+            const p = Chrome.TestPicture.at(x, y);
+            const got = win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p));
+            if (want != got or p >> 24 != 0xFF) {
+                std.debug.print("pixel {d},{d}: GDI {x} layer {x}, {any}\n", .{ x, y, want, p, c });
+                return error.TestUnexpectedResult;
+            }
+            same += 1;
+        };
+        // Most of the bar is compared.
+        try std.testing.expect(same > width * height / 2);
+
+        // The count, at the right of its box, and each glyph lie where
+        // GDI's do: what is not the colour round them, whose pixel up and
+        // left of a glyph has. And the count's last digit is as high: an
+        // ellipsis is not.
+        const l = searchLayout(a);
+        var last = l.label;
+        last.left = last.right - m.pad * 2;
+        for ([_]win32.RECT{ l.label, last, l.up, l.down, l.close }, [_][2]i32{ .{ 4, 2 }, .{ m.pad * 2, 2 }, .{ 1, 1 }, .{ 1, 1 }, .{ 1, 1 } }) |r, near| {
+            const inner: win32.RECT = if (r.right == l.label.right) .{
+                .left = r.left,
+                .top = r.top + m.pad,
+                .right = r.right,
+                .bottom = r.bottom - m.pad,
+            } else SearchBar.inset(r, m.box_corner);
+            const by_gdi = ink.of(&gdi, inner) orelse return error.TestUnexpectedResult;
+            const by_layer = ink.of({}, inner) orelse return error.TestUnexpectedResult;
+            errdefer std.debug.print("GDI {any} layer {any} {any}\n", .{ by_gdi, by_layer, c });
+            try std.testing.expect(@abs(by_gdi.left - by_layer.left) <= near[0]);
+            try std.testing.expect(@abs(by_gdi.right - by_layer.right) <= near[1]);
+            try std.testing.expect(@abs(by_gdi.top - by_layer.top) <= 1);
+            try std.testing.expect(@abs(by_gdi.bottom - by_layer.bottom) <= 1);
+        }
+    }
 }
 
 test "win32: a search field gets the focus back, and takes its own keys" {

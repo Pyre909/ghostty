@@ -1248,7 +1248,7 @@ pub const Surface = struct {
         self.pwd = null;
         self.ime.pending.clearAndFree(self.app.core_app.alloc);
         self.notifications.deinit(self.app.core_app.alloc);
-        self.search_bar.deinit();
+        self.search_bar.deinit(self.app.core_app.alloc);
         self.overlays.deinit(self.app.core_app.alloc);
     }
 

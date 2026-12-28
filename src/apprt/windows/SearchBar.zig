@@ -27,10 +27,12 @@
 //! act from the field, and its copy, paste and select all act on the field
 //! (`overlay_keys`).
 //!
-//! The count and the buttons are painted with GDI and hit-tested by a pure
-//! `Layout` of the bar's size, its DPI and the field's text height, as the
-//! tab bar's are (TabBar.zig), in the colours `window-theme` gives the
-//! frame.
+//! The count and the buttons are painted on a layer (Chrome.zig), or with
+//! GDI while there is none, and hit-tested by a pure `Layout` of the bar's
+//! size, its DPI and the field's text height, as the tab bar's are
+//! (TabBar.zig), in the colours `window-theme` gives the frame. On a layer
+//! the bar's corners are round, and the terminal shows past them
+//! (RoundLayer.zig).
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -42,10 +44,14 @@ const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const FrameColors = @import("FrameColors.zig");
+const Canvas = @import("Canvas.zig").Canvas;
+const Chrome = @import("Chrome.zig");
+const RoundLayer = @import("RoundLayer.zig");
 const Overlays = @import("Overlays.zig");
 const Transparency = @import("Transparency.zig");
 const overlay_keys = @import("overlay_keys.zig");
-const messageFont = @import("TabBar.zig").messageFont;
+const TabBar = @import("TabBar.zig");
+const messageFont = TabBar.messageFont;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 
@@ -94,6 +100,10 @@ pub const Bar = struct {
     font: ?win32.HGDIOBJ = null,
     font_dpi: u32 = 0,
     text_height: i32 = 0,
+    /// The bar's layer, while it shows, and `font` as it draws it, made
+    /// once for each.
+    round: RoundLayer = .{},
+    format: ?Chrome.Format = null,
     /// The field's background brush for WM_CTLCOLOREDIT, of `brush_color`.
     brush: ?win32.HGDIOBJ = null,
     brush_color: win32.COLORREF = 0,
@@ -118,9 +128,10 @@ pub const Bar = struct {
     }
 
     /// Make the bar's window and its field, hidden, in the terminal's
-    /// frame, unless it has them already, the bar layered if the window is
-    /// transparent (`Transparency.chrome`), and with it the field, drawn
-    /// into its surface. False, logged, if they cannot be made.
+    /// frame, unless it has them already, the bar layered, for its corners
+    /// and for a transparent window (`Transparency.chrome`), and with it
+    /// the field, drawn into its surface. False, logged, if they cannot be
+    /// made.
     fn create(self: *Bar, surface: *Surface) bool {
         if (self.hwnd != null) return true;
         const app = surface.app;
@@ -142,7 +153,7 @@ pub const Bar = struct {
             return false;
         };
         self.hwnd = hwnd;
-        Transparency.chrome(surface.window, hwnd);
+        self.round = .init(hwnd);
         const edit = win32.CreateWindowExW(
             0,
             L("EDIT"),
@@ -197,10 +208,13 @@ pub const Bar = struct {
     /// its frame. If the bar's WM_DESTROY came first, the window let go of
     /// its back-pointer there; if not, it loses it here, as the terminal's
     /// does.
-    pub fn deinit(self: *Bar) void {
+    pub fn deinit(self: *Bar, alloc: std.mem.Allocator) void {
         if (self.hwnd) |hwnd| _ = win32.SetWindowLongPtrW(hwnd, win32.GWLP_USERDATA, 0);
         self.hwnd = null;
         self.edit = null;
+        self.round.destroyed(alloc);
+        if (self.format) |f| f.deinit();
+        self.format = null;
         if (self.font) |f| _ = win32.DeleteObject(f);
         self.font = null;
         self.font_dpi = 0;
@@ -244,9 +258,25 @@ pub const Bar = struct {
         const font = messageFont(dpi) orelse return;
         _ = win32.SendMessageW(edit, win32.WM_SETFONT, @intFromPtr(font), 1);
         if (self.font) |old| _ = win32.DeleteObject(old);
+        if (self.format) |old| old.deinit();
+        self.format = null;
+        // The layer may have been refused for the font.
+        self.round.layer.refused = false;
         self.font = font;
         self.font_dpi = dpi;
         self.text_height = textHeight(edit, font);
+    }
+
+    /// `font` as the layer draws the count with it. Null if there is no
+    /// font, or DirectWrite does not have it.
+    fn formatFor(self: *Bar, device: *const Chrome.Device) ?Chrome.Format {
+        if (self.format) |format| return format;
+        const font = self.font orelse return null;
+        self.format = Chrome.Format.init(device, font, .TRAILING) catch |err| {
+            log.warn("GDI draws a search bar, as DirectWrite cannot draw its font err={}", .{err});
+            return null;
+        };
+        return self.format;
     }
 
     /// The brush WM_CTLCOLOREDIT answers, of `color`, made again when the
@@ -688,6 +718,22 @@ pub fn wndProc(
             return 0;
         },
 
+        // As the tab bar's: what GDI's paint draws, into a DC another
+        // window hands it.
+        win32.WM_PRINTCLIENT => {
+            const hdc = @as(?win32.HDC, @ptrFromInt(wparam)) orelse return 0;
+            var client: RECT = undefined;
+            if (!win32.GetClientRect(hwnd, &client).toBool()) return 0;
+            drawGdi(surface, hwnd, hdc, client, .ofFrame(surface.window));
+            return 0;
+        },
+
+        // A hidden bar keeps no layer: the paint that shows it again makes
+        // another.
+        win32.WM_SHOWWINDOW => if (wparam == 0) {
+            surface.app.chrome.releaseLayer(surface.app.core_app.alloc, &bar.round.layer);
+        },
+
         // The field in the bar's colours.
         win32.WM_CTLCOLOREDIT => {
             const colors = Colors.ofFrame(surface.window);
@@ -779,6 +825,7 @@ pub fn wndProc(
             // again (`applyFont`), though the font itself is kept.
             bar.hwnd = null;
             bar.edit = null;
+            bar.round.destroyed(surface.app.core_app.alloc);
             bar.font_dpi = 0;
             bar.open = false;
             bar.field_focus = false;
@@ -1025,6 +1072,10 @@ fn paint(surface: *Surface, hwnd: win32.HWND) void {
     if (!win32.GetClientRect(hwnd, &client).toBool()) return;
     if (client.right <= 0 or client.bottom <= 0) return;
 
+    const colors = Colors.ofFrame(surface.window);
+    if (paintLayer(surface, hwnd, hdc, client, colors)) return;
+    bar.round.square(hwnd);
+
     // Drawn off the screen, then copied at once, so that it never flickers.
     const mem = win32.CreateCompatibleDC(hdc) orelse return;
     defer _ = win32.DeleteDC(mem);
@@ -1035,29 +1086,69 @@ fn paint(surface: *Surface, hwnd: win32.HWND) void {
         _ = win32.SelectObject(mem, b);
     };
 
-    const dpi = Window.dpiOf(surface.app, hwnd);
-    const colors = Colors.ofFrame(surface.window);
-    const l = Layout.init(.init(dpi), client.right, client.bottom, bar.text_height);
-    const line = @max(1, Metrics.scale(1, dpi));
+    drawGdi(surface, hwnd, mem, client, colors);
+    _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
+}
+
+/// Paint the bar on its layer, if the device it takes is there, as the tab
+/// bar is (`TabBar.paintLayer`). False if the bar is GDI's to paint.
+fn paintLayer(surface: *Surface, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, colors: Colors) bool {
+    const app = surface.app;
+    const alloc = app.core_app.alloc;
+    const bar = &surface.search_bar;
+    app.chrome.want(alloc, app.msg_hwnd);
+    const device = app.chrome.take(alloc) orelse return false;
+    if (bar.round.layer.refused) return false;
+    const format = bar.formatFor(device) orelse {
+        bar.round.layer.refuse(alloc, device);
+        return false;
+    };
+    const m = Metrics.init(Window.dpiOf(app, hwnd));
+    const on = bar.round.begin(alloc, device, hwnd, hdc, client, m.corner, colors.bar) catch |err|
+        return TabBar.refused(app, err);
+    // The field shows over a layer only if it is layered.
+    if (on.first) if (bar.edit) |edit| {
+        _ = Transparency.layer(edit);
+    };
+    draw(bar, .{ .layer = on.painter }, client, m, on.corner, colors, .{ .font = null, .format = format, .across = .right });
+    on.painter.end() catch |err| return TabBar.refused(app, err);
+    return true;
+}
+
+/// `draw` into `mem`, a DC the size of the bar's client area, `client`.
+fn drawGdi(surface: *Surface, hwnd: win32.HWND, mem: win32.HDC, client: RECT, colors: Colors) void {
+    const bar = &surface.search_bar;
+    draw(bar, .{ .gdi = mem }, client, .init(Window.dpiOf(surface.app, hwnd)), 0, colors, .{
+        .font = bar.font,
+        .format = null,
+        .across = .right,
+    });
+}
+
+/// Draw the bar on `canvas`, over its whole client area, `client`, its
+/// corners of radius `corner`; its count in `face`.
+fn draw(
+    bar: *const Bar,
+    canvas: Canvas,
+    client: RECT,
+    m: Metrics,
+    corner: i32,
+    colors: Colors,
+    face: Canvas.Face,
+) void {
+    const l = Layout.init(m, client.right, client.bottom, bar.text_height);
 
     // The bar, framed; the field's box, framed, behind the EDIT.
-    fill(mem, client, colors.border);
-    fill(mem, inset(client, line), colors.bar);
-    fill(mem, l.field, colors.border);
-    fill(mem, inset(l.field, line), colors.field);
+    canvas.round(client, corner, colors.border);
+    canvas.round(inset(client, m.line), @max(0, corner - m.line), colors.bar);
+    canvas.round(l.field, m.box_corner, colors.border);
+    canvas.round(inset(l.field, m.line), m.box_corner - m.line, colors.field);
 
-    _ = win32.SetBkMode(mem, win32.TRANSPARENT);
-    const old_font = if (bar.font) |f| win32.SelectObject(mem, f) else null;
-    defer if (old_font) |f| {
-        _ = win32.SelectObject(mem, f);
-    };
     var buf: [48]u8 = undefined;
     const label = countLabel(&buf, bar.total, bar.selected);
     var wide: [48]u16 = undefined;
     const n = std.unicode.utf8ToUtf16Le(&wide, label) catch 0;
-    var label_rect = l.label;
-    _ = win32.SetTextColor(mem, colors.dim);
-    _ = win32.DrawTextW(mem, &wide, @intCast(n), &label_rect, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_RIGHT | win32.DT_NOPREFIX);
+    canvas.text(wide[0..n], l.label, face, colors.dim);
 
     const buttons = [_]struct { hit: Hit, rect: RECT }{
         .{ .hit = .up, .rect = l.up },
@@ -1066,53 +1157,56 @@ fn paint(surface: *Surface, hwnd: win32.HWND) void {
     };
     for (buttons) |b| {
         if (bar.pressed == b.hit) {
-            fill(mem, b.rect, colors.border);
+            canvas.round(b.rect, m.box_corner, colors.border);
         } else if (bar.hover == b.hit) {
-            fill(mem, b.rect, colors.hover);
+            canvas.round(b.rect, m.box_corner, colors.hover);
         }
-        drawGlyph(mem, b.rect, b.hit, colors.text, line);
+        drawGlyph(canvas, b.rect, b.hit, colors.text, m.line);
     }
+}
 
-    _ = win32.BitBlt(hdc, 0, 0, client.right, client.bottom, mem, 0, 0, win32.SRCCOPY);
+/// For tests: whether `at` in a bar `width` by `height` is where the layer
+/// and GDI draw differently: its round corners, the field's box's and the
+/// buttons', the count, and the glyphs, whose lines are smooth on one and
+/// not on the other.
+pub fn testSmooth(m: Metrics, width: i32, height: i32, text_height: i32, at: win32.POINT) bool {
+    const l = Layout.init(m, width, height, text_height);
+    if (inCorner(.{ .left = 0, .top = 0, .right = width, .bottom = height }, m.corner, at)) return true;
+    if (inCorner(l.field, m.box_corner, at)) return true;
+    if (contains(l.label, at.x, at.y)) return true;
+    for ([_]RECT{ l.up, l.down, l.close }) |b| {
+        if (inCorner(b, m.box_corner, at)) return true;
+        if (contains(inset(b, @divTrunc(m.button, 4)), at.x, at.y)) return true;
+    }
+    return false;
+}
+
+/// For tests: whether `at` is in one of the squares of `radius` in `r`'s
+/// corners.
+fn inCorner(r: RECT, radius: i32, at: win32.POINT) bool {
+    if (!contains(r, at.x, at.y)) return false;
+    return @min(at.x - r.left, r.right - 1 - at.x) < radius and @min(at.y - r.top, r.bottom - 1 - at.y) < radius;
 }
 
 /// A button's glyph, drawn with lines so that it is the same in every
 /// font: a chevron up or down, or a cross.
-fn drawGlyph(hdc: win32.HDC, r: RECT, glyph: Hit, color: win32.COLORREF, width: i32) void {
-    const pen = win32.CreatePen(win32.PS_SOLID, width, color) orelse return;
-    defer _ = win32.DeleteObject(pen);
-    const old = win32.SelectObject(hdc, pen);
-    defer if (old) |o| {
-        _ = win32.SelectObject(hdc, o);
-    };
+fn drawGlyph(canvas: Canvas, r: RECT, glyph: Hit, color: win32.COLORREF, width: i32) void {
     const cx = @divTrunc(r.left + r.right, 2);
     const cy = @divTrunc(r.top + r.bottom, 2);
     const s = @max(2, @divTrunc(r.right - r.left, 6));
     const h = @divTrunc(s, 2);
     switch (glyph) {
-        .up => {
-            const p = [_]win32.POINT{ .{ .x = cx - s, .y = cy + h }, .{ .x = cx, .y = cy - h }, .{ .x = cx + s + 1, .y = cy + h + 1 } };
-            _ = win32.Polyline(hdc, &p, p.len);
-        },
-        .down => {
-            const p = [_]win32.POINT{ .{ .x = cx - s, .y = cy - h }, .{ .x = cx, .y = cy + h }, .{ .x = cx + s + 1, .y = cy - h - 1 } };
-            _ = win32.Polyline(hdc, &p, p.len);
-        },
+        .up => canvas.lines(&.{ .{ .x = cx - s, .y = cy + h }, .{ .x = cx, .y = cy - h }, .{ .x = cx + s, .y = cy + h } }, width, color),
+        .down => canvas.lines(&.{ .{ .x = cx - s, .y = cy - h }, .{ .x = cx, .y = cy + h }, .{ .x = cx + s, .y = cy - h } }, width, color),
         .close => {
-            const a = [_]win32.POINT{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h + 1, .y = cy + h + 1 } };
-            const b = [_]win32.POINT{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h - 1, .y = cy + h + 1 } };
-            _ = win32.Polyline(hdc, &a, a.len);
-            _ = win32.Polyline(hdc, &b, b.len);
+            canvas.lines(&.{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h, .y = cy + h } }, width, color);
+            canvas.lines(&.{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h, .y = cy + h } }, width, color);
         },
         .none => {},
     }
 }
 
-pub fn fill(hdc: win32.HDC, r: RECT, color: win32.COLORREF) void {
-    const brush = win32.CreateSolidBrush(color) orelse return;
-    defer _ = win32.DeleteObject(brush);
-    _ = win32.FillRect(hdc, &r, brush);
-}
+pub const fill = @import("Canvas.zig").fillGdi;
 
 pub fn inset(r: RECT, by: i32) RECT {
     return .{ .left = r.left + by, .top = r.top + by, .right = r.right - by, .bottom = r.bottom - by };
@@ -1139,6 +1233,12 @@ pub const Metrics = struct {
     count: i32,
     /// Each button, square.
     button: i32,
+    /// The width of the frames' and the glyphs' lines.
+    line: i32,
+    /// The radius of the bar's corners on a layer, and of those of the
+    /// field's box and of the highlight of a button.
+    corner: i32,
+    box_corner: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
@@ -1151,6 +1251,9 @@ pub const Metrics = struct {
             .inset = scale(4, dpi),
             .count = scale(56, dpi),
             .button = scale(28, dpi),
+            .line = @max(1, scale(1, dpi)),
+            .corner = scale(8, dpi),
+            .box_corner = scale(4, dpi),
         };
     }
 

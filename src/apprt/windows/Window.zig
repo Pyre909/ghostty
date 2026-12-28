@@ -1678,13 +1678,12 @@ pub fn setTransparent(self: *Window, on: bool) bool {
     }
 
     // Made for the bar as it was, layered or not: the paint below makes
-    // another.
+    // another. A search bar is layered in either.
     self.app.chrome.releaseLayer(self.app.core_app.alloc, &self.bar.layer);
     Transparency.chromeAgain(self, self.bar.hwnd);
     Transparency.chromeAgain(self, self.bar.overview);
     for (self.app.surfaces.items) |surface| {
         if (surface.window != self) continue;
-        Transparency.chromeAgain(self, surface.search_bar.hwnd);
         surface.overlays.chromeAgain(self);
         if (!on) {
             surface.setRenderTarget(surface.render_hwnd, false);

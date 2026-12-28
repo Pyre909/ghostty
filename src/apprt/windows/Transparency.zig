@@ -316,7 +316,7 @@ pub fn layer(hwnd: win32.HWND) bool {
     _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style);
     if (!layer_failed_logged) {
         layer_failed_logged = true;
-        log.warn("a window over a transparent terminal cannot be layered, so it shows blended with what is behind it err={}", .{err});
+        log.warn("a control cannot be layered, so it has square corners and shows blended with what is behind a transparent window err={}", .{err});
     }
     return false;
 }
@@ -330,6 +330,23 @@ pub fn layerAt(hwnd: win32.HWND, alpha: u8) bool {
     const layered: isize = win32.WS_EX_LAYERED;
     _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_EXSTYLE, style | layered);
     return setAlpha(hwnd, alpha);
+}
+
+/// For tests: answers in place of SetLayeredWindowAttributes in `setKey`.
+pub var test_set_key: if (builtin.is_test) ?*const fn (win32.HWND, ?win32.COLORREF) bool else void =
+    if (builtin.is_test) null else {};
+
+/// Take `hwnd`, layered (`layer`), away wherever it paints `color` itself,
+/// or nowhere (null); whether it is. What is behind the window shows there
+/// and has the clicks, under whatever a layer of the control's
+/// (Chrome.zig) leaves clear: its round corners. Measured over both kinds
+/// of terminal, in an opaque frame and in a transparent one.
+pub fn setKey(hwnd: win32.HWND, color: ?win32.COLORREF) bool {
+    if (builtin.is_test) if (test_set_key) |answer| return answer(hwnd, color);
+    const flags = if (color == null) win32.LWA_ALPHA else win32.LWA_ALPHA | win32.LWA_COLORKEY;
+    if (win32.SetLayeredWindowAttributes(hwnd, color orelse 0, 255, flags).toBool()) return true;
+    log.warn("cannot change what a control shows behind it err={}", .{win32.GetLastError()});
+    return false;
 }
 
 fn setAlpha(hwnd: win32.HWND, alpha: u8) bool {
