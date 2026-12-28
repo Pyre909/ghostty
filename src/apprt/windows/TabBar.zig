@@ -1049,7 +1049,7 @@ pub fn wndProc(
 }
 
 /// The layout of `window`'s tabs in its bar, whose window is `hwnd`.
-fn layoutOf(window: *Window, hwnd: win32.HWND) Layout {
+pub fn layoutOf(window: *Window, hwnd: win32.HWND) Layout {
     var client: RECT = undefined;
     const width = if (win32.GetClientRect(hwnd, &client).toBool()) client.right else 0;
     const m: Metrics = .init(Window.dpiOf(window.app, hwnd));
@@ -1422,7 +1422,9 @@ pub const Metrics = struct {
     }
 };
 
-/// Where `count` tabs go in a bar `width` wide, scrolled by `scroll`.
+/// Where `count` tabs go, scrolled by `scroll`, in the `width` of a bar
+/// that they and "+" share: all of it but the place it is dragged by
+/// (`TitleBar.grip`).
 pub const Layout = struct {
     m: Metrics,
     count: usize,

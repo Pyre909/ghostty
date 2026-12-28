@@ -17151,11 +17151,7 @@ fn testWheel(delta: i16) win32.WPARAM {
 /// For tests: the layout of `window`'s bar now, as its window procedure
 /// works it out.
 fn testBarLayout(window: *Window) TabBar.Layout {
-    const bar = window.bar.hwnd.?;
-    var client: win32.RECT = undefined;
-    if (!win32.GetClientRect(bar, &client).toBool()) client.right = 0;
-    const m: TabBar.Metrics = .init(Window.dpiOf(window.app, bar));
-    return .init(m, window.tabs.items.len, @max(0, client.right - TitleBar.grip(window, m)), window.bar.scroll);
+    return TabBar.layoutOf(window, window.bar.hwnd.?);
 }
 
 /// For tests: run the teardowns posted so far.
@@ -26718,7 +26714,11 @@ test "win32: a frame with the tabs in its title bar is wide enough for its butto
     try std.testing.expect(!window.titleTabs());
     const layout = testBarLayout(window);
     try std.testing.expect(layout.max_scroll > 0);
-    try std.testing.expectEqual((try clientRect(window.bar.hwnd.?)).right, layout.plusRect().right);
+    const bar = window.bar.hwnd.?;
+    const right = (try clientRect(bar)).right;
+    try std.testing.expectEqual(right, layout.plusRect().right);
+    _ = win32.SendMessageW(bar, win32.WM_MOUSEMOVE, 0, testPoint(right - @divTrunc(m.plus, 2), @divTrunc(m.height, 2)));
+    try std.testing.expectEqual(TabBar.Hit.plus, window.bar.hover);
 }
 
 test "win32: a tab scrolled under + does not show in the place after it, which the title bar is dragged by" {
