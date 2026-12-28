@@ -1030,10 +1030,13 @@ pub const App = struct {
 
     /// End the wait `waitForHandoff` armed, for a console that came or
     /// one that did not in time; `run` then quits if no window is open.
+    /// OLE, which `startUp` left for the console's window to show first,
+    /// starts now.
     fn endHandoffWait(self: *App) void {
         if (!self.awaiting_handoff) return;
         _ = win32.KillTimer(self.msg_hwnd, handoff_wait_timer_id);
         self.awaiting_handoff = false;
+        self.startOle();
     }
 
     /// Record the consoles handed off (WM_GHOSTTY_HANDOFF) for `run` to
@@ -1082,9 +1085,9 @@ pub const App = struct {
     /// window fail, the console is closed.
     fn openHandoff(self: *App, request: *HandoffRequest) void {
         defer request.destroy(self.core_app.alloc);
-        // Its window, or its failure, ends the wait: a window that cannot
-        // open leaves none, and the instance quits as one would.
-        self.endHandoffWait();
+        // Its window, once it shows, or its failure ends the wait: a window
+        // that cannot open leaves none, and the instance quits as one would.
+        defer self.endHandoffWait();
         const overrides: Overrides = .{ .handoff = &request.handoff };
         const window = self.newWindow(null, .normal, &overrides) catch |err| {
             log.warn("cannot open a window for a console handed off, closing it err={}", .{err});
@@ -1928,23 +1931,23 @@ pub const App = struct {
         self.awaiting_handoff = startedByCom(arguments);
         self.startIpc();
         self.startHandoff();
+        try self.openFirstWindows(arguments);
+        // With a console still to come, once its window shows
+        // (`endHandoffWait`).
+        if (!self.awaiting_handoff) self.startOle();
+        self.showConfigErrors();
+    }
 
+    /// Open the windows this launch starts with, or wait for the console
+    /// it was started for.
+    fn openFirstWindows(self: *App, arguments: []const [:0]const u8) !void {
         // Started by COM for the console handoff class: the console is the
         // window, and saved ones stay for the user's next launch.
-        if (self.awaiting_handoff) {
-            self.waitForHandoff();
-            self.startOle();
-            self.showConfigErrors();
-            return;
-        }
+        if (self.awaiting_handoff) return self.waitForHandoff();
 
         // The windows a session's end closed come back in place of the
         // initial window, as macOS has them.
-        if (self.restoreSession(arguments) > 0) {
-            self.startOle();
-            self.showConfigErrors();
-            return;
-        }
+        if (self.restoreSession(arguments) > 0) return;
 
         // Create the initial window directly, not through the core's
         // `.new_window` as GTK's `activate` does. If it cannot open, the
@@ -1960,14 +1963,13 @@ pub const App = struct {
                 return err;
             };
         }
-        self.startOle();
-        self.showConfigErrors();
     }
 
     /// Start OLE, which drag and drop needs besides COM, and give the
     /// terminals there are their drop targets; each later one gets its own
-    /// as it is made (`DropTarget.register`). After the first windows, not
-    /// in `init`: the first registration of a process loads what a drag
+    /// as it is made (`DropTarget.register`). Once a process, after its
+    /// first windows (`startUp`, `endHandoffWait`), not in `init`: the
+    /// first registration loads what a drag
     /// takes, 5.9 ms in the VM, which would keep the first window off the
     /// screen as long. Until then, or without OLE, a terminal takes files
     /// as WM_DROPFILES.
@@ -40702,7 +40704,9 @@ test "win32: quitting stops the app's IPC, and so does the session's end" {
 
 test "win32: a console handed off opens a window, maximized as its program asked, or is closed" {
     // On a desktop of its own: its windows show (testOnOwnDesktop).
-    try testOnOwnDesktop(testHandoffWindow, .{});
+    // With the console's window made while the instance waits for it, and
+    // after its wait timed out.
+    for ([_]bool{ false, true }) |late| try testOnOwnDesktop(testHandoffWindow, .{late});
 }
 
 test "win32: quitting stops serving consoles handed off, and so does the session's end" {
@@ -40773,6 +40777,8 @@ fn testHandoffQuit() !void {
 const TestHandoff = struct {
     var taken: ?termio.Exec.Handoff = null;
     var fail = false;
+    /// Whether OLE had started as the last terminal was made.
+    var ole = false;
 
     fn start() void {
         TestQuick.start();
@@ -40782,6 +40788,7 @@ const TestHandoff = struct {
     }
 
     fn create(w: *Window, opts: Surface.Options) anyerror!*Surface {
+        ole = w.app.ole_initialized;
         if (fail) return error.TestPaneFailed;
         const pane = try TestQuick.create(w, opts);
         if (opts.overrides) |o| if (o.handoff) |slot| {
@@ -40799,8 +40806,8 @@ const TestHandoff = struct {
 
 /// The test of a console handed off, run by its test on a desktop of its
 /// own: through the class, as OpenConsole hands one over, to the message,
-/// the request and the window.
-fn testHandoffWindow() !void {
+/// the request and the window; `late`, the instance no longer waits for it.
+fn testHandoffWindow(late: bool) !void {
     // Without input methods on this thread, made before its first window.
     // With the class served, Windows' text services never finish starting
     // for a thread that runs no message loop, as a test's does not
@@ -40816,10 +40823,15 @@ fn testHandoffWindow() !void {
     defer core_app.surfaces.deinit(alloc);
     core_app.focused_surface = null;
     var app: App = undefined;
+    // OLE outlives every window, as in `App.terminate`.
+    var ole = false;
+    defer if (ole) win32.OleUninitialize();
     try testApp(&app, &core_app);
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
+    defer ole = app.ole_initialized;
+    app.com_initialized = true;
     defer _ = testTakeQuit();
     _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
     TestHandoff.start();
@@ -40849,6 +40861,8 @@ fn testHandoffWindow() !void {
     app.quit_timer = .expired;
     try std.testing.expect(!app.quitsNow());
     app.quit_timer = .off;
+    // OLE waits with it.
+    try std.testing.expect(!app.ole_initialized);
 
     // Read, it is recorded; `run` opens its window, maximized, and its
     // terminal has the console.
@@ -40863,13 +40877,20 @@ fn testHandoffWindow() !void {
         // The wait's timer fires before `run` opens the window, as in the
         // modal loop of a configuration errors' box: the console recorded
         // still keeps the instance.
-        _ = App.wndProc(app.msg_hwnd, win32.WM_TIMER, handoff_wait_timer_id, 0);
-        try std.testing.expect(!app.awaiting_handoff);
+        if (late) _ = App.wndProc(app.msg_hwnd, win32.WM_TIMER, handoff_wait_timer_id, 0);
+        try std.testing.expectEqual(!late, app.awaiting_handoff);
         app.quit_timer = .expired;
         try std.testing.expect(!app.quitsNow());
         app.quit_timer = .off;
+        // OLE starts as the wait ends, for the terminal there is by then or
+        // for the one to come.
+        try std.testing.expectEqual(late, app.ole_initialized);
         app.createRequested();
         try std.testing.expectEqual(1, app.windows.items.len);
+        try std.testing.expectEqual(late, TestHandoff.ole);
+        try std.testing.expect(app.ole_initialized);
+        try std.testing.expectEqual(1, app.surfaces.items.len);
+        try std.testing.expect(app.surfaces.items[0].drop_target != null);
         // The console came: the wait is over, its timer gone.
         try std.testing.expect(!app.awaiting_handoff);
         try std.testing.expect(!win32.KillTimer(app.msg_hwnd, handoff_wait_timer_id).toBool());
@@ -41520,6 +41541,8 @@ test "win32: an instance's initial window names its own IPC pipe to its terminal
 /// The test of the initial window's terminals and IPC, run by its test on
 /// a desktop of its own.
 fn testIpcInitialWindow() !void {
+    // Without input methods, as OLE starts (testHandoffWindow).
+    try std.testing.expect(win32.ImmDisableIME(0).toBool());
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -41527,10 +41550,15 @@ fn testIpcInitialWindow() !void {
     defer core_app.surfaces.deinit(alloc);
     core_app.focused_surface = null;
     var app: App = undefined;
+    // OLE outlives every window, as in `App.terminate`.
+    var ole = false;
+    defer if (ole) win32.OleUninitialize();
     try testApp(&app, &core_app);
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
+    defer ole = app.ole_initialized;
+    app.com_initialized = true;
     _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
     TestQuick.start();
     defer TestQuick.stop();
@@ -41540,8 +41568,11 @@ fn testIpcInitialWindow() !void {
         var count: usize = 0;
         var buf: IpcClient.InstanceBuf = undefined;
         var named: ?IpcClient.Instance = null;
+        /// Whether OLE had started as the last terminal was made.
+        var with_ole = false;
 
         fn create(w: *Window, opts: Surface.Options) anyerror!*Surface {
+            with_ole = w.app.ole_initialized;
             const pane = try TestQuick.create(w, opts);
             var env = try pane.defaultTermioEnv();
             defer env.deinit();
@@ -41561,6 +41592,10 @@ fn testIpcInitialWindow() !void {
     try std.testing.expect(app.ipc_instance != null);
     try std.testing.expectEqual(1, app.windows.items.len);
     try std.testing.expectEqual(1, Made.count);
+    // OLE starts once the window is there, and its terminal takes drops.
+    try std.testing.expect(!Made.with_ole);
+    try std.testing.expect(app.ole_initialized);
+    try std.testing.expect(app.surfaces.items[0].drop_target != null);
     const named = Made.named orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(std.os.windows.GetCurrentProcessId(), named.pid);
     try std.testing.expectEqualStrings(class, named.class orelse return error.TestUnexpectedResult);
