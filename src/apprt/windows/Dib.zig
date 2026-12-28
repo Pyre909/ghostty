@@ -183,6 +183,11 @@ test "win32: a box's corners are rounded into what is behind it, smoothly, and n
     roundIn(&pixels, width, .{ .left = -4, .top = -4, .right = 27, .bottom = 18 }, 4, back);
     try testing.expectEqual(square[0], pixels[0]);
     try testing.expectEqualSlices(u8, &back, pixels[17 * width + 26][0..3]);
+    // By one pixel, right and below: none goes to the next row.
+    pixels = square;
+    roundIn(&pixels, width, .{ .left = 3, .top = 2, .right = width + 1, .bottom = height + 1 }, 6, back);
+    try testing.expectEqualSlices(u8, &back, pixels[2 * width + 3][0..3]);
+    for (0..height) |y| try testing.expectEqual(square[y * width], pixels[y * width]);
     // No radius, and no box.
     pixels = square;
     roundIn(&pixels, width, box, 0, back);

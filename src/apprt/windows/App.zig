@@ -24175,6 +24175,16 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         }
         const button = if (c.hover == .plus) TabBar.Colors.of(window).hover else ground;
         try std.testing.expectEqual(button, gdi.at(beside, @divTrunc(plus.bottom, 2)));
+
+        // The colour mark's middle, on both, where the bar has room for it.
+        if (c.width < 1000) continue;
+        const mark = TabBar.markIn(l.m, l.tabRect(1));
+        const x = @divTrunc(mark.left + mark.right, 2);
+        const y = @divTrunc(mark.top + mark.bottom, 2);
+        const rgb = window.tabs.items[1].color.?.rgb();
+        try std.testing.expectEqual(win32.rgb(rgb[0], rgb[1], rgb[2]), gdi.at(x, y));
+        const p = Chrome.TestPicture.at(@intCast(x), @intCast(y));
+        try std.testing.expectEqual(0xFF000000 | @as(u32, rgb[0]) << 16 | @as(u32, rgb[1]) << 8 | rgb[2], if (mica) p else p | 0xFF000000);
     };
     try std.testing.expect(under > 0);
 }
@@ -33160,6 +33170,10 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
     const hwnd = o.hwnd.?;
 
     var scrolled: usize = 0;
+    // How often a card was under the header's lower edge, and a tab's
+    // colour mark showed.
+    var under: usize = 0;
+    var marks: usize = 0;
     const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700 };
     for ([_]Case{
         .{},
@@ -33224,8 +33238,48 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
             if (y < l.gridRect().top or y >= gdi.height) continue;
             try std.testing.expectEqual(win32.rgb(bg.r, bg.g, bg.b), layer.at(x, y));
             try std.testing.expectEqual(if (i == window.selected) accent else colors.border, layer.at(card.left, y));
+            // The ring, a line away from the card.
             try std.testing.expectEqual(if (i == c.selected) colors.text else colors.bar, layer.at(card.left - l.m.line - 1, y));
+            try std.testing.expectEqual(colors.bar, layer.at(card.left - 1, y));
         }
+
+        // A card's title row, and its tab's colour mark.
+        const header = l.gridRect().top - @divTrunc(l.m.pad, 2);
+        for (0..l.count) |i| {
+            const title = l.titleRect(i);
+            const y = @divTrunc(title.top + title.bottom, 2);
+            if (title.top < header or title.bottom > gdi.height) continue;
+            const hovered = switch (c.hover) {
+                .card, .close => |h| h == i,
+                .none, .plus => false,
+            };
+            try std.testing.expectEqual(if (hovered) colors.hover else colors.field, layer.at(title.left + l.m.line, y));
+            const color = o.tabs[o.kept.items[i]].color orelse continue;
+            const rgb = color.rgb();
+            const mark = TabOverview.markPlace(l.m, title).mark;
+            for ([_]win32.COLORREF{
+                layer.at(@divTrunc(mark.left + mark.right, 2), y),
+                gdi.at(@divTrunc(mark.left + mark.right, 2), y),
+            }) |at| try std.testing.expectEqual(win32.rgb(rgb[0], rgb[1], rgb[2]), at);
+            marks += 1;
+        }
+
+        // The header covers the cards scrolled under it, to its last line.
+        for (0..l.count) |i| {
+            const card = l.cardRect(i);
+            if (card.top >= header or card.bottom <= header) continue;
+            const x = @divTrunc(card.left + card.right, 2);
+            try std.testing.expectEqual(colors.bar, layer.at(x, header - 1));
+            try std.testing.expect(layer.at(x, header) != colors.bar);
+            under += 1;
+        }
+        // In it the field's box, framed, and the "+".
+        const box = l.fieldRect();
+        const middle = @divTrunc(box.top + box.bottom, 2);
+        try std.testing.expectEqual(colors.border, layer.at(box.left, middle));
+        try std.testing.expectEqual(colors.field, layer.at(box.left + l.m.line, middle));
+        const button = if (c.pressed == .plus) colors.border else if (c.hover == .plus) colors.hover else colors.bar;
+        try std.testing.expectEqual(button, layer.at(l.plusRect().left + 1, middle));
 
         // A card's corner is the overview's colour on its layer, where
         // GDI has the card's frame.
@@ -33236,6 +33290,7 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
         }
     }
     try std.testing.expectEqual(2, scrolled);
+    try std.testing.expect(under > 0 and marks > 0);
 }
 
 test "win32: the tab overview has a layer while there is a device, and is GDI's without one" {
@@ -33264,11 +33319,15 @@ test "win32: the tab overview has a layer while there is a device, and is GDI's 
     const t = try TestOverview.init(&app);
     const window = t.window;
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
-    // As `run` dispatches the message.
+    // As `run` dispatches the message. The field is drawn again too: it is
+    // layered as the layer is made, and starts from nothing.
     const told = struct {
         fn f(of: *Window) !void {
             try std.testing.expect(Chrome.testTold(of.app.msg_hwnd));
+            _ = win32.UpdateWindow(of.overview.edit.?);
+            try std.testing.expect(!win32.GetUpdateRect(of.overview.edit.?, null, .FALSE).toBool());
             _ = App.wndProc(of.app.msg_hwnd, WM_GHOSTTY_CHROME, 0, 0);
+            try std.testing.expect(win32.GetUpdateRect(of.overview.edit.?, null, .FALSE).toBool());
             _ = win32.UpdateWindow(of.overview.hwnd.?);
         }
     }.f;
@@ -33298,10 +33357,13 @@ test "win32: the tab overview has a layer while there is a device, and is GDI's 
         try std.testing.expect(o.layer.bound != null);
     }
 
-    // Closed, it has none, nor a format of its font; opened, both.
-    try std.testing.expect(o.formats != null);
+    // Closed, it has none, nor a format of its font, which nothing holds
+    // any more; opened, both.
+    const format: *com.IUnknown = @ptrCast(o.formats.?.label.text);
+    com.addRef(format);
     try toggleOverview(&app, t.panes[0]);
     try std.testing.expect(o.layer.bound == null and o.formats == null);
+    try std.testing.expectEqual(0, format.vtable.Release(format));
     app.chromeChanged();
     try toggleOverview(&app, t.panes[0]);
     _ = win32.UpdateWindow(o.hwnd.?);
@@ -34622,6 +34684,11 @@ test "win32: a row of the command palette is drawn where the list asks, its tint
         var y: i32 = 0;
         while (y < all.bottom) : (y += 1) for ([_]i32{ item.left - 1, item.right }) |side| {
             try std.testing.expectEqual(outside, win32.GetPixel(dc, side, y));
+        };
+
+        // All of the row, to its corners.
+        for ([_]i32{ item.left, item.right - 1 }) |side| for ([_]i32{ item.top, item.bottom - 1 }) |end| {
+            try std.testing.expectEqual(look.back, win32.GetPixel(dc, side, end));
         };
 
         // The gap between two rows' tints is the palette's colour, and so

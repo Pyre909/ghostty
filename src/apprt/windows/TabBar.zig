@@ -1522,7 +1522,7 @@ fn markPlace(m: Metrics, r: RECT) MarkPlace {
 
 /// Where a tab at `r` draws its colour mark, if it has a colour: a
 /// square at its padding, half way down it.
-fn markIn(m: Metrics, r: RECT) RECT {
+pub fn markIn(m: Metrics, r: RECT) RECT {
     return markPlace(m, r).mark;
 }
 
