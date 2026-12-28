@@ -345,7 +345,7 @@ fn isRound(comptime class: []const u8) bool {
 /// layered for them (null): said once, and it and all others with round
 /// corners are square from now on, layered as other chrome is
 /// (`Transparency.chromeAgain`) and drawn by GDI.
-fn allSquare(app: *App, err: ?@TypeOf(win32.GetLastError())) void {
+fn allSquare(app: *App, err: ?win32.Win32Error) void {
     if (square) return;
     square = true;
     const why = "a terminal's labels have square corners: one ";
