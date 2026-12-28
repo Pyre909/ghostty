@@ -146,7 +146,7 @@ const Maker = struct {
     }
 };
 
-const Error = error{
+pub const Error = error{
     /// The device is gone, and with it everything made on it.
     ChromeLost,
     ChromeFailed,
@@ -176,10 +176,11 @@ pub const Device = struct {
         const dxgi = try com.queryInterface(made.device, api.IDXGIDevice);
         defer com.release(dxgi);
         const factory = factory: {
-            var adapter: ?*api.IDXGIAdapter = null;
-            try check("IDXGIDevice.GetAdapter", dxgi.vtable.GetAdapter(dxgi, &adapter));
-            defer com.release(adapter.?);
-            break :factory try adapter.?.getParent(api.IDXGIFactory2);
+            var got: ?*api.IDXGIAdapter = null;
+            try check("IDXGIDevice.GetAdapter", dxgi.vtable.GetAdapter(dxgi, &got));
+            const adapter = got orelse return error.ChromeFailed;
+            defer com.release(adapter);
+            break :factory try adapter.getParent(api.IDXGIFactory2);
         };
         errdefer com.release(factory);
 
@@ -189,35 +190,37 @@ pub const Device = struct {
             // once, which is all a single-threaded factory asks.
             var made_factory: ?*anyopaque = null;
             try check("D2D1CreateFactory", create(.SINGLE_THREADED, &d2d1.ID2D1Factory1.IID, null, &made_factory));
-            const d2d_factory: *d2d1.ID2D1Factory1 = @ptrCast(@alignCast(made_factory.?));
+            const d2d_factory: *d2d1.ID2D1Factory1 = @ptrCast(@alignCast(made_factory orelse return error.ChromeFailed));
             defer com.release(d2d_factory);
-            var device: ?*d2d1.ID2D1Device = null;
-            try check("ID2D1Factory1.CreateDevice", d2d_factory.vtable.CreateDevice(d2d_factory, dxgi, &device));
-            defer com.release(device.?);
+            var made_device: ?*d2d1.ID2D1Device = null;
+            try check("ID2D1Factory1.CreateDevice", d2d_factory.vtable.CreateDevice(d2d_factory, dxgi, &made_device));
+            const device = made_device orelse return error.ChromeFailed;
+            defer com.release(device);
             var context: ?*d2d1.ID2D1DeviceContext = null;
-            try check("ID2D1Device.CreateDeviceContext", device.?.vtable.CreateDeviceContext(
-                device.?,
+            try check("ID2D1Device.CreateDeviceContext", device.vtable.CreateDeviceContext(
+                device,
                 d2d1.D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
                 &context,
             ));
-            break :d2d context.?;
+            break :d2d context orelse return error.ChromeFailed;
         };
         errdefer com.release(d2d);
-        var brush: ?*d2d1.ID2D1SolidColorBrush = null;
+        var made_brush: ?*d2d1.ID2D1SolidColorBrush = null;
         try check("ID2D1RenderTarget.CreateSolidColorBrush", d2d.target().vtable.CreateSolidColorBrush(
             d2d.target(),
             &colorOf(0),
             null,
-            &brush,
+            &made_brush,
         ));
-        errdefer com.release(brush.?);
+        const brush = made_brush orelse return error.ChromeFailed;
+        errdefer com.release(brush);
 
         const text = text: {
-            const create = try systemProc(DWriteCreateFactoryFn, "dwrite.dll", "DWriteCreateFactory");
+            const create = try systemProc(dwrite.DWriteCreateFactoryFn, "dwrite.dll", "DWriteCreateFactory");
             var made_factory: ?*com.IUnknown = null;
             // The process's one, which its fonts are cached in.
             try check("DWriteCreateFactory", create(.SHARED, &dwrite.IID_IDWriteFactory, &made_factory));
-            break :text @as(*dwrite.IDWriteFactory, @ptrCast(@alignCast(made_factory.?)));
+            break :text @as(*dwrite.IDWriteFactory, @ptrCast(@alignCast(made_factory orelse return error.ChromeFailed)));
         };
         errdefer com.release(text);
         const interop = try text.getGdiInterop();
@@ -227,7 +230,7 @@ pub const Device = struct {
             const create = try systemProc(api.DCompositionCreateDeviceFn, "dcomp.dll", "DCompositionCreateDevice");
             var device: ?*anyopaque = null;
             try check("DCompositionCreateDevice", create(null, &api.IDCompositionDevice.IID, &device));
-            break :compositor @as(*api.IDCompositionDevice, @ptrCast(@alignCast(device.?)));
+            break :compositor @as(*api.IDCompositionDevice, @ptrCast(@alignCast(device orelse return error.ChromeFailed)));
         };
         errdefer com.release(compositor);
 
@@ -236,7 +239,7 @@ pub const Device = struct {
             .context = made.context,
             .factory = factory,
             .d2d = d2d,
-            .brush = brush.?,
+            .brush = brush,
             .text = text,
             .interop = interop,
             .compositor = compositor,
@@ -291,21 +294,22 @@ const Watch = struct {
             com.release(device);
             return none("CreateEventW", @intCast(@backingInt(win32.GetLastError())));
         };
-        var wait: ?win32.HANDLE = null;
-        if (!kernel32.RegisterWaitForSingleObject(
-            &wait,
+        var registered: ?win32.HANDLE = null;
+        const waits = kernel32.RegisterWaitForSingleObject(
+            &registered,
             event,
             signaled,
             hwnd,
             internal_os.windows.INFINITE,
             internal_os.windows.WT_EXECUTEONLYONCE,
-        ).toBool()) {
+        ).toBool();
+        const wait = (if (waits) registered else null) orelse {
             const err: u32 = @intCast(@backingInt(win32.GetLastError()));
             _ = win32.CloseHandle(event);
             com.release(device);
             return none("RegisterWaitForSingleObject", err);
-        }
-        var self: Watch = .{ .device = device, .cookie = 0, .event = event, .wait = wait.? };
+        };
+        var self: Watch = .{ .device = device, .cookie = 0, .event = event, .wait = wait };
         const hr = device.vtable.RegisterDeviceRemovedEvent(device, event, &self.cookie);
         if (com.failed(hr)) {
             self.close();
@@ -338,12 +342,6 @@ const Watch = struct {
         _ = win32.PostMessageW(hwnd, App.WM_GHOSTTY_CHROME, 0, 0);
     }
 };
-
-const DWriteCreateFactoryFn = *const fn (
-    factory_type: dwrite.DWRITE_FACTORY_TYPE,
-    iid: com.REFIID,
-    factory: *?*com.IUnknown,
-) callconv(com.cc) win32.HRESULT;
 
 /// `name` of `dll`, loaded from System32 only and never freed, as the
 /// renderer loads dcomp.dll: only a process that shows a control needs it.
@@ -629,8 +627,11 @@ pub const Layer = struct {
 
     fn failed(self: *Layer, alloc: Allocator, device: *const Device, err: Error) Error {
         self.release(alloc, device);
-        // A lost device's layers all go, and come back with the next one.
-        self.refused = err != error.ChromeLost;
+        self.refused = switch (err) {
+            // A lost device's layers all go, and come back with the next.
+            error.ChromeLost => false,
+            error.ChromeFailed => true,
+        };
         return err;
     }
 
@@ -649,31 +650,34 @@ pub const Layer = struct {
             .AlphaMode = if (clear) .PREMULTIPLIED else .IGNORE,
             .Flags = 0,
         };
-        var chain: ?*api.IDXGISwapChain1 = null;
+        var made_chain: ?*api.IDXGISwapChain1 = null;
         try device.checkLost("CreateSwapChainForComposition", device.factory.vtable.CreateSwapChainForComposition(
             device.factory,
             com.unknown(device.d3d),
             &desc,
             null,
-            &chain,
+            &made_chain,
         ));
-        errdefer com.release(chain.?);
-        const back = try backOf(device, chain.?, clear);
+        const chain = made_chain orelse return error.ChromeFailed;
+        errdefer com.release(chain);
+        const back = try backOf(device, chain, clear);
         errdefer com.release(back);
 
         // Under the control's children (topmost false).
         const compositor = device.compositor;
-        var target: ?*api.IDCompositionTarget = null;
-        try check("CreateTargetForHwnd", compositor.vtable.CreateTargetForHwnd(compositor, hwnd, 0, &target));
-        errdefer com.release(target.?);
-        var visual: ?*api.IDCompositionVisual = null;
-        try check("CreateVisual", compositor.vtable.CreateVisual(compositor, &visual));
-        errdefer com.release(visual.?);
-        try check("SetContent", visual.?.vtable.SetContent(visual.?, com.unknown(chain.?)));
+        var made_target: ?*api.IDCompositionTarget = null;
+        try check("CreateTargetForHwnd", compositor.vtable.CreateTargetForHwnd(compositor, hwnd, 0, &made_target));
+        const target = made_target orelse return error.ChromeFailed;
+        errdefer com.release(target);
+        var made_visual: ?*api.IDCompositionVisual = null;
+        try check("CreateVisual", compositor.vtable.CreateVisual(compositor, &made_visual));
+        const visual = made_visual orelse return error.ChromeFailed;
+        errdefer com.release(visual);
+        try check("SetContent", visual.vtable.SetContent(visual, com.unknown(chain)));
         return .{
-            .target = target.?,
-            .visual = visual.?,
-            .chain = chain.?,
+            .target = target,
+            .visual = visual,
+            .chain = chain,
             .back = back,
             .width = width,
             .height = height,
@@ -716,7 +720,7 @@ pub const Layer = struct {
             &properties,
             &back,
         ));
-        return back.?;
+        return back orelse error.ChromeFailed;
     }
 };
 

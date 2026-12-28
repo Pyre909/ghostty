@@ -1,14 +1,15 @@
 //! Direct3D 11, DXGI, DirectComposition and D3DCompiler declarations for
-//! the D3D11 renderer backend.
+//! the D3D11 renderer backend, and for the Windows app's own controls,
+//! which alone take IDXGISurface and ID3D11Device4.
 //!
 //! The COM interfaces are vtable structs in the order of the mingw headers
-//! Zig ships (lib/libc/include/any-windows-any: d3d11.h, dxgi.h, dxgi1_2.h,
-//! dxgi1_3.h, dxgi1_4.h, dxgi1_5.h, d3d11sdklayers.h, d3dcommon.h,
-//! d3dcompiler.h, dcomp.h), the same headers the C compiler would read. Only
-//! the methods the backend calls are typed; every other slot is an untyped
-//! pointer, so a vtable keeps its size and each typed slot keeps its index.
-//! A derived interface embeds its parent's vtable as its first field, which
-//! is how COM lays them out.
+//! Zig ships (lib/libc/include/any-windows-any: d3d11.h, d3d11_4.h, dxgi.h,
+//! dxgi1_2.h, dxgi1_3.h, dxgi1_4.h, dxgi1_5.h, d3d11sdklayers.h,
+//! d3dcommon.h, d3dcompiler.h, dcomp.h), the same headers the C compiler
+//! would read. Only the methods they call are typed; every other slot is an
+//! untyped pointer, so a vtable keeps its size and each typed slot keeps its
+//! index. A derived interface embeds its parent's vtable as its first field,
+//! which is how COM lays them out.
 //!
 //! The tests here pin slot counts, some typed slots' indices and struct
 //! layouts on any host, which catches a dropped slot but not two swapped.
@@ -82,6 +83,7 @@ pub const IID_IDXGIFactory5: GUID = GUID.parse("{7632e1f5-ee65-4dca-87fd-84cd75f
 pub const IID_IDXGISwapChain1: GUID = GUID.parse("{790a45f7-0d42-4876-983a-0a55cfe6f4aa}");
 pub const IID_IDXGISwapChain2: GUID = GUID.parse("{a8be2ac4-199f-4946-b331-79599fb98de7}");
 pub const IID_ID3D11Device: GUID = GUID.parse("{db6f6ddb-ac77-4e88-8253-819df9bbf140}");
+pub const IID_ID3D11Device4: GUID = GUID.parse("{8992ab71-02e6-4b8d-ba48-b056dcda42c4}");
 pub const IID_ID3D11DeviceContext: GUID = GUID.parse("{c0bfa96c-e089-44fb-8eaf-26f8796190da}");
 pub const IID_ID3D11Resource: GUID = GUID.parse("{dc8e63f3-d12b-4952-b47b-5e45026a862d}");
 pub const IID_ID3D11Texture2D: GUID = GUID.parse("{6f15aaf2-d208-4e89-9ab4-489535d34f9c}");
@@ -997,7 +999,7 @@ pub const ID3D11Device = extern struct {
 pub const ID3D11Device4 = extern struct {
     vtable: *const VTable,
 
-    pub const IID: GUID = GUID.parse("{8992ab71-02e6-4b8d-ba48-b056dcda42c4}");
+    pub const IID = IID_ID3D11Device4;
 
     pub const VTable = extern struct {
         base: ID3D11Device.VTable,

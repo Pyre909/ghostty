@@ -324,8 +324,6 @@ pub const IDWriteFactory = extern struct {
         return out orelse error.DirectWriteFailed;
     }
 
-    /// The three dots that stand for text cut off, in `format`'s font. A
-    /// reference the caller owns.
     /// `text` in `format`, laid out in a box from which it is cut off. A
     /// reference the caller owns.
     pub fn createTextLayout(
@@ -348,6 +346,8 @@ pub const IDWriteFactory = extern struct {
         return out orelse error.DirectWriteFailed;
     }
 
+    /// The three dots that stand for text cut off, in `format`'s font. A
+    /// reference the caller owns.
     pub fn createEllipsisTrimmingSign(
         self: *IDWriteFactory,
         format: *IDWriteTextFormat,
@@ -2595,13 +2595,6 @@ pub const DWRITE_TEXT_ALIGNMENT = enum(c_int) {
     _,
 };
 
-pub const DWRITE_PARAGRAPH_ALIGNMENT = enum(c_int) {
-    NEAR = 0,
-    FAR = 1,
-    CENTER = 2,
-    _,
-};
-
 pub const DWRITE_WORD_WRAPPING = enum(c_int) {
     WRAP = 0,
     NO_WRAP = 1,
@@ -2700,7 +2693,7 @@ pub const IDWriteTextFormat = extern struct {
     pub const VTable = extern struct {
         base: IUnknown.VTable,
         SetTextAlignment: *const fn (*IDWriteTextFormat, DWRITE_TEXT_ALIGNMENT) callconv(cc) HRESULT,
-        SetParagraphAlignment: *const fn (*IDWriteTextFormat, DWRITE_PARAGRAPH_ALIGNMENT) callconv(cc) HRESULT,
+        SetParagraphAlignment: Slot,
         SetWordWrapping: *const fn (*IDWriteTextFormat, DWRITE_WORD_WRAPPING) callconv(cc) HRESULT,
         SetReadingDirection: Slot,
         SetFlowDirection: Slot,
@@ -2728,10 +2721,6 @@ pub const IDWriteTextFormat = extern struct {
 
     pub fn setTextAlignment(self: *IDWriteTextFormat, to: DWRITE_TEXT_ALIGNMENT) Error!void {
         try check("IDWriteTextFormat.SetTextAlignment", self.vtable.SetTextAlignment(self, to));
-    }
-
-    pub fn setParagraphAlignment(self: *IDWriteTextFormat, to: DWRITE_PARAGRAPH_ALIGNMENT) Error!void {
-        try check("IDWriteTextFormat.SetParagraphAlignment", self.vtable.SetParagraphAlignment(self, to));
     }
 
     pub fn setWordWrapping(self: *IDWriteTextFormat, to: DWRITE_WORD_WRAPPING) Error!void {
@@ -2780,11 +2769,20 @@ pub const IDWriteGdiInterop = extern struct {
     }
 };
 
+/// DWriteCreateFactory from dwrite.dll, resolved at run time like
+/// D2D1CreateFactory: only a window that shows a control needs it.
+pub const DWriteCreateFactoryFn = *const fn (
+    factory_type: DWRITE_FACTORY_TYPE,
+    iid: REFIID,
+    factory: *?*IUnknown,
+) callconv(cc) HRESULT;
+
 test "directwrite api: text format vtable slot counts" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(7 * p, @sizeOf(IDWriteInlineObject.VTable));
     try testing.expectEqual(28 * p, @sizeOf(IDWriteTextFormat.VTable));
+    try testing.expectEqual(67 * p, @sizeOf(IDWriteTextLayout.VTable));
     try testing.expectEqual(8 * p, @sizeOf(IDWriteGdiInterop.VTable));
     try testing.expectEqual(12, @sizeOf(DWRITE_TRIMMING));
 }
@@ -2793,7 +2791,6 @@ test "directwrite api: text format typed slot indices" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(3 * p, @offsetOf(IDWriteTextFormat.VTable, "SetTextAlignment"));
-    try testing.expectEqual(4 * p, @offsetOf(IDWriteTextFormat.VTable, "SetParagraphAlignment"));
     try testing.expectEqual(5 * p, @offsetOf(IDWriteTextFormat.VTable, "SetWordWrapping"));
     try testing.expectEqual(9 * p, @offsetOf(IDWriteTextFormat.VTable, "SetTrimming"));
     try testing.expectEqual(10 * p, @offsetOf(IDWriteTextFormat.VTable, "SetLineSpacing"));

@@ -1100,8 +1100,11 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC, client: RECT, c
 }
 
 /// GDI paints the bar after a failed `Chrome.Layer` call, logged there.
-fn refused(app: *App, err: anyerror) bool {
-    if (err == error.ChromeLost) app.chromeLost();
+fn refused(app: *App, err: Chrome.Error) bool {
+    switch (err) {
+        error.ChromeLost => app.chromeLost(),
+        error.ChromeFailed => {},
+    }
     return false;
 }
 
