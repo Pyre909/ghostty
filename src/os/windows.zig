@@ -149,6 +149,8 @@ pub const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
 /// LoadLibraryExW dwFlags: search only %windows%\system32 for the DLL and
 /// its dependencies, never the standard search path.
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+/// The most characters a locale's name has, its terminator included.
+pub const LOCALE_NAME_MAX_LENGTH = 85;
 pub const MEM_COMMIT = 0x1000;
 
 /// https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-memory_basic_information
@@ -327,6 +329,13 @@ pub const exp = struct {
             lpBuffer: LPSTR,
             nSize: *DWORD,
         ) callconv(.winapi) BOOL;
+        /// Returns the characters written, the terminator included; 0 on
+        /// failure.
+        /// https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserdefaultlocalename
+        pub extern "kernel32" fn GetUserDefaultLocaleName(
+            lpLocaleName: [*]u16,
+            cchLocaleName: c_int,
+        ) callconv(.winapi) c_int;
         /// https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserpreferreduilanguages
         pub extern "kernel32" fn GetUserPreferredUILanguages(
             dwFlags: DWORD,

@@ -30,13 +30,7 @@ extern "dwrite" fn DWriteCreateFactory(
 
 extern "kernel32" fn GetACP() callconv(.winapi) u32;
 
-extern "kernel32" fn GetUserDefaultLocaleName(
-    name: [*]u16,
-    len: c_int,
-) callconv(.winapi) c_int;
-
-/// LOCALE_NAME_MAX_LENGTH, which counts the terminator.
-const locale_max = 85;
+const locale_max = internal_os.windows.LOCALE_NAME_MAX_LENGTH;
 
 pub const Error = api.Error;
 
@@ -87,7 +81,7 @@ pub const Shared = struct {
         errdefer api.release(factory);
 
         var locale: [locale_max:0]u16 = @splat(0);
-        if (GetUserDefaultLocaleName(&locale, locale_max) <= 0) {
+        if (internal_os.windows.exp.kernel32.GetUserDefaultLocaleName(&locale, locale_max) <= 0) {
             const default = std.unicode.utf8ToUtf16LeStringLiteral("en-us");
             @memcpy(locale[0..default.len], default);
             locale[default.len] = 0;
