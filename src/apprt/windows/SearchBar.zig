@@ -893,7 +893,7 @@ fn editProc(
         surface.search_bar.field_focus = true;
         surface.window.setFocused(surface);
     }
-    hint.follow(hwnd, msg);
+    if (hint.answer(proc, hwnd, msg, wparam, lparam)) |result| return result;
     if (Hint.isPaint(msg)) {
         const colors = Colors.ofFrame(surface.window);
         if (hint.paint(hwnd, msg, wparam, colors.field, colors.dim)) return 0;

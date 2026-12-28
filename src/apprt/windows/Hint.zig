@@ -4,7 +4,9 @@
 //! An EDIT draws the one EM_SETCUEBANNER gives it, but in #575757 whatever
 //! the field's ground is, and no message changes that. On the dark grounds
 //! here that is a contrast of 1.4 to 2.4 to 1, hard to read, where 4.5 to 1
-//! is asked of text.
+//! is asked of text. So it is given none. UI Automation asks for it
+//! (EM_GETCUEBANNER) and tells a screen reader, which has nothing else that
+//! says what the field is for, so that is answered here.
 //!
 //! Ref: https://www.w3.org/TR/WCAG22/#contrast-minimum
 
@@ -17,21 +19,17 @@ const SearchBar = @import("SearchBar.zig");
 
 const Hint = @This();
 
-/// The text, for the program's time: nothing documents that the EDIT
-/// copies it.
+/// The text, in the user's language.
 question: Question = .{},
 text: ?win32.LPCWSTR = null,
 /// The field an input method is composing in. The words are not in the
 /// field yet: the input method shows them, over where the hint is.
 composing: ?win32.HWND = null,
 
-/// Give the field `edit` the hint `msgid` in the user's language. The EDIT
-/// keeps it too, for what asks it (EM_GETCUEBANNER).
+/// Give the field `edit` the hint `msgid` in the user's language.
 pub fn set(self: *Hint, edit: win32.HWND, comptime msgid: [:0]const u8) void {
-    const text = self.question.one(msgid);
-    self.text = text;
+    self.text = self.question.one(msgid);
     if (self.composing == edit) self.composing = null;
-    _ = win32.SendMessageW(edit, win32.EM_SETCUEBANNER, 1, @bitCast(@intFromPtr(text)));
 }
 
 /// Whether the message has the field draw itself, so that `paint` is to be
@@ -73,19 +71,53 @@ pub fn paint(
     return true;
 }
 
-/// Follow the input method in the field `edit`, which gets its messages.
-pub fn follow(self: *Hint, edit: win32.HWND, msg: win32.UINT) void {
-    self.composing = switch (msg) {
-        win32.WM_IME_STARTCOMPOSITION => edit,
-        win32.WM_IME_ENDCOMPOSITION => null,
-        else => return,
-    };
+/// What the field `edit`, an EDIT of the procedure `proc`, answers to a
+/// message that concerns its hint, or null: the message is the field's.
+pub fn answer(
+    self: *Hint,
+    proc: win32.WNDPROC,
+    edit: win32.HWND,
+    msg: win32.UINT,
+    wparam: win32.WPARAM,
+    lparam: win32.LPARAM,
+) ?win32.LRESULT {
+    switch (msg) {
+        win32.EM_GETCUEBANNER => return self.give(wparam, lparam),
+        // The EDIT draws itself at both, empty.
+        win32.WM_SETFOCUS, win32.WM_KILLFOCUS => {
+            const result = win32.CallWindowProcW(proc, edit, msg, wparam, lparam);
+            changed(edit);
+            return result;
+        },
+        win32.WM_IME_STARTCOMPOSITION => self.composing = edit,
+        win32.WM_IME_ENDCOMPOSITION => self.composing = null,
+        else => return null,
+    }
     changed(edit);
+    return null;
 }
 
-/// The field `edit`'s text changed (EN_CHANGE). Once the last of it is
-/// gone the EDIT draws its own hint at once, with no WM_PAINT for `paint`
-/// to answer, so it is asked for one.
+/// EM_GETCUEBANNER: the hint into the `lparam` characters at `wparam`, as
+/// much as goes in before the NUL. Whether there is one, as the EDIT
+/// answers for its own, cut off or not.
+fn give(self: *const Hint, wparam: win32.WPARAM, lparam: win32.LPARAM) win32.LRESULT {
+    const text = std.mem.span(self.text orelse return 0);
+    if (wparam == 0) return 0;
+    const room = std.math.cast(usize, lparam) orelse 0;
+    if (room > 0) {
+        const to: [*]align(1) u16 = @ptrFromInt(wparam);
+        const len = @min(text.len, room - 1);
+        @memcpy(to[0..len], text[0..len]);
+        to[len] = 0;
+    }
+    return 1;
+}
+
+/// The field `edit` may be empty now: its text changed (EN_CHANGE), or it
+/// drew itself. The EDIT draws the last letter's end at once and with no
+/// WM_PAINT for `paint` to answer, so the hint is drawn at once too, before
+/// the field without it can reach the screen.
 pub fn changed(edit: win32.HWND) void {
-    if (win32.GetWindowTextLengthW(edit) == 0) _ = win32.InvalidateRect(edit, null, .FALSE);
+    if (win32.GetWindowTextLengthW(edit) != 0) return;
+    _ = win32.RedrawWindow(edit, null, null, win32.RDW_INVALIDATE | win32.RDW_UPDATENOW);
 }

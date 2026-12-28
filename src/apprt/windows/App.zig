@@ -19399,9 +19399,9 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
 }
 
 test "win32: an empty field's hint is in the dim colour of the control it is in, where its text would be" {
-    // Not in the EDIT's own, #575757 whatever the ground, which it draws
-    // without a WM_PAINT as the last letter is deleted (not in the test
-    // program, whose EDIT knows no hint).
+    // Not in the EDIT's own, #575757 whatever the ground, so the EDIT is
+    // given none; UI Automation, which tells a screen reader what the field
+    // is for by it, is answered all the same.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -19436,6 +19436,8 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
 
     const check = struct {
+        extern "user32" fn HideCaret(win32.HWND) callconv(.winapi) win32.BOOL;
+
         fn field(edit: win32.HWND, text: win32.LPCWSTR, ground: win32.COLORREF, ink: win32.COLORREF, dim: win32.COLORREF) !void {
             const client = try clientRect(edit);
             _ = win32.SetWindowTextW(edit, L(""));
@@ -19443,15 +19445,41 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
             defer hint.deinit();
             try hint.expectBetween(client, ground, dim);
 
-            // An input method's words are over it, not in the field.
-            for ([_]struct { win32.UINT, bool }{ .{ win32.WM_IME_STARTCOMPOSITION, false }, .{ win32.WM_IME_ENDCOMPOSITION, true } }) |step| {
+            // What asks is told it, or as much as it has room for.
+            const whole = std.mem.span(text);
+            for ([_]usize{ whole.len + 2, whole.len + 1, whole.len, 2, 1, 0 }) |room| {
+                var told: [64]u16 = @splat(0xaaaa);
+                try std.testing.expectEqual(1, win32.SendMessageW(edit, win32.EM_GETCUEBANNER, @intFromPtr(&told), @intCast(room)));
+                const len = @min(whole.len, room -| 1);
+                try std.testing.expectEqualSlices(u16, whole[0..len], told[0..len]);
+                if (room > 0) try std.testing.expectEqual(0, told[len]);
+                for (told[@min(room, len + 1)..]) |c| try std.testing.expectEqual(0xaaaa, c);
+            }
+            try std.testing.expectEqual(0, win32.SendMessageW(edit, win32.EM_GETCUEBANNER, 0, 64));
+
+            // Whatever the EDIT draws by itself at one of these, here a
+            // colour that is in none of the themes, the hint is there again
+            // when it is done. An input method's words are over it, not in
+            // the field.
+            const nothing: win32.RECT = .{ .left = client.right, .top = client.bottom, .right = 0, .bottom = 0 };
+            for ([_]struct { win32.UINT, win32.RECT }{
+                .{ win32.WM_KILLFOCUS, hint.inked(ground) },
+                .{ win32.WM_SETFOCUS, hint.inked(ground) },
+                .{ win32.WM_IME_STARTCOMPOSITION, nothing },
+                .{ win32.WM_IME_ENDCOMPOSITION, hint.inked(ground) },
+            }) |step| {
                 _ = win32.UpdateWindow(edit);
+                {
+                    const own = win32.GetDC(edit) orelse return error.TestUnexpectedResult;
+                    defer _ = win32.ReleaseDC(edit, own);
+                    SearchBar.fill(own, client, 0x00c0_40e0);
+                }
                 _ = win32.SendMessageW(edit, step[0], 0, 0);
-                try std.testing.expect(win32.GetUpdateRect(edit, null, .FALSE).toBool());
-                const during = try Printed.shownBy(edit);
-                defer during.deinit();
-                const nothing: win32.RECT = .{ .left = client.right, .top = client.bottom, .right = 0, .bottom = 0 };
-                try std.testing.expectEqual(if (step[1]) hint.inked(ground) else nothing, during.inked(ground));
+                // The caret is where the text would start.
+                if (step[0] == win32.WM_SETFOCUS) try std.testing.expect(HideCaret(edit).toBool());
+                const now = try Printed.shownNow(edit);
+                defer now.deinit();
+                try std.testing.expectEqual(step[1], now.inked(ground));
             }
             const painted = try Printed.shownBy(edit);
             defer painted.deinit();
@@ -19472,14 +19500,12 @@ test "win32: an empty field's hint is in the dim colour of the control it is in,
             try letter.expectBetween(client, ground, ink);
             try std.testing.expect(letter.inked(ground).right * 2 < hint.inked(ground).right);
 
-            // Deleted, the hint is back once the field has painted.
+            // Deleted, the hint is back at once.
             _ = win32.SendMessageW(edit, win32.EM_SETSEL, 0, -1);
             _ = win32.UpdateWindow(edit);
-            try std.testing.expect(!win32.GetUpdateRect(edit, null, .FALSE).toBool());
             _ = win32.SendMessageW(edit, win32.WM_CHAR, 8, 0);
             try std.testing.expectEqual(0, win32.GetWindowTextLengthW(edit));
-            try std.testing.expect(win32.GetUpdateRect(edit, null, .FALSE).toBool());
-            const again = try Printed.shownBy(edit);
+            const again = try Printed.shownNow(edit);
             defer again.deinit();
             try again.expectBetween(client, ground, dim);
         }
@@ -39177,9 +39203,14 @@ const Printed = struct {
 
     /// What the window itself shows, once it has painted.
     fn shownBy(hwnd: win32.HWND) !Printed {
+        _ = win32.UpdateWindow(hwnd);
+        return shownNow(hwnd);
+    }
+
+    /// What the window itself shows already, whatever it has yet to paint.
+    fn shownNow(hwnd: win32.HWND) !Printed {
         const self = try of(hwnd);
         errdefer self.deinit();
-        _ = win32.UpdateWindow(hwnd);
         const own = win32.GetDC(hwnd) orelse return error.TestUnexpectedResult;
         defer _ = win32.ReleaseDC(hwnd, own);
         if (!win32.BitBlt(self.dc, 0, 0, self.width, self.height, own, 0, 0, win32.SRCCOPY).toBool()) return error.TestUnexpectedResult;

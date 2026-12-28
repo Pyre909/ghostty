@@ -1066,7 +1066,7 @@ fn editProc(
     const window = windowOfChild(hwnd) orelse return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
     const o = &window.overview;
 
-    hint.follow(hwnd, msg);
+    if (hint.answer(proc, hwnd, msg, wparam, lparam)) |result| return result;
     if (Hint.isPaint(msg)) {
         const colors = SearchBar.Colors.ofFrame(window);
         if (hint.paint(hwnd, msg, wparam, colors.field, colors.dim)) return 0;

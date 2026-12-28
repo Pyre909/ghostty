@@ -1577,6 +1577,8 @@ pub extern "gdi32" fn GetRgnBox(rgn: HRGN, rect: *RECT) callconv(.winapi) c_int;
 pub const RDW_INVALIDATE: UINT = 0x0001;
 pub const RDW_ERASE: UINT = 0x0004;
 pub const RDW_ALLCHILDREN: UINT = 0x0080;
+/// Its WM_PAINT is sent before the call returns.
+pub const RDW_UPDATENOW: UINT = 0x0100;
 pub const RDW_FRAME: UINT = 0x0400;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-redrawwindow
 pub extern "user32" fn RedrawWindow(hwnd: ?HWND, update: ?*const RECT, rgn: ?HRGN, flags: UINT) callconv(.winapi) BOOL;
@@ -1761,8 +1763,9 @@ pub const EM_REPLACESEL: UINT = 0x00C2;
 /// An EDIT copies its selection, and pastes the clipboard's text.
 pub const WM_COPY: UINT = 0x0301;
 pub const WM_PASTE: UINT = 0x0302;
-/// ECM_FIRST + 1: the gray hint an empty EDIT shows (Common Controls v6).
-pub const EM_SETCUEBANNER: UINT = 0x1501;
+/// ECM_FIRST + 2: the hint an empty EDIT shows, asked for.
+/// https://learn.microsoft.com/en-us/windows/win32/controls/em-getcuebanner
+pub const EM_GETCUEBANNER: UINT = 0x1502;
 pub const VK_BACK: WPARAM = 0x08;
 pub const VK_TAB: WPARAM = 0x09;
 pub const VK_RETURN: WPARAM = 0x0D;

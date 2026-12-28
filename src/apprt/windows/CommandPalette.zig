@@ -1940,7 +1940,7 @@ fn editProc(
     const proc = edit_proc.?;
     const window = windowOfChild(hwnd) orelse return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
 
-    hint.follow(hwnd, msg);
+    if (hint.answer(proc, hwnd, msg, wparam, lparam)) |result| return result;
     if (Hint.isPaint(msg)) {
         const look = lookOf(window);
         if (hint.paint(hwnd, msg, wparam, look.back, look.dim)) return 0;
