@@ -26299,6 +26299,17 @@ test "win32: a frame with the tabs in its title bar is wide enough for its butto
         try std.testing.expect(layout.plusRect().right <= bar.right - m.plus);
         try std.testing.expectEqual(win32.HTTRANSPARENT, try TitledSeen.hit(window.bar.hwnd.?, bar.right - @divTrunc(m.plus, 2), @divTrunc(m.height, 2)));
     }
+
+    // Under a title bar of Windows' the bar keeps no such place: once the
+    // tabs scroll, "+" is at its right end.
+    app.config.@"windows-titlebar-style" = .native;
+    window.applyDecorations();
+    testResize(window, 200, 400);
+    window.relayout();
+    try std.testing.expect(!window.titleTabs());
+    const layout = testBarLayout(window);
+    try std.testing.expect(layout.max_scroll > 0);
+    try std.testing.expectEqual((try clientRect(window.bar.hwnd.?)).right, layout.plusRect().right);
 }
 
 test "win32: the title bar's empty part is the caption, a tab and + are not, and the border along the top sizes the frame" {
