@@ -48,6 +48,7 @@ const Canvas = @import("Canvas.zig").Canvas;
 const Chrome = @import("Chrome.zig");
 const RoundLayer = @import("RoundLayer.zig");
 const Overlays = @import("Overlays.zig");
+const Hint = @import("Hint.zig");
 const Transparency = @import("Transparency.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const TabBar = @import("TabBar.zig");
@@ -58,10 +59,8 @@ const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 
 const RECT = win32.RECT;
 const L = win32.L;
-const Question = @import("dialog.zig").Question;
-/// The field's placeholder in the user's language, one for every bar and
-/// for the program's time: nothing documents that the field copies it.
-pub var placeholder: Question = .{};
+/// The field's, one for every bar.
+pub var hint: Hint = .{};
 
 const log = std.log.scoped(.win32);
 
@@ -178,9 +177,8 @@ pub const Bar = struct {
         // Every EDIT has the class's procedure, kept once for all.
         const old = win32.SetWindowLongPtrW(edit, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&editProc)));
         if (edit_proc == null) edit_proc = @ptrFromInt(@as(usize, @bitCast(old)));
-        // GTK's placeholder; Common Controls v6 shows it while the field
-        // is empty, and an older EDIT ignores the message.
-        _ = win32.SendMessageW(edit, win32.EM_SETCUEBANNER, 0, @bitCast(@intFromPtr(placeholder.one("Find\u{2026}"))));
+        // GTK's placeholder.
+        hint.set(edit, "Find\u{2026}");
         return true;
     }
 
@@ -492,6 +490,7 @@ pub fn setSelected(surface: *Surface, selected: ?usize) void {
 fn textChanged(surface: *Surface) void {
     const bar = &surface.search_bar;
     const edit = bar.edit orelse return;
+    Hint.changed(edit);
     bar.arm(bar.debounce.changed(now(), win32.GetWindowTextLengthW(edit) == 0));
 }
 
@@ -870,7 +869,8 @@ fn hitAt(surface: *Surface, hwnd: win32.HWND, lparam: win32.LPARAM) Hit {
 
 /// The field's subclass: the keys an EDIT gets wrong without a dialog
 /// manager, the bindings that still act from the field
-/// (`overlay_keys.keyDown`), and the focus. The bar is the field's parent.
+/// (`overlay_keys.keyDown`), the focus, and its hint. The bar is the
+/// field's parent.
 fn editProc(
     hwnd: win32.HWND,
     msg: win32.UINT,
@@ -892,6 +892,11 @@ fn editProc(
         // activated again (`focusTarget`).
         surface.search_bar.field_focus = true;
         surface.window.setFocused(surface);
+    }
+    hint.follow(hwnd, msg);
+    if (Hint.isPaint(msg)) {
+        const colors = Colors.ofFrame(surface.window);
+        if (hint.paint(hwnd, msg, wparam, colors.field, colors.dim)) return 0;
     }
 
     switch (editKey(msg, wparam, win32.GetKeyState(win32.VK_SHIFT) < 0)) {

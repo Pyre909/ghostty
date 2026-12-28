@@ -1714,6 +1714,8 @@ pub const WM_CTLCOLOREDIT: UINT = 0x0133;
 /// WM_COMMAND's high word of wParam: the EDIT's text changed.
 pub const EN_CHANGE: UINT = 0x0300;
 pub const EM_GETSEL: UINT = 0x00B0;
+/// https://learn.microsoft.com/en-us/windows/win32/controls/em-getrect
+pub const EM_GETRECT: UINT = 0x00B2;
 pub const EM_SETSEL: UINT = 0x00B1;
 pub const EM_REPLACESEL: UINT = 0x00C2;
 /// An EDIT copies its selection, and pastes the clipboard's text.

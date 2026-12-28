@@ -27,6 +27,7 @@ const Canvas = @import("Canvas.zig").Canvas;
 const Chrome = @import("Chrome.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const SearchBar = @import("SearchBar.zig");
+const Hint = @import("Hint.zig");
 const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
@@ -36,7 +37,6 @@ const TabBar = @import("TabBar.zig");
 const TabColor = @import("tab_color.zig").TabColor;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
-const Question = @import("dialog.zig").Question;
 
 const RECT = win32.RECT;
 const L = win32.L;
@@ -380,9 +380,8 @@ pub fn fieldKey(vk: win32.WPARAM, shift: bool, field_empty: bool) Key {
 /// The overview's window class, registered with the app's others.
 pub const class_name = "GhosttyTabOverviewClass";
 
-/// The field's placeholder in the user's language, for the program's
-/// time, as the palette's.
-pub var placeholder: Question = .{};
+/// The field's.
+pub var hint: Hint = .{};
 
 /// What the overview shows of a tab: its label, as the bar's
 /// (`Window.labelText`), its focused terminal's directory, and the
@@ -597,9 +596,8 @@ pub fn open(surface: *Surface) bool {
     o.edit = edit;
     const old_edit = win32.SetWindowLongPtrW(edit, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&editProc)));
     if (edit_proc == null) edit_proc = @ptrFromInt(@as(usize, @bitCast(old_edit)));
-    // The search field's placeholder, shown with the focus in the field
-    // too (wParam), as it always is here.
-    _ = win32.SendMessageW(edit, win32.EM_SETCUEBANNER, 1, @bitCast(@intFromPtr(placeholder.one("Find\u{2026}"))));
+    // The search field's.
+    hint.set(edit, "Find\u{2026}");
     o.open = true;
     // No tab was shown at a sync yet, so this selects the shown one's card.
     sync(window);
@@ -780,6 +778,7 @@ fn textChanged(window: *Window) void {
     sync(window);
     o.selected = 0;
     const edit = o.edit orelse return;
+    Hint.changed(edit);
     if (win32.GetWindowTextLengthW(edit) == 0) selectShown(window);
     o.scroll = 0;
     reveal(window);
@@ -1065,6 +1064,11 @@ fn editProc(
     const window = windowOfChild(hwnd) orelse return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
     const o = &window.overview;
 
+    hint.follow(hwnd, msg);
+    if (Hint.isPaint(msg)) {
+        const colors = SearchBar.Colors.ofFrame(window);
+        if (hint.paint(hwnd, msg, wparam, colors.field, colors.dim)) return 0;
+    }
     const down = struct {
         fn f(vk: win32.WPARAM) bool {
             return win32.GetKeyState(@intCast(vk)) < 0;

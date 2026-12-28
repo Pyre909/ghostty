@@ -19387,6 +19387,112 @@ test "win32: under a contrast theme each control is drawn in its colours, and wh
     }
 }
 
+test "win32: an empty field's hint is in the dim colour of the control it is in, where its text would be" {
+    // Not in the EDIT's own, #575757 whatever the ground, which it draws
+    // without a WM_PAINT as the last letter is deleted (not in the test
+    // program, whose EDIT knows no hint).
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    const dwm = struct {
+        fn caption(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    Window.test_caption = &dwm.caption;
+    defer Window.test_caption = null;
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    changed.background = .{ .r = 0x10, .g = 0x60, .b = 0x30 };
+    changed.foreground = .{ .r = 0xF0, .g = 0xC0, .b = 0xD0 };
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a = t.panes[0];
+    const target: apprt.Target = .{ .surface = &a.core_surface };
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+
+    const check = struct {
+        fn field(edit: win32.HWND, text: win32.LPCWSTR, ground: win32.COLORREF, ink: win32.COLORREF, dim: win32.COLORREF) !void {
+            const client = try clientRect(edit);
+            _ = win32.SetWindowTextW(edit, L(""));
+            const hint = try Printed.of(edit);
+            defer hint.deinit();
+            try hint.expectBetween(client, ground, dim);
+
+            // An input method's words are over it, not in the field.
+            for ([_]struct { win32.UINT, bool }{ .{ win32.WM_IME_STARTCOMPOSITION, false }, .{ win32.WM_IME_ENDCOMPOSITION, true } }) |step| {
+                _ = win32.UpdateWindow(edit);
+                _ = win32.SendMessageW(edit, step[0], 0, 0);
+                try std.testing.expect(win32.GetUpdateRect(edit, null, .FALSE).toBool());
+                const during = try Printed.shownBy(edit);
+                defer during.deinit();
+                const nothing: win32.RECT = .{ .left = client.right, .top = client.bottom, .right = 0, .bottom = 0 };
+                try std.testing.expectEqual(if (step[1]) hint.inked(ground) else nothing, during.inked(ground));
+            }
+            const painted = try Printed.shownBy(edit);
+            defer painted.deinit();
+            try painted.expectBetween(client, ground, dim);
+            try std.testing.expectEqual(hint.inked(ground), painted.inked(ground));
+
+            // The same words typed: the EDIT draws them in the same place.
+            _ = win32.SetWindowTextW(edit, text);
+            const typed = try Printed.shownBy(edit);
+            defer typed.deinit();
+            try typed.expectBetween(client, ground, ink);
+            try std.testing.expectEqual(hint.inked(ground), typed.inked(ground));
+
+            // Deleted, the hint is back once the field has painted.
+            _ = win32.SendMessageW(edit, win32.EM_SETSEL, 0, -1);
+            _ = win32.UpdateWindow(edit);
+            try std.testing.expect(!win32.GetUpdateRect(edit, null, .FALSE).toBool());
+            _ = win32.SendMessageW(edit, win32.WM_CHAR, 8, 0);
+            try std.testing.expectEqual(0, win32.GetWindowTextLengthW(edit));
+            try std.testing.expect(win32.GetUpdateRect(edit, null, .FALSE).toBool());
+            const again = try Printed.shownBy(edit);
+            defer again.deinit();
+            try again.expectBetween(client, ground, dim);
+        }
+    }.field;
+
+    for ([_]configpkg.Config.WindowTheme{ .dark, .light, .ghostty }) |theme| {
+        changed.@"window-theme" = theme;
+        try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+        for ([_]?SystemColors.Contrast{ null, SystemColors.test_contrasts[0], SystemColors.test_contrasts[1] }) |contrast| {
+            errdefer std.debug.print("{any}, contrast theme {any}\n", .{ theme, contrast });
+            SystemColors.test_contrast = contrast;
+            _ = win32.SendMessageW(window.hwnd, win32.WM_SYSCOLORCHANGE, 0, 0);
+            const colors: SearchBar.Colors = .ofFrame(window);
+
+            try std.testing.expect(try app.performAction(target, .start_search, .{ .needle = "" }));
+            app.applyPendingFocus();
+            try check(a.search_bar.edit.?, SearchBar.hint.text.?, colors.field, colors.text, colors.dim);
+
+            try std.testing.expect(try app.performAction(target, .toggle_command_palette, {}));
+            app.createRequested();
+            const look = CommandPalette.lookOf(window);
+            try check(window.palette.edit.?, CommandPalette.hint.text.?, look.back, look.text, look.dim);
+            try std.testing.expect(try app.performAction(target, .toggle_command_palette, {}));
+
+            try toggleOverview(&app, a);
+            try check(window.overview.edit.?, TabOverview.hint.text.?, colors.field, colors.text, colors.dim);
+            try toggleOverview(&app, a);
+        }
+    }
+}
+
 test "win32: a new configuration re-themes every title bar" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
@@ -33416,16 +33522,15 @@ test "win32: the search bar's and the palette's placeholders are the user's lang
     try std.testing.expect(try app.performAction(target, .toggle_command_palette, {}));
     app.createRequested();
 
-    // Each field was made, and given its words where they stay. The test
-    // program's fields are not the ones that show a placeholder, so what
-    // they were given is read where it is kept.
+    // Each field was made, and given its words where they stay, from where
+    // they are drawn.
     try std.testing.expect(a.search_bar.edit != null and window.palette.edit != null);
     const W = std.unicode.utf8ToUtf16LeStringLiteral;
-    try std.testing.expectEqualSlices(u16, W("Suchen\u{2026}"), std.mem.sliceTo(&SearchBar.placeholder.buf, 0));
+    try std.testing.expectEqualSlices(u16, W("Suchen\u{2026}"), std.mem.span(SearchBar.hint.text.?));
     try std.testing.expectEqualSlices(
         u16,
         W("Befehl ausf\u{fc}hren\u{2026}"),
-        std.mem.sliceTo(&CommandPalette.placeholder.buf, 0),
+        std.mem.span(CommandPalette.hint.text.?),
     );
 }
 
@@ -37337,6 +37442,30 @@ const Printed = struct {
         const old = win32.SelectObject(dc, bitmap);
         _ = win32.SendMessageW(hwnd, win32.WM_PRINTCLIENT, @intFromPtr(dc), win32.PRF_CLIENT);
         return .{ .dc = dc, .bitmap = bitmap, .old = old, .width = client.right, .height = client.bottom };
+    }
+
+    /// What the window itself shows, once it has painted.
+    fn shownBy(hwnd: win32.HWND) !Printed {
+        const self = try of(hwnd);
+        errdefer self.deinit();
+        _ = win32.UpdateWindow(hwnd);
+        const own = win32.GetDC(hwnd) orelse return error.TestUnexpectedResult;
+        defer _ = win32.ReleaseDC(hwnd, own);
+        if (!win32.BitBlt(self.dc, 0, 0, self.width, self.height, own, 0, 0, win32.SRCCOPY).toBool()) return error.TestUnexpectedResult;
+        return self;
+    }
+
+    /// The smallest rectangle that holds every pixel other than `ground`.
+    fn inked(self: *const Printed, ground: win32.COLORREF) win32.RECT {
+        var box: win32.RECT = .{ .left = self.width, .top = self.height, .right = 0, .bottom = 0 };
+        var y: i32 = 0;
+        while (y < self.height) : (y += 1) {
+            var x: i32 = 0;
+            while (x < self.width) : (x += 1) if (self.at(x, y) != ground) {
+                box = .{ .left = @min(box.left, x), .top = @min(box.top, y), .right = @max(box.right, x + 1), .bottom = @max(box.bottom, y + 1) };
+            };
+        }
+        return box;
     }
 
     fn deinit(self: *const Printed) void {

@@ -689,6 +689,7 @@ const ScrollBar = @import("ScrollBar.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const TabBar = @import("TabBar.zig");
 const Overlays = @import("Overlays.zig");
+const Hint = @import("Hint.zig");
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 
@@ -696,9 +697,8 @@ const RECT = win32.RECT;
 const L = win32.L;
 const lerp = win32.lerp;
 const Question = @import("dialog.zig").Question;
-/// The field's placeholder in the user's language, for the program's
-/// time: nothing documents that the field copies it.
-pub var placeholder: Question = .{};
+/// The field's.
+pub var hint: Hint = .{};
 
 const log = std.log.scoped(.win32);
 
@@ -1098,9 +1098,8 @@ pub fn open(surface: *Surface) bool {
     p.edit = edit;
     const old_edit = win32.SetWindowLongPtrW(edit, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&editProc)));
     if (edit_proc == null) edit_proc = @ptrFromInt(@as(usize, @bitCast(old_edit)));
-    // GTK's and macOS's placeholder, shown while the field has the focus,
-    // as it always has.
-    _ = win32.SendMessageW(edit, win32.EM_SETCUEBANNER, 1, @bitCast(@intFromPtr(placeholder.one("Execute a command\u{2026}"))));
+    // GTK's and macOS's placeholder.
+    hint.set(edit, "Execute a command\u{2026}");
     // Before the list, whose WM_MEASUREITEM reads the line's height.
     p.applyFont(Window.dpiOf(app, window.hwnd));
     const list = win32.CreateWindowExW(
@@ -1584,6 +1583,7 @@ fn position(window: *Window, no_room: enum { close, keep }) bool {
 fn textChanged(window: *Window) bool {
     const p = &window.palette;
     const edit = p.edit orelse return false;
+    Hint.changed(edit);
     const alloc = window.app.core_app.alloc;
     const len: usize = @intCast(@max(win32.GetWindowTextLengthW(edit), 0));
     const wide = alloc.alloc(u16, len + 1) catch |err| {
@@ -1951,6 +1951,11 @@ fn editProc(
     const proc = edit_proc.?;
     const window = windowOfChild(hwnd) orelse return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
 
+    hint.follow(hwnd, msg);
+    if (Hint.isPaint(msg)) {
+        const look = lookOf(window);
+        if (hint.paint(hwnd, msg, wparam, look.back, look.dim)) return 0;
+    }
     if (msg == win32.WM_KEYDOWN) switch (wparam) {
         win32.VK_UP => {
             move(window, .up);
