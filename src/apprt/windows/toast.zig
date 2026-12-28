@@ -54,13 +54,6 @@ const Slot = com.Slot;
 /// IInspectable's slots, which every Windows Runtime interface starts with.
 const Inspectable = com.IInspectable.VTable;
 
-/// Any Windows Runtime object, through its IInspectable slots.
-const Object = extern struct {
-    vtable: *const VTable,
-
-    const VTable = extern struct { base: Inspectable };
-};
-
 /// Drops one reference to any of the interfaces below.
 const release = com.release;
 
@@ -68,7 +61,8 @@ const release = com.release;
 /// reference is the caller's.
 fn query(obj: anytype, comptime T: type) error{ToastFailed}!*T {
     var out: ?*anyopaque = null;
-    try win32.checkHr(obj.vtable.base.base.QueryInterface(com.unknown(obj), &T.IID, &out), error.ToastFailed, "toast: QueryInterface");
+    const u = com.unknown(obj);
+    try win32.checkHr(u.vtable.QueryInterface(u, &T.IID, &out), error.ToastFailed, "toast: QueryInterface");
     return @ptrCast(@alignCast(out orelse return error.ToastFailed));
 }
 
@@ -142,7 +136,7 @@ const IToastNotificationFactory = extern struct {
 
 /// Windows.Data.Xml.Dom.IXmlDocument, only ever passed on.
 const IXmlDocument = extern struct {
-    vtable: *const Object.VTable,
+    vtable: *const Inspectable,
 
     pub const IID: GUID = GUID.parse("{f7f3a506-1e87-42d6-bcfb-b8c809fa5494}");
 };
@@ -758,7 +752,7 @@ pub const Toasts = struct {
             defer class.deinit();
             var out: ?*anyopaque = null;
             try win32.checkHr(win32.RoActivateInstance(class.handle, &out), error.ToastFailed, "toast: RoActivateInstance(XmlDocument)");
-            break :document @as(*Object, @ptrCast(@alignCast(out orelse return error.ToastFailed)));
+            break :document @as(*com.IInspectable, @ptrCast(@alignCast(out orelse return error.ToastFailed)));
         };
         defer release(document);
         const io = try query(document, IXmlDocumentIO);
