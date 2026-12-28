@@ -73,6 +73,32 @@ pub const D2D1_ANTIALIAS_MODE = enum(c_int) {
     _,
 };
 
+pub const D2D1_CAP_STYLE = enum(c_int) {
+    FLAT = 0,
+    SQUARE = 1,
+    ROUND = 2,
+    TRIANGLE = 3,
+    _,
+};
+
+pub const D2D1_LINE_JOIN = enum(c_int) {
+    MITER = 0,
+    BEVEL = 1,
+    ROUND = 2,
+    MITER_OR_BEVEL = 3,
+    _,
+};
+
+pub const D2D1_DASH_STYLE = enum(c_int) {
+    SOLID = 0,
+    DASH = 1,
+    DOT = 2,
+    DASH_DOT = 3,
+    DASH_DOT_DOT = 4,
+    CUSTOM = 5,
+    _,
+};
+
 /// A flag set in the header, passed as a C int.
 pub const D2D1_DRAW_TEXT_OPTIONS = UINT;
 pub const D2D1_DRAW_TEXT_OPTIONS_NONE: D2D1_DRAW_TEXT_OPTIONS = 0;
@@ -127,6 +153,16 @@ pub const D2D1_ELLIPSE = extern struct {
     point: D2D1_POINT_2F,
     radiusX: FLOAT,
     radiusY: FLOAT,
+};
+
+pub const D2D1_STROKE_STYLE_PROPERTIES = extern struct {
+    startCap: D2D1_CAP_STYLE,
+    endCap: D2D1_CAP_STYLE,
+    dashCap: D2D1_CAP_STYLE,
+    lineJoin: D2D1_LINE_JOIN,
+    miterLimit: FLOAT,
+    dashStyle: D2D1_DASH_STYLE,
+    dashOffset: FLOAT,
 };
 
 pub const D2D1_PIXEL_FORMAT = extern struct {
@@ -228,6 +264,23 @@ pub const ID2D1SolidColorBrush = extern struct {
     }
 };
 
+pub const ID2D1StrokeStyle = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: ID2D1Resource.VTable,
+        GetStartCap: Slot,
+        GetEndCap: Slot,
+        GetDashCap: Slot,
+        GetMiterLimit: Slot,
+        GetLineJoin: Slot,
+        GetDashOffset: Slot,
+        GetDashStyle: Slot,
+        GetDashesCount: Slot,
+        GetDashes: Slot,
+    };
+};
+
 pub const ID2D1RenderTarget = extern struct {
     vtable: *const VTable,
 
@@ -250,7 +303,15 @@ pub const ID2D1RenderTarget = extern struct {
         CreateCompatibleRenderTarget: Slot,
         CreateLayer: Slot,
         CreateMesh: Slot,
-        DrawLine: Slot,
+        DrawLine: *const fn (
+            *ID2D1RenderTarget,
+            D2D1_POINT_2F,
+            D2D1_POINT_2F,
+            *ID2D1Brush,
+            /// The line's width.
+            FLOAT,
+            ?*ID2D1StrokeStyle,
+        ) callconv(cc) void,
         DrawRectangle: Slot,
         FillRectangle: *const fn (*ID2D1RenderTarget, *const D2D1_RECT_F, *ID2D1Brush) callconv(cc) void,
         DrawRoundedRectangle: Slot,
@@ -391,7 +452,14 @@ pub const ID2D1Factory = extern struct {
         CreateGeometryGroup: Slot,
         CreateTransformedGeometry: Slot,
         CreatePathGeometry: Slot,
-        CreateStrokeStyle: Slot,
+        CreateStrokeStyle: *const fn (
+            *ID2D1Factory,
+            *const D2D1_STROKE_STYLE_PROPERTIES,
+            /// The dashes of a CUSTOM style, and how many.
+            ?[*]const FLOAT,
+            UINT,
+            *?*ID2D1StrokeStyle,
+        ) callconv(cc) HRESULT,
         CreateDrawingStateBlock: Slot,
         CreateWicBitmapRenderTarget: Slot,
         CreateHwndRenderTarget: Slot,
@@ -418,6 +486,10 @@ pub const ID2D1Factory1 = extern struct {
         GetRegisteredEffects: Slot,
         GetEffectProperties: Slot,
     };
+
+    pub inline fn base(self: *ID2D1Factory1) *ID2D1Factory {
+        return @ptrCast(self);
+    }
 };
 
 /// D2D1CreateFactory from d2d1.dll, resolved at run time like
@@ -438,6 +510,7 @@ test "d2d1: vtable slot counts" {
     try testing.expectEqual(16 * p, @sizeOf(ID2D1Bitmap1.VTable));
     try testing.expectEqual(8 * p, @sizeOf(ID2D1Brush.VTable));
     try testing.expectEqual(10 * p, @sizeOf(ID2D1SolidColorBrush.VTable));
+    try testing.expectEqual(13 * p, @sizeOf(ID2D1StrokeStyle.VTable));
     try testing.expectEqual(57 * p, @sizeOf(ID2D1RenderTarget.VTable));
     try testing.expectEqual(92 * p, @sizeOf(ID2D1DeviceContext.VTable));
     try testing.expectEqual(9 * p, @sizeOf(ID2D1Device.VTable));
@@ -451,6 +524,7 @@ test "d2d1: typed slot indices" {
     const p = @sizeOf(usize);
     try testing.expectEqual(8 * p, @offsetOf(ID2D1SolidColorBrush.VTable, "SetColor"));
     try testing.expectEqual(8 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateSolidColorBrush"));
+    try testing.expectEqual(15 * p, @offsetOf(ID2D1RenderTarget.VTable, "DrawLine"));
     try testing.expectEqual(17 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillRectangle"));
     try testing.expectEqual(19 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillRoundedRectangle"));
     try testing.expectEqual(21 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillEllipse"));
@@ -465,6 +539,7 @@ test "d2d1: typed slot indices" {
     try testing.expectEqual(62 * p, @offsetOf(ID2D1DeviceContext.VTable, "CreateBitmapFromDxgiSurface"));
     try testing.expectEqual(74 * p, @offsetOf(ID2D1DeviceContext.VTable, "SetTarget"));
     try testing.expectEqual(4 * p, @offsetOf(ID2D1Device.VTable, "CreateDeviceContext"));
+    try testing.expectEqual(11 * p, @offsetOf(ID2D1Factory.VTable, "CreateStrokeStyle"));
     try testing.expectEqual(17 * p, @offsetOf(ID2D1Factory1.VTable, "CreateDevice"));
 }
 
@@ -475,5 +550,6 @@ test "d2d1: struct sizes" {
     try testing.expectEqual(16, @sizeOf(D2D1_RECT_F));
     try testing.expectEqual(24, @sizeOf(D2D1_ROUNDED_RECT));
     try testing.expectEqual(16, @sizeOf(D2D1_ELLIPSE));
+    try testing.expectEqual(28, @sizeOf(D2D1_STROKE_STYLE_PROPERTIES));
     try testing.expectEqual(24 + @sizeOf(usize), @sizeOf(D2D1_BITMAP_PROPERTIES1));
 }

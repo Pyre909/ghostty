@@ -170,6 +170,8 @@ pub const Device = struct {
     d2d: *d2d1.ID2D1DeviceContext,
     /// Given each shape's colour before it is drawn.
     brush: *d2d1.ID2D1SolidColorBrush,
+    /// Of every line: its ends are round, so two that share one join there.
+    stroke: *d2d1.ID2D1StrokeStyle,
     text: *dwrite.IDWriteFactory,
     interop: *dwrite.IDWriteGdiInterop,
     /// Made with no rendering device, so that it takes any layer's chain.
@@ -194,7 +196,7 @@ pub const Device = struct {
         };
         errdefer com.release(factory);
 
-        const d2d = d2d: {
+        const d2d, const stroke = d2d: {
             const create = try systemProc(d2d1.D2D1CreateFactoryFn, "d2d1.dll", "D2D1CreateFactory");
             // Made on one thread and then used on another, never on two at
             // once, which is all a single-threaded factory asks.
@@ -202,6 +204,19 @@ pub const Device = struct {
             try check("D2D1CreateFactory", create(.SINGLE_THREADED, &d2d1.ID2D1Factory1.IID, null, &made_factory));
             const d2d_factory: *d2d1.ID2D1Factory1 = @ptrCast(@alignCast(made_factory orelse return error.ChromeFailed));
             defer com.release(d2d_factory);
+            const base = d2d_factory.base();
+            var made_stroke: ?*d2d1.ID2D1StrokeStyle = null;
+            try check("ID2D1Factory.CreateStrokeStyle", base.vtable.CreateStrokeStyle(base, &.{
+                .startCap = .ROUND,
+                .endCap = .ROUND,
+                .dashCap = .FLAT,
+                .lineJoin = .ROUND,
+                .miterLimit = 1,
+                .dashStyle = .SOLID,
+                .dashOffset = 0,
+            }, null, 0, &made_stroke));
+            const stroke = made_stroke orelse return error.ChromeFailed;
+            errdefer com.release(stroke);
             var made_device: ?*d2d1.ID2D1Device = null;
             try check("ID2D1Factory1.CreateDevice", d2d_factory.vtable.CreateDevice(d2d_factory, dxgi, &made_device));
             const device = made_device orelse return error.ChromeFailed;
@@ -212,8 +227,9 @@ pub const Device = struct {
                 d2d1.D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
                 &context,
             ));
-            break :d2d context orelse return error.ChromeFailed;
+            break :d2d .{ context orelse return error.ChromeFailed, stroke };
         };
+        errdefer com.release(stroke);
         errdefer com.release(d2d);
         var made_brush: ?*d2d1.ID2D1SolidColorBrush = null;
         try check("ID2D1RenderTarget.CreateSolidColorBrush", d2d.target().vtable.CreateSolidColorBrush(
@@ -251,6 +267,7 @@ pub const Device = struct {
             .factory = factory,
             .d2d = d2d,
             .brush = brush,
+            .stroke = stroke,
             .text = text,
             .interop = interop,
             .compositor = compositor,
@@ -263,6 +280,7 @@ pub const Device = struct {
         com.release(self.compositor);
         com.release(self.interop);
         com.release(self.text);
+        com.release(self.stroke);
         com.release(self.brush);
         com.release(self.d2d);
         com.release(self.factory);
@@ -401,8 +419,8 @@ fn rectOf(r: RECT) d2d1.D2D1_RECT_F {
 
 /// A GDI font as DirectWrite draws it: the same face at the same size, on a
 /// line as high, so that text stands where GDI puts it (DT_SINGLELINE and
-/// DT_VCENTER), whatever other font a character of it takes. Text that does
-/// not fit ends in an ellipsis.
+/// DT_VCENTER), whatever other font a character of it takes. Text at the
+/// left that does not fit ends in an ellipsis.
 pub const Format = struct {
     text: *dwrite.IDWriteTextFormat,
     /// The line's height in pixels.
@@ -444,6 +462,8 @@ pub const Format = struct {
         try text.setTextAlignment(across);
         try text.setWordWrapping(.NO_WRAP);
         try text.setUniformLine(@floatFromInt(tm.tmHeight), @floatFromInt(tm.tmAscent));
+        // As GDI is asked to: text that is not at the left is cut off.
+        if (across != .LEADING) return .{ .text = text, .line = tm.tmHeight };
         const ellipsis = try device.text.createEllipsisTrimmingSign(text);
         defer com.release(ellipsis);
         try text.setTrimming(.{ .granularity = .CHARACTER, .delimiter = 0, .delimiterCount = 0 }, ellipsis);
@@ -802,6 +822,22 @@ pub const Painter = struct {
         }, self.colored(color));
     }
 
+    /// A line `width` wide with round ends, from the pixel at `from` to the
+    /// one at `to`: through their middles, or for an even width their upper
+    /// left corners, which keeps its edges on whole pixels.
+    pub fn line(self: Painter, from: win32.POINT, to: win32.POINT, width: i32, color: win32.COLORREF) void {
+        const t = self.target();
+        const half: f32 = if (@mod(width, 2) == 0) 0 else 0.5;
+        t.vtable.DrawLine(
+            t,
+            .{ .x = @as(f32, @floatFromInt(from.x)) + half, .y = @as(f32, @floatFromInt(from.y)) + half },
+            .{ .x = @as(f32, @floatFromInt(to.x)) + half, .y = @as(f32, @floatFromInt(to.y)) + half },
+            self.colored(color),
+            @floatFromInt(width),
+            self.device.stroke,
+        );
+    }
+
     /// `str`, a single line (`oneLine`), half way down `r` and cut off at
     /// its edges. An emoji has its colours.
     pub fn text(self: Painter, str: []const u16, r: RECT, format: Format, color: win32.COLORREF) void {
@@ -1047,11 +1083,64 @@ test "win32: a control's layer that fails goes, for good unless its device is lo
     }
 }
 
+test "win32: a layer's line lies on GDI's pixels, with round ends" {
+    // Straight ones cover the rows and columns GDI's pen does, whole, and
+    // nothing beside them; a slanted one covers its two ends, and its
+    // corners are not left open, as two lines that share an end are drawn.
+    const testing = std.testing;
+    const hwnd = try testHwnd();
+    defer _ = win32.DestroyWindow(hwnd);
+    var device = try Device.init(hwnd);
+    defer device.deinit();
+    test_drawn = &TestPicture.drawn;
+    defer test_drawn = null;
+    var layer: Layer = .{};
+    defer layer.release(testing.allocator, &device);
+    const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
+    defer _ = win32.ReleaseDC(null, screen);
+    const mem = win32.CreateCompatibleDC(screen) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteDC(mem);
+    const bitmap = win32.CreateCompatibleBitmap(screen, 100, 40) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteObject(bitmap);
+    const old_bitmap = win32.SelectObject(mem, bitmap);
+    defer _ = win32.SelectObject(mem, old_bitmap.?);
+
+    const white = win32.rgb(255, 255, 255);
+    for ([_]i32{ 1, 2, 3, 4 }) |width| {
+        const black = win32.CreateSolidBrush(0) orelse return error.TestUnexpectedResult;
+        defer _ = win32.DeleteObject(black);
+        _ = win32.FillRect(mem, &.{ .left = 0, .top = 0, .right = 100, .bottom = 40 }, black);
+        const pen = win32.CreatePen(win32.PS_SOLID, width, white) orelse return error.TestUnexpectedResult;
+        defer _ = win32.DeleteObject(pen);
+        const old_pen = win32.SelectObject(mem, pen);
+        for ([_][2]win32.POINT{
+            .{ .{ .x = 10, .y = 20 }, .{ .x = 40, .y = 20 } },
+            .{ .{ .x = 60, .y = 5 }, .{ .x = 60, .y = 35 } },
+        }) |p| _ = win32.Polyline(mem, &p, p.len);
+        _ = win32.SelectObject(mem, old_pen.?);
+
+        const painter = try layer.begin(testing.allocator, &device, hwnd, 100, 40, .{ .color = 0 });
+        painter.line(.{ .x = 10, .y = 20 }, .{ .x = 40, .y = 20 }, width, white);
+        painter.line(.{ .x = 60, .y = 5 }, .{ .x = 60, .y = 35 }, width, white);
+        painter.line(.{ .x = 75, .y = 10 }, .{ .x = 85, .y = 20 }, width, white);
+        painter.line(.{ .x = 85, .y = 20 }, .{ .x = 75, .y = 30 }, width, white);
+        try painter.end();
+
+        // Away from their ends.
+        for (0..40) |y| try testing.expectEqual(win32.GetPixel(mem, 25, @intCast(y)), TestPicture.at(25, y) & 0xFF_FFFF);
+        for (50..70) |x| try testing.expectEqual(win32.GetPixel(mem, @intCast(x), 20), TestPicture.at(x, 20) & 0xFF_FFFF);
+        for ([_][2]usize{ .{ 75, 10 }, .{ 80, 15 }, .{ 85, 20 }, .{ 80, 25 }, .{ 75, 30 } }) |at| {
+            try testing.expect(TestPicture.at(at[0], at[1]) & 0xFF > 0x60);
+        }
+    }
+}
+
 test "win32: a layer's text stands where GDI puts it" {
     // The bar changes from one to the other as the device comes and goes,
     // and its text is not to jump. The ink of the same text in the same
     // box, at five DPIs, in the message font and one of another shape,
-    // Consolas, which ships with Windows: on the same rows of pixels.
+    // Consolas, which ships with Windows, at each side of the box and in
+    // its middle: on the same rows of pixels.
     const testing = std.testing;
     const TabBar = @import("TabBar.zig");
     const Dib = @import("Dib.zig");
@@ -1067,7 +1156,12 @@ test "win32: a layer's text stands where GDI puts it" {
     defer _ = win32.ReleaseDC(null, screen);
 
     const text = L("Hxgp 12");
-    for ([_]u32{ 96, 120, 144, 192, 240 }) |dpi| for ([_]?[]const u8{ null, "Consolas" }) |family| {
+    const Across = struct { layer: dwrite.DWRITE_TEXT_ALIGNMENT, gdi: win32.UINT };
+    for ([_]u32{ 96, 120, 144, 192, 240 }) |dpi| for ([_]?[]const u8{ null, "Consolas" }) |family| for ([_]Across{
+        .{ .layer = .LEADING, .gdi = 0 },
+        .{ .layer = .CENTER, .gdi = win32.DT_CENTER },
+        .{ .layer = .TRAILING, .gdi = win32.DT_RIGHT },
+    }) |across| {
         const font = if (family) |f| try testFont(dpi, f) else TabBar.messageFont(dpi) orelse return error.TestUnexpectedResult;
         defer _ = win32.DeleteObject(font);
         const box: RECT = .{ .left = 12, .top = 0, .right = 380, .bottom = @intCast(34 * dpi / 96) };
@@ -1082,12 +1176,12 @@ test "win32: a layer's text stands where GDI puts it" {
         _ = win32.SetBkMode(mem, win32.TRANSPARENT);
         _ = win32.SetTextColor(mem, win32.rgb(255, 255, 255));
         var r = box;
-        _ = win32.DrawTextW(mem, text, text.len, &r, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_NOPREFIX);
+        _ = win32.DrawTextW(mem, text, text.len, &r, win32.DT_SINGLELINE | win32.DT_VCENTER | win32.DT_NOPREFIX | across.gdi);
         _ = win32.SelectObject(mem, old_font.?);
         _ = win32.SelectObject(mem, old_bitmap.?);
         const gdi = inkOf(@ptrCast(@alignCast(dib.pixels)), 400);
 
-        const format = try Format.init(&device, font, .LEADING);
+        const format = try Format.init(&device, font, across.layer);
         defer format.deinit();
         const painter = try layer.begin(testing.allocator, &device, hwnd, 400, 120, .{ .color = 0 });
         painter.text(text, box, format, win32.rgb(255, 255, 255));
@@ -1096,9 +1190,15 @@ test "win32: a layer's text stands where GDI puts it" {
         try testing.expectEqual(gdi.top, drawn.top);
         try testing.expectEqual(gdi.bottom, drawn.bottom);
         // Glyphs lie between pixels, and are as wide as they were designed,
-        // where GDI rounds both: 3 pixels in 123 were seen.
-        try testing.expect(@abs(gdi.left - drawn.left) <= 1);
-        try testing.expect(@abs(gdi.right - drawn.right) <= 4);
+        // where GDI rounds both: at most what was seen at each side, for
+        // text at the left 3 pixels in 123.
+        const near: [2]i32 = switch (across.layer) {
+            .TRAILING => .{ 4, 1 },
+            .CENTER => .{ 2, 1 },
+            else => .{ 1, 4 },
+        };
+        try testing.expect(@abs(gdi.left - drawn.left) <= near[0]);
+        try testing.expect(@abs(gdi.right - drawn.right) <= near[1]);
     };
 }
 
