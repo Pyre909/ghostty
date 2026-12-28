@@ -24219,6 +24219,9 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
 
     // How often a tab that is filled was under the button.
     var under: usize = 0;
+    // How often the pointer was on a close glyph: of a tab, and of the one
+    // that is shown.
+    var boxes: [2]usize = @splat(0);
     const Case = struct { hover: TabBar.Hit = .none, mark: ?usize = null, width: i32 = 1000, scroll: i32 = 0 };
     for ([_]bool{ false, true }) |mica| for ([_]Case{
         .{},
@@ -24282,6 +24285,20 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         const button = if (c.hover == .plus) TabBar.Colors.of(window).hover else ground;
         try std.testing.expectEqual(button, gdi.at(beside, @divTrunc(plus.bottom, 2)));
 
+        // The box under the pointer's close glyph differs from its tab.
+        switch (c.hover) {
+            .close => |index| {
+                const colors = TabBar.Colors.of(window);
+                const box = l.closeRect(index);
+                const y = @divTrunc(box.top + box.bottom, 2);
+                const is_shown = index == window.selected;
+                boxes[@intFromBool(is_shown)] += 1;
+                try std.testing.expectEqual(if (is_shown) colors.hover else colors.shown, gdi.at(box.left, y));
+                try std.testing.expectEqual(if (is_shown) colors.shown else colors.hover, gdi.at(box.left - 1, y));
+            },
+            else => {},
+        }
+
         // The colour mark's middle, on both, where the bar has room for it.
         if (c.width < 1000) continue;
         const mark = TabBar.markIn(l.m, l.tabRect(1));
@@ -24293,6 +24310,7 @@ test "win32: the tab bar's layer and GDI draw the same bar" {
         try std.testing.expectEqual(0xFF000000 | @as(u32, rgb[0]) << 16 | @as(u32, rgb[1]) << 8 | rgb[2], if (mica) p else p | 0xFF000000);
     };
     try std.testing.expect(under > 0);
+    try std.testing.expect(boxes[0] > 0 and boxes[1] > 0);
 }
 
 test "win32: Mica leaves a frame turned transparent at a reload, and comes back" {

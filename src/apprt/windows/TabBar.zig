@@ -1254,7 +1254,8 @@ fn drawTab(
         canvas.text(w, labelIn(l.m, r, t.color != null), faces.title, if (shown) colors.text else colors.dim);
     }
 
-    if (hover == .close) canvas.round(close, l.m.box_round, colors.shown);
+    // The one of the two the tab itself is not.
+    if (hover == .close) canvas.round(close, l.m.box_round, if (shown) colors.hover else colors.shown);
     canvas.text(L("\u{00D7}")[0..1], close, faces.glyph, colors.dim);
 }
 
