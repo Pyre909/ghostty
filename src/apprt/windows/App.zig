@@ -25,6 +25,7 @@ const taskbar = @import("taskbar.zig");
 const TabBar = @import("TabBar.zig");
 const Chrome = @import("Chrome.zig");
 const SearchBar = @import("SearchBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Overlays = @import("Overlays.zig");
 const imgui = @import("imgui.zig");
@@ -2599,6 +2600,14 @@ pub const App = struct {
         for (self.windows.items) |window| window.applyTheme();
         self.applyInspectorThemes();
         self.wakeup();
+    }
+
+    /// A frame heard that Windows' settings changed, as for
+    /// `systemSchemeChanged`: if the accent colour did, whatever is drawn
+    /// in it is drawn again.
+    pub fn accentChanged(self: *App) void {
+        if (!SystemColors.changed()) return;
+        for (self.windows.items) |window| window.invalidateControls();
     }
 
     /// Every open inspector's title bar follows the terminals' mode
@@ -12123,6 +12132,18 @@ test "win32: a terminal dragged by its handle shows where it would go over the t
     try std.testing.expectEqual(win32.RECT{ .left = mid, .top = cc.top, .right = cc.right, .bottom = cc.bottom }, try childRect(window, c.overlays.drop_preview.hwnd.?));
     // The topmost overlay, over its terminal.
     try std.testing.expect(win32.GetWindow(c.hwnd, win32.GW_HWNDPREV) == c.overlays.drop_preview.hwnd.?);
+    // The accent's shade for its terminal's background: the default, which
+    // is dark, then a light one a program set.
+    {
+        const dark = try Printed.of(c.overlays.drop_preview.hwnd.?);
+        defer dark.deinit();
+        try std.testing.expectEqual(SystemColors.test_default.on_dark.fill, dark.at(1, 1));
+        c.overlays.background = .{ .r = 0xff, .g = 0xff, .b = 0xff };
+        defer c.overlays.background = null;
+        const light = try Printed.of(c.overlays.drop_preview.hwnd.?);
+        defer light.deinit();
+        try std.testing.expectEqual(SystemColors.test_default.on_light.fill, light.at(1, 1));
+    }
     // Near b's left edge: b's left half, and c's goes.
     _ = win32.SendMessageW(h, win32.WM_MOUSEMOVE, win32.MK_LBUTTON, try testScreenPoint(h, try testPaneAt(b, 3)));
     try std.testing.expect(Shows.of(b) and !Shows.of(c));
@@ -18969,6 +18990,91 @@ test "win32: a change of the system's app mode reaches every title bar" {
 
     // The message was sent, so `run` is woken to tell the core.
     try std.testing.expect(app.testTakeWakeup());
+}
+
+test "win32: another accent colour shows at once in every frame" {
+    // Windows tells every frame of it, several times: the first time, all
+    // that is drawn in the accent is drawn again, in every frame, and no
+    // time after it. The mode stays as it is.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    Window.test_get_focus = &FocusSeen.current;
+    defer Window.test_get_focus = null;
+    defer SystemColors.forget();
+    defer SystemColors.test_accent = SystemColors.test_default;
+
+    // With no frame a change goes unheard: the first frame made after it
+    // has the accent read again, and no later one does.
+    _ = SystemColors.accent();
+    SystemColors.test_accent.on_dark.fill = win32.rgb(1, 2, 3);
+    (try Window.createBare(&app, .normal, false)).discard();
+    try std.testing.expectEqual(win32.rgb(1, 2, 3), SystemColors.accent().on_dark.fill);
+    SystemColors.test_accent = SystemColors.test_default;
+    const window = try testFrame(&app);
+    (try Window.createBare(&app, .normal, false)).discard();
+    try std.testing.expectEqual(win32.rgb(1, 2, 3), SystemColors.accent().on_dark.fill);
+    SystemColors.forget();
+    const second = try testFrame(&app);
+
+    var panes: [2]*Surface = undefined;
+    for ([_]*Window{ window, second }, &panes) |w, *pane| {
+        testResize(w, 900, 600);
+        pane.* = try testPane(&app, w);
+        w.tab().tree = try .init(alloc, pane.*);
+        w.tab().focused = pane.*;
+        _ = win32.ShowWindow(w.hwnd, win32.SW_SHOWNOACTIVATE);
+        w.relayout();
+    }
+    try std.testing.expect(try app.performAction(.{ .surface = &panes[1].core_surface }, .progress_report, .{ .state = .set, .progress = 40 }));
+    const bar = panes[1].overlays.progress_bar.hwnd orelse return error.TestUnexpectedResult;
+    try togglePalette(&app, panes[0]);
+    const palette = window.palette.hwnd orelse return error.TestUnexpectedResult;
+    {
+        const printed = try Printed.of(bar);
+        defer printed.deinit();
+        try std.testing.expectEqual(SystemColors.test_default.on_dark.fill, printed.at(0, 0));
+    }
+
+    var name = std.unicode.utf8ToUtf16LeStringLiteral("ImmersiveColorSet").*;
+    const tell = struct {
+        fn f(w: *const Window, text: [*]const u16) void {
+            _ = win32.SendMessageW(w.hwnd, win32.WM_SETTINGCHANGE, 0, @bitCast(@intFromPtr(text)));
+        }
+    }.f;
+    // Something else changed.
+    tell(window, &name);
+    Window.test_chrome_drawn = 0;
+    tell(window, &name);
+    try std.testing.expectEqual(0, Window.test_chrome_drawn);
+
+    SystemColors.test_accent.base = win32.rgb(0xe0, 0x60, 0x00);
+    SystemColors.test_accent.on_dark.fill = win32.rgb(0xff, 0xb0, 0x60);
+    for ([_]win32.HWND{ bar, palette }) |h| {
+        _ = win32.UpdateWindow(h);
+        try std.testing.expect(!win32.GetUpdateRect(h, null, .FALSE).toBool());
+    }
+    tell(window, &name);
+    try std.testing.expectEqual(2, Window.test_chrome_drawn);
+    for ([_]win32.HWND{ bar, palette }) |h| try std.testing.expect(win32.GetUpdateRect(h, null, .FALSE).toBool());
+    {
+        const printed = try Printed.of(bar);
+        defer printed.deinit();
+        try std.testing.expectEqual(win32.rgb(0xff, 0xb0, 0x60), printed.at(0, 0));
+    }
+    const look = CommandPalette.lookOf(window);
+    try std.testing.expectEqual(win32.lerp(look.back, win32.rgb(0xe0, 0x60, 0x00), 300), look.selected);
+    try std.testing.expectEqual(SystemColors.test_default.on_dark.text, look.match);
+    tell(second, &name);
+    tell(window, &name);
+    try std.testing.expectEqual(2, Window.test_chrome_drawn);
 }
 
 test "win32: a new configuration re-themes every title bar" {
@@ -26194,7 +26300,7 @@ fn expectBarAt(window: *const Window, surface: *const Surface, percent: u8) !voi
 test "win32: progress_report shows a bar along the top of each terminal" {
     // GTK's and macOS's bar, drawn as macOS draws it, over every terminal
     // that reports progress, not only the focused one the taskbar button
-    // shows: filled to its value in the highlight colour, red for an error,
+    // shows: filled to its value in the accent colour, red for an error,
     // orange while paused; with no value, a block that goes across and
     // back over a track. Just above the terminal and its read-only badge;
     // hidden with it; gone when the report is removed, lapses, or
@@ -26207,9 +26313,8 @@ test "win32: progress_report shows a bar along the top of each terminal" {
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    const accent = win32.rgb(0x00, 0x78, 0xd7);
-    ProgressBar.test_highlight = accent;
-    defer ProgressBar.test_highlight = null;
+    // The terminal's background, the configuration's default, is dark.
+    const accent = SystemColors.test_default.on_dark.fill;
     ProgressBar.test_now = 1000;
     defer ProgressBar.test_now = null;
 
@@ -33227,7 +33332,7 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
 
         // Both could be wrong the same way: what each part's colour is.
         const colors = SearchBar.Colors.ofFrame(window);
-        const accent = win32.GetSysColor(win32.COLOR_HIGHLIGHT);
+        const accent = SystemColors.test_default.on(window.dark_frame).fill;
         const bg = app.config.background;
         try std.testing.expectEqual(colors.bar, layer.at(0, 0));
         for (0..l.count) |i| {

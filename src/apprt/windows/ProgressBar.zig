@@ -6,7 +6,7 @@
 //! macos/Sources/Ghostty/Surface View/SurfaceProgressBar.swift). It is
 //! drawn as macOS draws it, which says what it looks like where GTK
 //! leaves it to the theme: 2 points high; filled from the left to its
-//! value in the system's highlight colour, red for an error and orange
+//! value in the accent colour, red for an error and orange
 //! while paused; and with no value, a block a quarter as wide going from
 //! one side to the other and back, 1.2 seconds each way, eased in and
 //! out, over a track of its colour at 30%. macOS fills it in its accent
@@ -31,6 +31,8 @@ const win32 = @import("win32.zig");
 const Surface = @import("Surface.zig").Surface;
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
+const CommandPalette = @import("CommandPalette.zig");
+const SystemColors = @import("SystemColors.zig");
 const taskbar = @import("taskbar.zig");
 
 const RECT = win32.RECT;
@@ -61,21 +63,9 @@ pub const orange = win32.rgb(255, 149, 0);
 /// GetTickCount64's.
 pub var test_now: if (builtin.is_test) ?u64 else void = if (builtin.is_test) null else {};
 
-/// For tests: the highlight colour (`highlight`), in place of the
-/// system's.
-pub var test_highlight: if (builtin.is_test) ?win32.COLORREF else void = if (builtin.is_test) null else {};
-
 fn now() u64 {
     if (builtin.is_test) if (test_now) |t| return t;
     return win32.GetTickCount64();
-}
-
-/// The system's highlight colour, of selected items, as the command
-/// palette and the tab overview take it, which may differ from the
-/// accent colour the Settings app sets.
-fn highlight() win32.COLORREF {
-    if (builtin.is_test) if (test_highlight) |c| return c;
-    return win32.GetSysColor(win32.COLOR_HIGHLIGHT);
 }
 
 /// A terminal's bar (`Overlays.progress_bar`).
@@ -132,12 +122,13 @@ pub const Bar = struct {
         return .{ .in = .{ .left = 0, .top = 0, .right = right, .bottom = bottom }, .redraw = false };
     }
 
-    /// The bar's colour, by its state.
-    pub fn color(self: *const Bar) win32.COLORREF {
+    /// The bar's colour, by its state: the accent in its shade for the
+    /// terminal's `background`, unless something is wrong.
+    pub fn color(self: *const Bar, background: win32.COLORREF) win32.COLORREF {
         return switch (self.progress.state) {
             .@"error" => red,
             .paused => orange,
-            .none, .normal, .indeterminate => highlight(),
+            .none, .normal, .indeterminate => SystemColors.accent().on(!CommandPalette.isLight(background)).fill,
         };
     }
 
@@ -147,7 +138,7 @@ pub const Bar = struct {
         _ = dpi;
         _ = dark;
         _ = font;
-        const c = self.color();
+        const c = self.color(background);
         if (!self.moves()) return SearchBar.fill(hdc, client, c);
         SearchBar.fill(hdc, client, win32.lerp(background, c, 300));
         SearchBar.fill(hdc, blockIn(client, now() -% self.started), c);

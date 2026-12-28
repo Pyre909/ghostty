@@ -3,9 +3,9 @@
 //! at half opacity, as GTK's `drop_overlay` shows it
 //! (src/apprt/gtk/ui/1.0/surface.blp; `.drop-overlay` in
 //! src/apprt/gtk/css/style.css, a gradient that is the accent at 50% on
-//! that half and transparent on the other). The accent is the system's
-//! highlight colour, as the progress bar, the command palette and the tab
-//! overview take it.
+//! that half and transparent on the other). The accent is in its
+//! shade for the terminal's background (SystemColors.zig), as the
+//! progress bar's is.
 //!
 //! It is one of the terminal's overlays (Overlays.zig), the top one, as
 //! GTK puts it over its drag handle. Like the dim of an unfocused split
@@ -24,6 +24,8 @@ const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const Overlays = @import("Overlays.zig");
 const SearchBar = @import("SearchBar.zig");
+const CommandPalette = @import("CommandPalette.zig");
+const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 
 const RECT = win32.RECT;
@@ -81,15 +83,13 @@ pub const Preview = struct {
         return .{ .in = half(side, pane), .redraw = false };
     }
 
-    /// The highlight colour over all of the window, which its alpha
-    /// blends.
+    /// The accent over all of the window, which its alpha blends.
     pub fn draw(self: *const Preview, hdc: win32.HDC, client: RECT, dpi: u32, dark: bool, background: win32.COLORREF, font: ?win32.HGDIOBJ) void {
         _ = self;
         _ = dpi;
         _ = dark;
-        _ = background;
         _ = font;
-        SearchBar.fill(hdc, client, highlight());
+        SearchBar.fill(hdc, client, SystemColors.accent().on(!CommandPalette.isLight(background)).fill);
     }
 };
 
@@ -105,14 +105,6 @@ pub fn half(side: Side, pane: Size) RECT {
         .up => .{ .left = 0, .top = 0, .right = pane.width, .bottom = h },
         .down => .{ .left = 0, .top = h, .right = pane.width, .bottom = pane.height },
     };
-}
-
-/// For tests: in place of the system's highlight colour.
-pub var test_highlight: if (builtin.is_test) ?win32.COLORREF else void = if (builtin.is_test) null else {};
-
-fn highlight() win32.COLORREF {
-    if (builtin.is_test) if (test_highlight) |c| return c;
-    return win32.GetSysColor(win32.COLOR_HIGHLIGHT);
 }
 
 /// The preview set now, if any (`set`); let go of when its terminal is

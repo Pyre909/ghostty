@@ -5,8 +5,9 @@
 //! Every public interface and extern struct of the files below is checked,
 //! so one added later is too. What is left out, and why:
 //!
-//!   - The Windows Runtime interfaces (toast.zig, and input_pane.zig's
-//!     IInputPane2): their headers are not among those Zig ships.
+//!   - The Windows Runtime interfaces (toast.zig, input_pane.zig's
+//!     IInputPane2 and SystemColors.zig's IUISettings3): their headers are
+//!     not among those Zig ships.
 //!   - handoff.zig's ITerminalHandoff3 and TERMINAL_STARTUP_INFO, from
 //!     Windows Terminal's IDL, which no header Zig ships declares: only
 //!     its class factory is checked.

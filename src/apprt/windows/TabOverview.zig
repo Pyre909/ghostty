@@ -27,6 +27,7 @@ const Canvas = @import("Canvas.zig").Canvas;
 const Chrome = @import("Chrome.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const SearchBar = @import("SearchBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
 const overlay_keys = @import("overlay_keys.zig");
@@ -1230,8 +1231,8 @@ const Faces = struct {
 /// which has nothing but its colour yet: the cards, then the header over
 /// what of them scrolled under it. A card is its preview, the terminals'
 /// background, over a row with its label, its shortcut and its close
-/// glyph; the shown tab's is framed in the system's highlight colour, and
-/// the selected one has a ring around it. Text is measured on `hdc`, on
+/// glyph; the shown tab's is framed in the accent colour, and the
+/// selected one has a ring around it. Text is measured on `hdc`, on
 /// either canvas, so that both draw the same.
 fn draw(
     window: *Window,
@@ -1252,7 +1253,7 @@ fn draw(
         _ = win32.SelectObject(hdc, f);
     };
     const bg = window.app.config.background;
-    const accent = win32.GetSysColor(win32.COLOR_HIGHLIGHT);
+    const accent = SystemColors.accent().on(window.dark_frame).fill;
 
     for (o.kept.items, 0..) |index, at| {
         if (!l.visible(at) or index >= o.tabs.len) continue;

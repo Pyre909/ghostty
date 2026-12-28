@@ -683,6 +683,7 @@ const win32 = @import("win32.zig");
 const Window = @import("Window.zig");
 const Dib = @import("Dib.zig");
 const SearchBar = @import("SearchBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const TabOverview = @import("TabOverview.zig");
 const ScrollBar = @import("ScrollBar.zig");
 const overlay_keys = @import("overlay_keys.zig");
@@ -905,9 +906,9 @@ pub const Heights = struct {
 /// dark look by that background's luminance. A Win32 window has no
 /// material behind GDI's drawing, so the tint is a solid colour: the
 /// background lifted towards white on a dark one, towards black on a
-/// light one. The selection is tinted with the system's highlight, as
-/// macOS's is with the accent, and the letters a query matched are drawn
-/// in it, lightened on a dark background to stand out from the tint.
+/// light one. The selection is tinted with the accent, as macOS's is, and
+/// the letters a query matched are drawn in its shade for text on such a
+/// background, which stands out from the tint.
 pub const Look = struct {
     dark: bool,
     back: win32.COLORREF,
@@ -918,7 +919,7 @@ pub const Look = struct {
     hover: win32.COLORREF,
     match: win32.COLORREF,
 
-    pub fn of(background: win32.COLORREF, accent: win32.COLORREF) Look {
+    pub fn of(background: win32.COLORREF, accent: SystemColors.Accent) Look {
         const white = win32.rgb(0xff, 0xff, 0xff);
         const black = win32.rgb(0, 0, 0);
         const dark = !isLight(background);
@@ -940,9 +941,9 @@ pub const Look = struct {
             .border = if (dark) lerp(background, white, 240) else lerp(background, black, 180),
             .text = text,
             .dim = lerp(text, back, 400),
-            .selected = lerp(back, accent, if (dark) 300 else 220),
+            .selected = lerp(back, accent.base, if (dark) 300 else 220),
             .hover = lerp(back, text, 100),
-            .match = if (dark) lerp(accent, white, 450) else lerp(accent, black, 150),
+            .match = accent.on(dark).text,
         };
     }
 };
@@ -972,7 +973,7 @@ pub fn dpiOf(window: *const Window) u32 {
 pub fn lookOf(window: *const Window) Look {
     const p = &window.palette;
     const background = if (p.surface) |s| Overlays.terminalBackground(s) else if (window.dark_frame) win32.rgb(0x1c, 0x1c, 0x1c) else win32.rgb(0xff, 0xff, 0xff);
-    return .of(background, win32.GetSysColor(win32.COLOR_HIGHLIGHT));
+    return .of(background, SystemColors.accent());
 }
 
 /// An entry chosen while the core could not be re-entered, with the
@@ -2476,7 +2477,7 @@ test "win32: the command palette's colours follow its terminal's background" {
     try testing.expectEqual(win32.rgb(0x10, 0x20, 0x30), lerp(win32.rgb(0x10, 0x20, 0x30), win32.rgb(0x10, 0x20, 0x30), 300));
     try testing.expectEqual(win32.rgb(0x33, 0, 0), lerp(black, win32.rgb(0xff, 0, 0), 200));
 
-    const accent = win32.rgb(0x00, 0x78, 0xd7);
+    const accent = SystemColors.test_default;
     for ([_]win32.COLORREF{ black, win32.rgb(0x28, 0x2c, 0x34), white, win32.rgb(0xfd, 0xf6, 0xe3) }) |bg| {
         const look = Look.of(bg, accent);
         try testing.expectEqual(!isLight(bg), look.dark);

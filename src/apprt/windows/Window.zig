@@ -36,6 +36,7 @@ pub const Tab = @import("Tab.zig");
 const TabBar = @import("TabBar.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
 const SearchBar = @import("SearchBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const Overlays = @import("Overlays.zig");
 const Dividers = @import("Dividers.zig");
 const ScrollBar = @import("ScrollBar.zig");
@@ -1569,10 +1570,12 @@ pub fn createBare(app: *App, kind: Kind, transparent: bool) !*Window {
     if (transparent) self.makeTransparent();
     self.bar.create(self);
 
-    // Windows announces a change of its app mode only to the top-level
-    // windows there are, so one made before this frame existed is read now.
+    // Windows announces a change of its app mode and its colours only to
+    // the top-level windows there are, so one made before this frame
+    // existed is read now, the accent when something is drawn in it.
     // Then the title bar, before the frame is first shown, so that it
     // never shows the wrong one.
+    if (app.windows.items.len == 0) SystemColors.forget();
     app.systemSchemeChanged();
     self.applyTheme();
     Transparency.applyBlur(self);
@@ -2631,7 +2634,10 @@ fn handleMessage(
         // the system's light or dark mode again once and ignores repeats.
         // DefWindowProcW below as well.
         win32.WM_SETTINGCHANGE => {
-            if (isColorSetChange(lparam)) self.app.systemSchemeChanged();
+            if (isColorSetChange(lparam)) {
+                self.app.systemSchemeChanged();
+                self.app.accentChanged();
+            }
             // The bar's fonts are made from the system's message font
             // (`TabBar.titleFont`, `TabBar.messageFont`).
             if (wparam == win32.SPI_SETNONCLIENTMETRICS) {
@@ -4410,6 +4416,12 @@ pub fn applyTheme(self: *Window) void {
     // they are open.
     TitleDialog.setDark(self, dark);
     if (self.clipboard_prompt) |prompt| TitleDialog.darkTitleBar(prompt, dark);
+    self.invalidateControls();
+}
+
+/// Every control of the frame is drawn again, its palette and its tab
+/// overview too, as a colour they are drawn in changed.
+pub fn invalidateControls(self: *Window) void {
     self.invalidateChrome();
     CommandPalette.invalidate(self);
     TabOverview.invalidate(self);
