@@ -63,10 +63,7 @@ pub fn apply(window: *Window) void {
     const had = window.backdrop == .mica;
     const mica = wanted(window) and (had or ask(window));
     const top = if (mica or title) window.barBottom() else 0;
-    // As it is, unless left extended under another backdrop: a frame
-    // DWM would not take the reach from as it turned transparent
-    // (`leave`) asks for Mica again on turning opaque.
-    if (top == window.reach and mica == window.over_mica and (had or !mica)) return;
+    if (top == window.reach and mica == window.over_mica) return;
     // For the bar, with no Mica behind it either (`TabBar.paintReached`);
     // without it, the bar is painted as well as it can be.
     if (top > 0 and !window.transparent) _ = Transparency.startBufferedPaint(window);
