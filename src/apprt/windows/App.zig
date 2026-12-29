@@ -36511,6 +36511,28 @@ test "win32: a tab overview card has its shortcut at rest and its close glyph un
         const whole = span(&over, .{ .left = row.left, .top = row.top, .right = box.left, .bottom = row.bottom }, colors.row_over).?;
         try std.testing.expect(@abs((whole[0] - row.left) - (row.right - 1 - whole[1])) <= 2 * l.m.line + 2);
     }
+
+    // One too long for its row ends before the shortcut, and there under
+    // the pointer too, with the shortcut gone: column for column the same,
+    // and then the gap that was before the shortcut.
+    try std.testing.expect(try app.performAction(.{ .surface = &t.panes[1].core_surface }, .set_title, .{ .title = "a title that is much too long for the row of its card in the overview" }));
+    // A paint reads the titles again.
+    _ = win32.SendMessageW(o.hwnd.?, win32.WM_PAINT, 0, 0);
+    const row = l.titleRect(1);
+    const rest = try Printed.of(o.hwnd.?);
+    defer rest.deinit();
+    o.hover = .{ .card = 1 };
+    defer o.hover = .none;
+    const over = try Printed.of(o.hwnd.?);
+    defer over.deinit();
+    const label = span(&over, .{ .left = row.left, .top = row.top, .right = l.closeRect(1).left, .bottom = row.bottom }, colors.row_over).?;
+    try std.testing.expect(label[1] - label[0] > @divTrunc(row.right - row.left, 3));
+    var x = row.left;
+    while (x < label[1] + l.m.inset) : (x += 1) {
+        errdefer std.debug.print("column {d} of {d} to {d}\n", .{ x, label[0], label[1] });
+        const column: win32.RECT = .{ .left = x, .top = row.top, .right = x + 1, .bottom = row.bottom };
+        try std.testing.expectEqual(span(&over, column, colors.row_over) != null, span(&rest, column, colors.row) != null);
+    }
 }
 
 test "win32: the tab overview's parts stand out from what they lie on, whatever the window's colours" {
@@ -36539,6 +36561,11 @@ test "win32: the tab overview's parts stand out from what they lie on, whatever 
         window.frame_colors = frame.colors;
         const c: TabOverview.Colors = .of(window);
         try std.testing.expect(c.outline == null);
+        // Light in a light frame, dark in a dark one.
+        for ([_]win32.COLORREF{ c.ground, c.row, c.row_over, c.box, c.plus, c.plus_over, c.plus_down }) |color| {
+            errdefer std.debug.print("{x:0>6}\n", .{color});
+            try std.testing.expectEqual(!frame.dark, SystemColors.isLight(color));
+        }
         // The field and the EDIT in it, which the search bar's colours
         // paint, are one.
         try std.testing.expectEqual(SearchBar.Colors.ofFrame(window).field, c.field);
@@ -36561,6 +36588,24 @@ test "win32: the tab overview's parts stand out from what they lie on, whatever 
             errdefer std.debug.print("{x:0>6} and {x:0>6}\n", .{ two[0], two[1] });
             try std.testing.expect(apart >= 8);
         }
+    }
+
+    // Under a contrast theme the cards are told from their ground by their
+    // outline, and what is under the pointer by the theme's own colour for
+    // it.
+    window.frame_colors = null;
+    defer {
+        SystemColors.test_contrast = null;
+        SystemColors.forget();
+    }
+    for (SystemColors.test_contrasts) |theme| {
+        SystemColors.test_contrast = theme;
+        SystemColors.forget();
+        const c: TabOverview.Colors = .of(window);
+        try std.testing.expectEqual(theme.window, c.ground);
+        try std.testing.expectEqual(theme.text, c.outline);
+        for ([_]win32.COLORREF{ c.row, c.field, c.plus }) |color| try std.testing.expectEqual(theme.window, color);
+        for ([_]win32.COLORREF{ c.row_over, c.plus_over }) |color| try std.testing.expectEqual(theme.highlight, color);
     }
 }
 
