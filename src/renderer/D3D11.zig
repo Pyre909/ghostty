@@ -2329,6 +2329,38 @@ test "d3d11: a frame's copy has its light and is opaque, whatever its size" {
     }
 }
 
+test "d3d11: a frame's copy shows what is behind it in the same way at any size" {
+    // Fine white and nothing in turn, of which the background is to be
+    // seen through the nothing: a quarter of the size has the average of
+    // the light of the two, however the frame was blended. Averaged
+    // first, the frame would be one that lets half of it through
+    // everywhere, which as bytes is another colour.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    var pixels: [64 * 48][4]u8 = undefined;
+    for (&pixels, 0..) |*p, i| p.* = if ((i % 64 + i / 64) % 2 == 0) @splat(0) else @splat(255);
+    for ([_]configpkg.Config.AlphaBlending{ .native, .linear }) |blending| {
+        var r = try initWindow(hwnd, try loadCompiler(), true, blending, .composition);
+        defer r.deinit();
+        var target = try drawn(&r, &pixels);
+        defer target.deinit();
+        for ([_]f32{ 0.25, 0.5 }) |scale| {
+            errdefer std.debug.print("{} at {d}\n", .{ blending, scale });
+            r.exportNext(alloc, scale, false);
+            try r.present(target, .{ 188, 188, 188 }, false);
+            var copy = r.takeExport() orelse return error.TestUnexpectedResult;
+            defer copy.deinit();
+            // Half the light of white and half of what 188 has, about
+            // half of white's: three quarters of white's.
+            for (copy.pixels) |p| for (p[0..3]) |got| {
+                try testing.expect(@abs(@as(i32, got) - 225) <= 1);
+            };
+        }
+    }
+}
+
 test "d3d11: a frame copied for a terminal that is not shown is not presented" {
     const testing = std.testing;
     const alloc = testing.allocator;

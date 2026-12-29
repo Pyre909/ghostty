@@ -5,7 +5,8 @@
 //! size is left, so that little of it has to be read back. The last step is
 //! taken here (shrink.zig), because it is seldom a half: each pixel is the
 //! average of exactly what it covers, which a blend of the halves nearest
-//! its size is not.
+//! its size is not. A frame put on what is behind it as bytes is read back
+//! whole: that comes before any average, and is not the GPU's to do.
 const Picture = @This();
 
 const std = @import("std");
@@ -45,7 +46,8 @@ pub fn init(alloc: Allocator, opts: Options) Error!Picture {
     const target = opts.target;
     const width = scaled(target.width, opts.scale);
     const height = scaled(target.height, opts.scale);
-    const level = levelFor(target, width, height);
+    const halves = if (opts.behind) |behind| behind.linear else true;
+    const level = if (halves) levelFor(target, width, height) else 0;
 
     // The halves, unless the frame itself is what is read.
     const mips: ?*api.ID3D11Texture2D = if (level == 0) null else try halved(opts, level);
