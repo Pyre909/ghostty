@@ -170,10 +170,7 @@ pub const D2D1_PIXEL_FORMAT = extern struct {
     alphaMode: D2D1_ALPHA_MODE,
 };
 
-pub const D2D1_SIZE_U = extern struct {
-    width: UINT,
-    height: UINT,
-};
+pub const D2D1_SIZE_U = dwrite.D2D1_SIZE_U;
 
 /// Rows of x's part, y's part and what is added: a point is
 /// `x * m[0] + y * m[1] + m[2]`.
@@ -610,7 +607,6 @@ test "d2d1: struct sizes" {
     try testing.expectEqual(24, @sizeOf(D2D1_ROUNDED_RECT));
     try testing.expectEqual(16, @sizeOf(D2D1_ELLIPSE));
     try testing.expectEqual(28, @sizeOf(D2D1_STROKE_STYLE_PROPERTIES));
-    try testing.expectEqual(8, @sizeOf(D2D1_SIZE_U));
     try testing.expectEqual(24, @sizeOf(D2D1_MATRIX_3X2_F));
     try testing.expectEqual(16, @sizeOf(D2D1_BITMAP_PROPERTIES));
     try testing.expectEqual(24 + @sizeOf(usize), @sizeOf(D2D1_BITMAP_PROPERTIES1));
