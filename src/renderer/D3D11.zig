@@ -2363,6 +2363,30 @@ test "d3d11: a frame's copy shows what is behind it in the same way at any size"
     }
 }
 
+test "d3d11: a frame's copy without the memory for it leaves none taken" {
+    const testing = std.testing;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    var r = try initWindow(hwnd, try loadCompiler(), true, .native, .hwnd);
+    defer r.deinit();
+    var pixels: [64 * 48][4]u8 = @splat(.{ 1, 2, 3, 255 });
+    var target = try drawn(&r, &pixels);
+    defer target.deinit();
+    const copied = struct {
+        fn f(alloc: Allocator, of: *D3D11, frame: Target) !void {
+            var copy: ExportedFrame = try .init(alloc, .{
+                .device = of.device,
+                .context = of.context,
+                .target = frame,
+                .scale = 0.5,
+                .behind = null,
+            });
+            copy.deinit();
+        }
+    }.f;
+    try testing.checkAllAllocationFailures(testing.allocator, copied, .{ &r, target });
+}
+
 test "d3d11: a frame copied for a terminal that is not shown is not presented" {
     const testing = std.testing;
     const alloc = testing.allocator;

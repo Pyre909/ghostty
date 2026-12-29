@@ -325,7 +325,7 @@ test "d3d11 shrink: a colour let through in part, on itself, is that colour" {
     };
 }
 
-test "d3d11 shrink: no memory leaves nothing behind" {
+test "d3d11 shrink: no memory is an error" {
     var out: [1][4]u8 = undefined;
     const pixels = [_]u8{ 1, 2, 3, 4 };
     try std.testing.expectError(error.OutOfMemory, shrink(std.testing.failing_allocator, &out, 1, 1, .{
