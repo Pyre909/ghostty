@@ -509,22 +509,11 @@ pub const Font = struct {
     /// The font at `dpi` as the dialog manager makes a template's. The
     /// caller deletes it.
     pub fn make(self: *const Font, dpi: u32) ?win32.HGDIOBJ {
-        return win32.CreateFontW(
-            -TabBar.scaleDpi(self.size, dpi, 72),
-            0,
-            0,
-            0,
-            win32.FW_NORMAL,
-            0,
-            0,
-            0,
-            win32.DEFAULT_CHARSET,
-            win32.OUT_DEFAULT_PRECIS,
-            win32.CLIP_DEFAULT_PRECIS,
-            win32.CLEARTYPE_QUALITY,
-            win32.DEFAULT_PITCH,
-            @ptrCast(&self.face),
-        );
+        // Of a normal weight and of defaults, as this one is.
+        var lf = TabBar.fallbackLogFont(dpi);
+        lf.lfHeight = -TabBar.scaleDpi(self.size, dpi, 72);
+        lf.lfFaceName = self.face;
+        return win32.CreateFontIndirectW(&lf);
     }
 };
 
