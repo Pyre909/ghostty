@@ -3346,6 +3346,7 @@ pub fn setTree(self: *Window, t: *Tab, tree: Tree) void {
     Dividers.tabChanged(self, t);
     BellBadge.sync(self);
     self.zoomChanged(t);
+    TabOverview.invalidate(self);
 }
 
 /// Where `pane` is in the client area with no zoom, as `layout` tiles it.
@@ -3989,6 +3990,9 @@ pub fn leavePane(self: *Window, t: *Tab, handle: Tree.Node.Handle, tree: Tree) T
     t.focused = focus;
     BellBadge.sync(self);
     self.zoomChanged(t);
+    // Its card shows those that stay, and it may be the one whose
+    // thumbnail the others wait for.
+    TabOverview.invalidate(self);
 
     // A hidden tab's terminals are hidden already, and the focus and the
     // layout are the shown tab's.

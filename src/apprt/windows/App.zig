@@ -36598,6 +36598,59 @@ test "win32: the tab overview asks its cards' terminals for thumbnails, one at a
     try std.testing.expectEqual(0, o.thumbnails.list.items.len);
 }
 
+test "win32: the tab overview asks on once a terminal it waits for has closed" {
+    // A split of a tab that is not shown, whose going lays nothing out.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a, const b, const c = t.panes;
+    const beside = try testPane(&app, window);
+    try TestThumbnails.split(window, 1, b, beside);
+    const panes = [_]*Surface{ a, b, c, beside };
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try toggleOverview(&app, a);
+    const hwnd = window.overview.hwnd.?;
+
+    TestThumbnails.start();
+    defer TestThumbnails.stop();
+    TestThumbnails.live(&panes, true);
+    defer TestThumbnails.live(&panes, false);
+    TestThumbnails.paint(window);
+    try TestThumbnails.expectLast(1, a);
+    const scale = TestThumbnails.scales[0];
+    try TestThumbnails.answer(&app, a, try Thumbnails.testFrame(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    _ = win32.UpdateWindow(hwnd);
+    try std.testing.expectEqual(2, TestThumbnails.count);
+    const gone = TestThumbnails.asked[1];
+    const stays = if (gone == b) beside else b;
+    try std.testing.expect(gone == b or gone == beside);
+
+    const tab = window.tabs.items[1];
+    try window.removePane(tab, tab.tree.locate(gone).?);
+    // Only what the close itself had painted.
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(3, stays);
+    try TestThumbnails.answer(&app, stays, try Thumbnails.testFrame(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    _ = win32.UpdateWindow(hwnd);
+
+    // A terminal that comes into such a tab, as one moved there does.
+    const both = try testRow(alloc, &.{ stays, gone });
+    try std.testing.expect(!win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
+    window.setTree(tab, both);
+    try std.testing.expect(win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
+}
+
 test "win32: a terminal that cannot draw a thumbnail is asked once more, and again once its window's draw" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
