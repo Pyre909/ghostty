@@ -2794,6 +2794,9 @@ fn handleMessage(
         },
         win32.WM_EXITSIZEMOVE, win32.WM_EXITMENULOOP => {
             self.modal_loops.exit(&self.app.modal_loop_depth);
+            // Its terminals are not asked for another thumbnail while this
+            // lasts (`TabOverview.askNext`).
+            TabOverview.invalidate(self);
             return 0;
         },
 

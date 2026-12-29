@@ -8,9 +8,11 @@
 //! and what each key in the field does are pure functions, so that they
 //! can be tested on any input; the window that shows them follows.
 //!
-//! A card's preview is its terminal's background, with nothing of its
-//! screen: a hidden tab's terminals have no frame to copy, and to draw
-//! one they would have to be told they show.
+//! A card shows its tab's terminals as they were when it was first drawn,
+//! as GTK's does those of a tab that is not shown. A hidden terminal has
+//! no frame to copy, so its renderer draws one for the card, without the
+//! terminal being told that it shows (Thumbnails.zig). Until it has, there
+//! is the terminals' background.
 //!
 //! It is painted on a layer (Chrome.zig), its cards with round corners, or
 //! with GDI and square ones, while there is no device for a layer.
@@ -35,6 +37,7 @@ const overlay_keys = @import("overlay_keys.zig");
 const messageFont = @import("TabBar.zig").messageFont;
 const TabBar = @import("TabBar.zig");
 const TabColor = @import("tab_color.zig").TabColor;
+const Thumbnails = @import("Thumbnails.zig");
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
 const utf8FromWide = @import("clipboard.zig").utf8FromWide;
 
@@ -190,6 +193,14 @@ pub const Layout = struct {
     pub fn previewRect(self: Layout, i: usize) RECT {
         var r = self.cardRect(i);
         r.bottom = r.top + self.preview_height;
+        return r;
+    }
+
+    /// Card `i`'s preview without the card's frame: where its terminals
+    /// show.
+    pub fn screenRect(self: Layout, i: usize) RECT {
+        var r = SearchBar.inset(self.cardRect(i), self.m.line);
+        r.bottom = self.titleRect(i).top;
         return r;
     }
 
@@ -444,6 +455,8 @@ pub const Overview = struct {
     /// The brush the field is painted with, of `brush_color`.
     brush: ?win32.HGDIOBJ = null,
     brush_color: win32.COLORREF = 0,
+    /// What the cards show of their terminals.
+    thumbnails: Thumbnails = .{},
 
     /// Where the keyboard focus the window gives goes: the field while
     /// the overview is open and shows; else null.
@@ -525,6 +538,7 @@ pub const Overview = struct {
         self.kept.deinit(alloc);
         if (self.font) |f| _ = win32.DeleteObject(f);
         if (self.brush) |b| _ = win32.DeleteObject(b);
+        self.thumbnails.deinit(alloc);
         self.* = .{};
     }
 };
@@ -630,6 +644,13 @@ pub fn invalidate(window: *Window) void {
     const o = &window.overview;
     if (o.hwnd) |h| _ = win32.InvalidateRect(h, null, .FALSE);
     if (o.edit) |h| _ = win32.InvalidateRect(h, null, .TRUE);
+}
+
+/// The configuration changed, which the terminals were given before: they
+/// are asked for new thumbnails.
+pub fn configChanged(window: *Window) void {
+    window.overview.thumbnails.outdate();
+    invalidate(window);
 }
 
 /// The system's message font changed: made again and placed.
@@ -910,6 +931,7 @@ pub fn wndProc(
         win32.WM_PAINT => {
             if (current) sync(window);
             paint(window, hwnd);
+            if (current) askNext(window);
             return 0;
         },
 
@@ -1151,6 +1173,161 @@ fn paint(window: *Window, hwnd: win32.HWND) void {
     if (!paintLayer(window, hwnd, hdc)) paintGdi(window, hwnd, hdc);
 }
 
+/// The terminals in `window`'s tabs, for `Thumbnails.sweep`.
+const Terminals = struct {
+    window: *Window,
+
+    pub fn has(self: Terminals, id: u64) bool {
+        for (self.window.tabs.items) |t| {
+            var it = t.tree.iterator();
+            while (it.next()) |entry| {
+                const cs = entry.view.liveCore() orelse continue;
+                if (cs.id == id) return true;
+            }
+        }
+        return false;
+    }
+};
+
+/// Ask the next terminal of the cards that show for its thumbnail, if none
+/// is still to answer: after each paint, as every answer has the overview
+/// painted (`answered`). In a size drag, or while a menu is open, only
+/// those without any are asked: the others are drawn from the one they
+/// have, and asked once it ends (WM_EXITSIZEMOVE, WM_EXITMENULOOP).
+fn askNext(window: *Window) void {
+    const o = &window.overview;
+    if (!o.open) return;
+    const all = &o.thumbnails;
+    all.sweep(Terminals{ .window = window });
+    if (all.asking != 0) return;
+    const l = layoutOf(window) orelse return;
+    const area = window.layoutArea() orelse return;
+    const scale = scaleOf(l.screenRect(0), area) orelse return;
+    const again = !window.modal_loops.inLoop();
+    for (o.kept.items, 0..) |index, at| {
+        if (!l.visible(at) or index >= window.tabs.items.len) continue;
+        const tree = &window.tabs.items[index].tree;
+        var it = tree.iterator();
+        while (it.next()) |entry| {
+            if (tree.zoomed) |zoomed| if (entry.handle != zoomed) continue;
+            const surface = entry.view;
+            if (surface.closing) continue;
+            const cs = surface.liveCore() orelse continue;
+            const size = surface.getSize() catch continue;
+            const ask: Thumbnails.Ask = .{ .width = size.width, .height = size.height, .scale = scale };
+            if (!all.wants(cs.id, ask, again)) continue;
+            all.asked(window.app.core_app.alloc, cs.id, ask) catch return;
+            surface.exportFrame(scale);
+            return;
+        }
+    }
+}
+
+/// `surface`, whose core surface's id is `id`, answered `askNext`: with a
+/// copy of its frame, which is this function's to free, or null if it
+/// could not draw one. The overview may have closed since, or the terminal
+/// may be in another window, whose overview did not ask.
+pub fn answered(surface: *Surface, id: u64, frame: ?Thumbnails.Frame) void {
+    for (surface.app.windows.items) |window| {
+        if (window.find(surface) == null) continue;
+        const o = &window.overview;
+        if (!o.thumbnails.answered(id, frame)) break;
+        if (o.hwnd) |h| _ = win32.InvalidateRect(h, null, .FALSE);
+        return;
+    }
+    var unwanted = frame orelse return;
+    unwanted.deinit();
+}
+
+/// How much smaller than in the window, where they are in `area`, a card
+/// shows its terminals in `screen`: as much as leaves none of it empty, so
+/// that what is too high or too wide for it is cut off at the bottom or
+/// the right. Never larger than they are. Null if they have no room.
+fn scaleOf(screen: RECT, area: RECT) ?f32 {
+    if (area.right <= area.left or area.bottom <= area.top) return null;
+    const across = @as(f32, @floatFromInt(screen.right - screen.left)) / @as(f32, @floatFromInt(area.right - area.left));
+    const down = @as(f32, @floatFromInt(screen.bottom - screen.top)) / @as(f32, @floatFromInt(area.bottom - area.top));
+    return @min(1, @max(across, down));
+}
+
+/// A tab's terminals as its card shows them, drawn by `Window.layout`.
+const Preview = struct {
+    canvas: Canvas,
+    thumbnails: *const Thumbnails,
+    /// Where they show, the upper part of `whole`, whose corners are
+    /// rounded to `radius`.
+    screen: RECT,
+    whole: RECT,
+    radius: i32,
+    /// Where they are in the window, and how much smaller here.
+    area: RECT,
+    scale: f32,
+    /// The colour of the dividers, whose turn it is once the terminals are
+    /// drawn, or null for the terminals': a line may be thinner here than a
+    /// pixel, and then lies over the edge of the terminal after it.
+    dividers: ?win32.COLORREF,
+
+    fn scaled(self: Preview, pixels: i32) i32 {
+        return @intFromFloat(@round(@as(f32, @floatFromInt(pixels)) * self.scale));
+    }
+
+    /// Where `r` of the window is here, which may be out of `screen`.
+    fn placed(self: Preview, r: RECT) RECT {
+        return .{
+            .left = self.screen.left + self.scaled(r.left - self.area.left),
+            .top = self.screen.top + self.scaled(r.top - self.area.top),
+            .right = self.screen.left + self.scaled(r.right - self.area.left),
+            .bottom = self.screen.top + self.scaled(r.bottom - self.area.top),
+        };
+    }
+
+    /// What of `r` is in `screen`.
+    fn cut(self: Preview, r: RECT) ?RECT {
+        const s = self.screen;
+        const part: RECT = .{
+            .left = @max(r.left, s.left),
+            .top = @max(r.top, s.top),
+            .right = @min(r.right, s.right),
+            .bottom = @min(r.bottom, s.bottom),
+        };
+        return if (part.left < part.right and part.top < part.bottom) part else null;
+    }
+
+    /// A terminal's thumbnail from its place's upper left corner. A hidden
+    /// tab's terminals have the size they last showed at until they show
+    /// again, so it may be larger than its place, which then cuts it off,
+    /// or smaller.
+    pub fn pane(self: Preview, surface: *Surface, rect: RECT) void {
+        if (self.dividers != null) return;
+        const cs = surface.liveCore() orelse return;
+        const kept = self.thumbnails.find(cs.id) orelse return;
+        const image = kept.image() orelse return;
+        const at = self.placed(rect);
+        const part = self.cut(at) orelse return;
+        // One made for cards of another size, until the next is there.
+        const ratio = self.scale / kept.frame.?.scale;
+        const width: f32 = @floatFromInt(image.width);
+        const height: f32 = @floatFromInt(image.height);
+        self.canvas.image(image, .{
+            .left = at.left,
+            .top = at.top,
+            .right = at.left + @max(1, @as(i32, @intFromFloat(@round(width * ratio)))),
+            .bottom = at.top + @max(1, @as(i32, @intFromFloat(@round(height * ratio)))),
+        }, part, self.whole, self.radius);
+    }
+
+    /// A line between two terminals, a pixel thick at least.
+    pub fn divider(self: Preview, _: Window.Tree.Node.Handle, line: RECT, _: bool, _: RECT) void {
+        const color = self.dividers orelse return;
+        var r = self.placed(line);
+        r.right = @max(r.right, r.left + 1);
+        r.bottom = @max(r.bottom, r.top + 1);
+        self.canvas.roundPart(self.cut(r) orelse return, self.whole, self.radius, color);
+    }
+
+    pub fn hidden(_: Preview, _: *Surface) void {}
+};
+
 /// Paint the overview on its layer, if the device it takes is there, as the
 /// tab bar is (`TabBar.paintLayer`). False if it is GDI's to paint.
 fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
@@ -1237,10 +1414,10 @@ const Faces = struct {
 /// Draw the overview on `canvas`, over its whole client area, `client`,
 /// which has nothing but its colour yet: the cards, then the header over
 /// what of them scrolled under it. A card is its preview, the terminals'
-/// background, over a row with its label, its shortcut and its close
-/// glyph; the shown tab's is framed in the accent colour, and the
-/// selected one has a ring around it. Text is measured on `hdc`, on
-/// either canvas, so that both draw the same.
+/// background and on it their thumbnails (`Preview`), over a row with its
+/// label, its shortcut and its close glyph; the shown tab's is framed in
+/// the accent colour, and the selected one has a ring around it. Text is
+/// measured on `hdc`, on either canvas, so that both draw the same.
 fn draw(
     window: *Window,
     canvas: Canvas,
@@ -1251,7 +1428,8 @@ fn draw(
 ) void {
     const o = &window.overview;
     const alloc = window.app.core_app.alloc;
-    const m: Metrics = .init(Window.dpiOf(window.app, window.hwnd));
+    const dpi = Window.dpiOf(window.app, window.hwnd);
+    const m: Metrics = .init(dpi);
     const line = m.line;
     const l = Layout.init(m, o.kept.items.len, client.right, client.bottom, o.scroll) orelse return;
 
@@ -1260,6 +1438,8 @@ fn draw(
         _ = win32.SelectObject(hdc, f);
     };
     const bg = window.app.config.background;
+    const line_color = Window.dividerColor(&window.app.config);
+    const area = window.layoutArea();
     const accent = SystemColors.accent().on(window.dark_frame).fill;
 
     for (o.kept.items, 0..) |index, at| {
@@ -1279,10 +1459,25 @@ fn draw(
         const inside = SearchBar.inset(card, line);
         const title = l.titleRect(at);
         const row = if (hovered) colors.hover else colors.field;
+        const screen = l.screenRect(at);
+        canvas.roundPart(screen, inside, m.corner - line, win32.rgb(bg.r, bg.g, bg.b));
+        if (index < window.tabs.items.len) if (area) |a| if (scaleOf(screen, a)) |scale| {
+            var preview: Preview = .{
+                .canvas = canvas,
+                .thumbnails = &o.thumbnails,
+                .screen = screen,
+                .whole = inside,
+                .radius = m.corner - line,
+                .area = a,
+                .scale = scale,
+                .dividers = null,
+            };
+            const tree = &window.tabs.items[index].tree;
+            Window.layout(tree, a, Window.dividerWidth(dpi), preview);
+            preview.dividers = win32.rgb(line_color.r, line_color.g, line_color.b);
+            Window.layout(tree, a, Window.dividerWidth(dpi), preview);
+        };
         var part = inside;
-        part.bottom = title.top;
-        canvas.roundPart(part, inside, m.corner - line, win32.rgb(bg.r, bg.g, bg.b));
-        part = inside;
         part.top = title.top;
         canvas.roundPart(part, inside, m.corner - line, row);
 
@@ -1380,6 +1575,20 @@ test "win32: the tab overview's card has its tab's colour mark at its inset, the
             try testing.expect(marked.text_left < l.closeRect(at).left - m.inset);
         }
     }
+}
+
+test "win32: a card shows its terminals as small as leaves none of it empty, and never larger" {
+    const testing = std.testing;
+    const screen: RECT = .{ .left = 10, .top = 20, .right = 210, .bottom = 145 };
+    const Case = struct { area: RECT, scale: ?f32 };
+    for ([_]Case{
+        // As wide as the card, and too high for it; then the other way.
+        .{ .area = .{ .left = 0, .top = 30, .right = 800, .bottom = 1030 }, .scale = 0.25 },
+        .{ .area = .{ .left = 5, .top = 0, .right = 2005, .bottom = 250 }, .scale = 0.5 },
+        .{ .area = .{ .left = 0, .top = 0, .right = 100, .bottom = 1000 }, .scale = 1 },
+        .{ .area = .{ .left = 0, .top = 30, .right = 0, .bottom = 1030 }, .scale = null },
+        .{ .area = .{ .left = 0, .top = 30, .right = 800, .bottom = 20 }, .scale = null },
+    }) |c| try testing.expectEqual(c.scale, scaleOf(screen, c.area));
 }
 
 test "win32: the tab overview's cards fill columns by its width, and scroll by rows" {

@@ -68,6 +68,7 @@ const RenderWindow = @import("RenderWindow.zig");
 const DropTarget = @import("DropTarget.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const TabTitleEditor = @import("TabTitleEditor.zig");
+const Thumbnails = @import("Thumbnails.zig");
 const Mica = @import("Mica.zig");
 const ScrollBar = @import("ScrollBar.zig");
 const overlay_keys = @import("overlay_keys.zig");
@@ -3632,15 +3633,17 @@ pub const App = struct {
         };
     }
 
-    /// Nothing to do: the render thread presents its own frames
-    /// (src/renderer/d3d11/Frame.zig), and the backend does not even send
-    /// this action. An InvalidateRect here would only start a WM_PAINT ->
-    /// refreshCallback -> frame cycle for a frame already on screen.
+    /// A terminal's renderer made the copy of a frame that the tab overview
+    /// asked for (`Surface.exportFrame`), or could not. Its other frames it
+    /// presents itself (src/renderer/d3d11/Frame.zig), and tells of none.
     fn render(target: apprt.Target) bool {
-        return switch (target) {
-            .app => false,
-            .surface => true,
+        const surface = switch (target) {
+            .app => return false,
+            .surface => |v| v.rt_surface,
         };
+        const core = surface.liveCore() orelse return true;
+        TabOverview.answered(surface, core.id, core.renderer.takeFrame());
+        return true;
     }
 
     /// `.mouse_visibility`, per window: the core hides the pointer while
@@ -3959,6 +3962,7 @@ pub const App = struct {
             // `window-title-font-family` may have changed.
             window.bar.fontChanged();
             window.bar.invalidate();
+            TabOverview.configChanged(window);
             // And `window-subtitle`, which the caption shows.
             _ = window.showTitle();
         }
@@ -36399,6 +36403,345 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
     }
     try std.testing.expectEqual(2, scrolled);
     try std.testing.expect(under > 0 and marks > 0 and boxes > 0);
+}
+
+/// For tests: the terminals the tab overview asks for thumbnails
+/// (`Surface.exportFrame`), and what they answer.
+const TestThumbnails = struct {
+    var asked: [16]*Surface = undefined;
+    var scales: [16]f32 = undefined;
+    var count: usize = 0;
+
+    fn start() void {
+        count = 0;
+        Surface.test_export_frame = &seen;
+    }
+
+    fn stop() void {
+        Surface.test_export_frame = null;
+    }
+
+    fn seen(surface: *Surface, scale: f32) void {
+        if (count == asked.len) @panic("TestThumbnails: more terminals asked than it records");
+        asked[count] = surface;
+        scales[count] = scale;
+        count += 1;
+    }
+
+    /// `surface` was the last asked, and the `n`th.
+    fn expectLast(n: usize, surface: *const Surface) !void {
+        try std.testing.expectEqual(n, count);
+        try std.testing.expect(asked[n - 1] == surface);
+    }
+
+    /// Whether `panes`, numbered from 1, have a live core, of which there
+    /// is only its number and what a layout measures of it
+    /// (`Window.leastExtent`). Not while a resize or a reload would use
+    /// more.
+    fn live(panes: []const *Surface, on: bool) void {
+        for (panes, 1..) |pane, id| {
+            const core = &pane.core_surface;
+            core.id = id;
+            core.size.cell = .{ .width = 8, .height = 16 };
+            core.font_size = .{ .points = 12, .xdpi = 96, .ydpi = 96 };
+            core.config.window_padding_left = 2;
+            core.config.window_padding_right = 2;
+            core.config.window_padding_top = 2;
+            core.config.window_padding_bottom = 2;
+            pane.core_state = if (on) .live else .none;
+        }
+    }
+
+    /// `surface`'s renderer has `frame`, or none, for the apprt, which the
+    /// core tells.
+    fn answer(app: *App, surface: *Surface, frame: ?Thumbnails.Frame) !void {
+        const core = &surface.core_surface;
+        core.renderer.latest_frame = .{};
+        if (frame) |f| core.renderer.pushFrame(f);
+        try std.testing.expect(try app.performAction(.{ .surface = core }, .render, {}));
+        try std.testing.expect(core.renderer.takeFrame() == null);
+    }
+
+    /// Paint `window`'s overview, whether or not anything changed.
+    fn paint(window: *Window) void {
+        TabOverview.invalidate(window);
+        _ = win32.UpdateWindow(window.overview.hwnd.?);
+    }
+
+    /// `first` and `second` side by side in `window`'s tab at `index`, in
+    /// place of what it had.
+    fn split(window: *Window, index: usize, first: *Surface, second: *Surface) !void {
+        const tree = &window.tabs.items[index].tree;
+        const row = try testRow(window.app.core_app.alloc, &.{ first, second });
+        tree.deinit();
+        tree.* = row;
+    }
+};
+
+test "win32: the tab overview asks its cards' terminals for thumbnails, one at a time" {
+    // In the cards' order, those that show in their tab: both of a split,
+    // in its tree's order, and of a zoomed one the zoomed. Each is asked
+    // for once, whether or not it can draw one; and again as the cards'
+    // size changed, though not until a size drag has ended, or the
+    // configuration did.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a, const b, const covered = t.panes;
+    const beside = try testPane(&app, window);
+    const zoomed = try testPane(&app, window);
+    try TestThumbnails.split(window, 1, b, beside);
+    try TestThumbnails.split(window, 2, covered, zoomed);
+    const last = &window.tabs.items[2].tree;
+    last.zoom(last.locate(zoomed).?);
+    const panes = [_]*Surface{ a, b, covered, beside, zoomed };
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try toggleOverview(&app, a);
+    const o = &window.overview;
+    const hwnd = o.hwnd.?;
+    const waits = struct {
+        fn f(of: win32.HWND) bool {
+            return win32.GetUpdateRect(of, null, .FALSE).toBool();
+        }
+    }.f;
+
+    TestThumbnails.start();
+    defer TestThumbnails.stop();
+    TestThumbnails.live(&panes, true);
+    defer TestThumbnails.live(&panes, false);
+    TestThumbnails.paint(window);
+    try TestThumbnails.expectLast(1, a);
+    // As small as fills the card, one way to the pixel.
+    const screen = TabOverview.layoutOf(window).?.screenRect(0);
+    const area = window.layoutArea().?;
+    const scale = TestThumbnails.scales[0];
+    const over = [2]f32{
+        @as(f32, @floatFromInt(area.right - area.left)) * scale - @as(f32, @floatFromInt(screen.right - screen.left)),
+        @as(f32, @floatFromInt(area.bottom - area.top)) * scale - @as(f32, @floatFromInt(screen.bottom - screen.top)),
+    };
+    try std.testing.expect(scale < 1 and @min(over[0], over[1]) > -0.01 and @min(over[0], over[1]) < 0.01);
+    TestThumbnails.paint(window);
+    try std.testing.expectEqual(1, TestThumbnails.count);
+
+    // Each answer has it painted, which asks the next.
+    const make = Thumbnails.testFrame;
+    try std.testing.expect(!waits(hwnd));
+    try TestThumbnails.answer(&app, a, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    try std.testing.expect(waits(hwnd));
+    _ = win32.UpdateWindow(hwnd);
+    const pair: [2]*Surface = if (TestThumbnails.asked[1] == b) .{ b, beside } else .{ beside, b };
+    try TestThumbnails.expectLast(2, pair[0]);
+    try TestThumbnails.answer(&app, pair[0], null);
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(3, pair[1]);
+    try TestThumbnails.answer(&app, pair[1], try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(4, zoomed);
+    try TestThumbnails.answer(&app, zoomed, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    TestThumbnails.paint(window);
+    try std.testing.expectEqual(4, TestThumbnails.count);
+    // One nobody asked for is freed.
+    try TestThumbnails.answer(&app, covered, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    try std.testing.expectEqual(4, o.thumbnails.list.items.len);
+
+    // Another size, first in a size drag.
+    _ = win32.SendMessageW(window.hwnd, win32.WM_ENTERSIZEMOVE, 0, 0);
+    TestThumbnails.live(&panes, false);
+    testResize(window, 640, 700);
+    TestThumbnails.live(&panes, true);
+    TestThumbnails.paint(window);
+    try std.testing.expectEqual(4, TestThumbnails.count);
+    _ = win32.SendMessageW(window.hwnd, win32.WM_EXITSIZEMOVE, 0, 0);
+    try std.testing.expect(waits(hwnd));
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(5, a);
+    try std.testing.expect(TestThumbnails.scales[4] != scale);
+
+    // It goes, and is not waited for.
+    a.core_state = .none;
+    TestThumbnails.paint(window);
+    try TestThumbnails.expectLast(6, pair[0]);
+    try std.testing.expectEqual(3, o.thumbnails.list.items.len);
+
+    // Another configuration: all again, from the first.
+    TestThumbnails.live(&panes, false);
+    var changed: Config = try .default(alloc);
+    defer changed.deinit();
+    try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &changed }));
+    try std.testing.expect(waits(hwnd));
+    TestThumbnails.live(&panes, true);
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(7, a);
+    try TestThumbnails.answer(&app, a, null);
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(8, pair[0]);
+
+    // Closed, it has none, and takes none.
+    TestThumbnails.live(&panes, false);
+    try toggleOverview(&app, a);
+    try std.testing.expect(o.hwnd == null);
+    try std.testing.expectEqual(0, o.thumbnails.list.items.len);
+    TestThumbnails.live(&panes, true);
+    try TestThumbnails.answer(&app, b, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
+    try std.testing.expectEqual(0, o.thumbnails.list.items.len);
+}
+
+test "win32: a card shows its terminals where they are in their tab, on a layer as with GDI" {
+    // One terminal; two beside each other, the first larger than its
+    // place, which cuts it off at the divider, the second smaller, with
+    // the background around it; and a zoomed one alone. Each thumbnail is
+    // one colour, so that every pixel but the round corners and the text
+    // is the same on both. Then all of it as the cards' size has changed
+    // and no other thumbnail has come.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+    TestClear.start(0);
+    defer TestClear.stop();
+    Chrome.test_makes = true;
+    defer Chrome.test_makes = false;
+    Chrome.test_drawn = &Chrome.TestPicture.drawn;
+    defer Chrome.test_drawn = null;
+    app.config.@"split-divider-color" = .{ .r = 200, .g = 0, .b = 200 };
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a, const b, const covered = t.panes;
+    const beside = try testPane(&app, window);
+    const zoomed = try testPane(&app, window);
+    try TestThumbnails.split(window, 1, b, beside);
+    try TestThumbnails.split(window, 2, covered, zoomed);
+    const last = &window.tabs.items[2].tree;
+    last.zoom(last.locate(zoomed).?);
+    const panes = [_]*Surface{ a, b, covered, beside, zoomed };
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    app.chrome.want(alloc, app.msg_hwnd);
+    try std.testing.expect(Chrome.testTold(app.msg_hwnd));
+    try toggleOverview(&app, a);
+    const o = &window.overview;
+    const hwnd = o.hwnd.?;
+
+    TestThumbnails.start();
+    defer TestThumbnails.stop();
+    TestThumbnails.live(&panes, true);
+    defer TestThumbnails.live(&panes, false);
+    TestThumbnails.paint(window);
+    const scale = TestThumbnails.scales[0];
+    const red = [3]u8{ 200, 10, 20 };
+    const green = [3]u8{ 10, 200, 20 };
+    const blue = [3]u8{ 10, 20, 200 };
+    const gold = [3]u8{ 200, 180, 20 };
+    const small = [2]i32{ 40, 30 };
+    for (1..5) |n| {
+        try std.testing.expectEqual(n, TestThumbnails.count);
+        const pane = TestThumbnails.asked[n - 1];
+        const color = if (pane == a) red else if (pane == b) green else if (pane == beside) blue else gold;
+        const size: [2]i32 = if (pane == beside) small else .{ 600, 500 };
+        try TestThumbnails.answer(&app, pane, try Thumbnails.testFrame(alloc, @intCast(size[0]), @intCast(size[1]), scale, color));
+        _ = win32.UpdateWindow(hwnd);
+    }
+
+    const layerAt = struct {
+        fn f(x: i32, y: i32) win32.COLORREF {
+            const p = Chrome.TestPicture.at(@intCast(x), @intCast(y));
+            return win32.rgb(@truncate(p >> 16), @truncate(p >> 8), @truncate(p));
+        }
+    }.f;
+    const rgb = struct {
+        fn f(c: [3]u8) win32.COLORREF {
+            return win32.rgb(c[0], c[1], c[2]);
+        }
+    }.f;
+    const bg = win32.rgb(app.config.background.r, app.config.background.g, app.config.background.b);
+
+    var ratios: [2]f32 = undefined;
+    for ([_][2]c_int{ .{ 1000, 700 }, .{ 640, 700 } }, &ratios) |size, *ratio| {
+        // Within a size drag, so that none is asked for again.
+        _ = win32.SendMessageW(window.hwnd, win32.WM_ENTERSIZEMOVE, 0, 0);
+        defer _ = win32.SendMessageW(window.hwnd, win32.WM_EXITSIZEMOVE, 0, 0);
+        TestThumbnails.live(&panes, false);
+        testResize(window, size[0], size[1]);
+        TestThumbnails.live(&panes, true);
+        TestThumbnails.paint(window);
+        try std.testing.expectEqual(4, TestThumbnails.count);
+        try std.testing.expect(o.layer.bound != null);
+        const gdi = try Printed.of(hwnd);
+        defer gdi.deinit();
+        const l = TabOverview.layoutOf(window).?;
+        var y: i32 = 0;
+        while (y < gdi.height) : (y += 1) {
+            var x: i32 = 0;
+            while (x < gdi.width) : (x += 1) {
+                if (TabOverview.testSmooth(l, .{ .x = x, .y = y })) continue;
+                errdefer std.debug.print("pixel {d},{d} of {any}\n", .{ x, y, size });
+                try std.testing.expectEqual(gdi.at(x, y), layerAt(x, y));
+            }
+        }
+
+        // The frames the first pass has are as large as they show; the
+        // second's are drawn as much larger or smaller as the cards are.
+        const area = window.layoutArea().?;
+        const screen = l.screenRect(0);
+        const wide: f32 = @floatFromInt(area.right - area.left);
+        const high: f32 = @floatFromInt(area.bottom - area.top);
+        const now = @max(@as(f32, @floatFromInt(screen.right - screen.left)) / wide, @as(f32, @floatFromInt(screen.bottom - screen.top)) / high);
+        ratio.* = now / scale;
+        // The divider's place: the terminals beside it share what it
+        // leaves of the area.
+        const line = Window.dividerWidth(Window.dpiOf(&app, window.hwnd));
+        const first = Window.firstExtent(area.right - area.left - line, 0.5);
+        const at: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(first)) * now));
+        const after: i32 = @max(at + 1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(first + line)) * now))));
+        const end: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(small[0])) * ratio.*));
+        const under: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(small[1])) * ratio.*));
+        const Spot = struct { usize, i32, i32, win32.COLORREF };
+        const right = screen.right - screen.left;
+        const bottom = screen.bottom - screen.top;
+        for ([_]Spot{
+            .{ 0, @divTrunc(right, 2), 0, rgb(red) },
+            .{ 0, 0, @divTrunc(bottom, 2), rgb(red) },
+            .{ 0, right - 1, bottom - 1, rgb(red) },
+            .{ 1, 0, bottom - 1, rgb(green) },
+            .{ 1, at - 1, @divTrunc(bottom, 2), rgb(green) },
+            .{ 1, at, 0, win32.rgb(200, 0, 200) },
+            .{ 1, at, bottom - 1, win32.rgb(200, 0, 200) },
+            .{ 1, after, 0, rgb(blue) },
+            // The place's own edge is rounded to a pixel as well.
+            .{ 1, after + end - 2, under - 1, rgb(blue) },
+            .{ 1, after + end + 1, under - 1, bg },
+            .{ 1, after, under, bg },
+            .{ 2, 0, bottom - 1, rgb(gold) },
+            .{ 2, right - 1, bottom - 1, rgb(gold) },
+        }) |spot| {
+            const card, const x, const from_top, const color = spot;
+            const s = l.screenRect(card);
+            if (s.top + from_top >= gdi.height) continue;
+            errdefer std.debug.print("card {d} at {d},{d} of {any}\n", .{ card, x, from_top, size });
+            try std.testing.expectEqual(color, layerAt(s.left + x, s.top + from_top));
+        }
+    }
+    try std.testing.expectEqual(1, ratios[0]);
+    try std.testing.expect(ratios[1] != 1);
 }
 
 test "win32: the tab overview has a layer while there is a device, and is GDI's without one" {

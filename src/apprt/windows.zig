@@ -459,6 +459,7 @@ test {
     _ = @import("windows/TabBar.zig");
     _ = @import("windows/TabOverview.zig");
     _ = @import("windows/TabTitleEditor.zig");
+    _ = @import("windows/Thumbnails.zig");
     _ = @import("windows/TitleDialog.zig");
     _ = @import("windows/Transparency.zig");
     _ = @import("windows/Undo.zig");

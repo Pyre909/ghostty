@@ -2682,6 +2682,28 @@ pub const Surface = struct {
             log.warn("error waking the renderer for a hidden window err={}", .{err});
     }
 
+    /// Ask the renderer for a copy of a frame, `scale` of this terminal's
+    /// size, for the tab overview (`export_frame`): `App.render` takes it.
+    /// The terminal may be hidden, and is not told that it shows.
+    pub fn exportFrame(self: *Surface, scale: f32) void {
+        if (builtin.is_test) if (test_export_frame) |seen| seen(self, scale);
+        const cs = self.liveCore() orelse return;
+        // The tests' live cores have no renderer thread.
+        if (builtin.is_test) return;
+        _ = cs.renderer_thread.mailbox.push(
+            global.io(),
+            .{ .export_frame = scale },
+            .{ .forever = {} },
+        );
+        cs.renderer_thread.wakeup.notify() catch |err|
+            log.warn("error waking the renderer for a thumbnail err={}", .{err});
+    }
+
+    /// Told each terminal `exportFrame` is called for, in tests only,
+    /// where a terminal has no renderer to ask.
+    pub var test_export_frame: if (builtin.is_test) ?*const fn (*Surface, f32) void else void =
+        if (builtin.is_test) null else {};
+
     /// Told each terminal `windowHidden` is called for, in tests only,
     /// where a terminal has no renderer to ask.
     pub var test_window_hidden: if (builtin.is_test) ?*const fn (*Surface) void else void =
