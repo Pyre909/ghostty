@@ -602,7 +602,7 @@ fn dialogProc(
                 win32.IDOK => self.end(hwnd, if (self.remembered(hwnd)) .allow_and_remember else .allow),
                 win32.IDCANCEL => self.end(hwnd, .deny),
                 id_parts => {
-                    if (@as(u16, @truncate(wparam >> 16)) != win32.CBN_SELCHANGE) return 0;
+                    if (win32.hiword(wparam) != win32.CBN_SELCHANGE) return 0;
                     const list = win32.GetDlgItem(hwnd, id_parts) orelse return 0;
                     const index = win32.SendMessageW(list, win32.CB_GETCURSEL, 0, 0);
                     if (index < 0) return 0;

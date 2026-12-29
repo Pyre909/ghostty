@@ -518,7 +518,7 @@ fn dialogProc(
         // Clicks alone, which are also how the dialog manager says Enter and
         // Escape: a second click on the link is another notification of it.
         win32.WM_COMMAND => {
-            if (@as(u16, @truncate(wparam >> 16)) != win32.BN_CLICKED) return 0;
+            if (win32.hiword(wparam) != win32.BN_CLICKED) return 0;
             return @intFromBool(self.command(hwnd, @truncate(wparam)));
         },
         win32.WM_DRAWITEM => {
