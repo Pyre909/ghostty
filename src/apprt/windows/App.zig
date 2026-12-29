@@ -27064,7 +27064,10 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
         window.tab().tree = try .init(alloc, pane);
         window.tab().focused = pane;
         for ([_]*const Config{ &native, &tabs, &native }) |config| {
+            const asked = TestClear.backdrop_count;
             try TestQuick.reconfigure(&app, config);
+            // DWM is asked again, unless there is no buffer.
+            try std.testing.expectEqual(no_buffer, TestClear.backdrop_count == asked);
             try std.testing.expect(window.barShown());
             const reach = if (config == &tabs) window.barHeight() else 0;
             try std.testing.expectEqual(config == &tabs, window.titleTabs());
@@ -27073,8 +27076,6 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
             try std.testing.expect(!window.over_mica);
         }
         try std.testing.expect(window.backdrop == .default);
-        // DWM was asked, at each layout again, unless there was no buffer.
-        try std.testing.expectEqual(no_buffer, TestClear.backdrop_count == 0);
         try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
     }
 }
