@@ -1577,6 +1577,44 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             return self.latest_frame.take(global.io());
         }
 
+        /// Draw a frame and push a copy of it, `scale` of the surface's
+        /// size, for the apprt to take, which is told to in any case: the
+        /// `export_frame` message. A surface that is not `visible` does
+        /// not present the frame, and what it drew it with is released
+        /// again. Called on the render thread.
+        ///
+        /// Has no effect for a graphics API without `exportNext`.
+        pub fn exportFrame(
+            self: *Self,
+            state: *renderer.State,
+            scale: f32,
+            cursor_blink_visible: bool,
+            visible: bool,
+        ) void {
+            if (comptime !@hasDecl(GraphicsAPI, "exportNext")) return;
+            {
+                self.draw_mutex.lockUncancelable(global.io());
+                defer self.draw_mutex.unlock(global.io());
+                self.api.exportNext(self.alloc, scale, visible);
+            }
+
+            // A visible surface shows its last frame already, and one
+            // more is only drawn when asked for.
+            self.drawAgain();
+            self.updateFrame(state, cursor_blink_visible) catch |err|
+                log.warn("error updating a frame to export err={}", .{err});
+            self.drawFrame(false) catch |err|
+                log.warn("error drawing a frame to export err={}", .{err});
+
+            {
+                self.draw_mutex.lockUncancelable(global.io());
+                defer self.draw_mutex.unlock(global.io());
+                if (self.api.takeExport()) |frame| self.pushFrame(frame);
+                if (!visible) self.releaseGpuResources();
+            }
+            _ = self.surface_mailbox.push(.redraw, .{ .forever = {} });
+        }
+
         /// The display link output callback. CoreVideo invokes this on
         /// its own thread once per display refresh while the link is
         /// running. All it does is wake the render thread, which then

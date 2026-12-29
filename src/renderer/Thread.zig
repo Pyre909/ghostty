@@ -340,6 +340,13 @@ fn drainMailbox(self: *Thread) !void {
                 self.renderer.releaseGpuResources();
             },
 
+            .export_frame => |scale| self.renderer.exportFrame(
+                self.state,
+                scale,
+                self.flags.cursor_blink_visible,
+                self.flags.visible,
+            ),
+
             .focus => |v| focus: {
                 // If our state didn't change we do nothing.
                 if (self.flags.focused == v) break :focus;

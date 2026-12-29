@@ -30,6 +30,15 @@ pub const Message = union(enum) {
     /// surface.
     release_gpu_resources,
 
+    /// Draw a frame and hand the apprt a copy of it, this part of the
+    /// surface's size, at most 1: a thumbnail. The apprt takes the copy
+    /// (`Renderer.takeFrame`) when it is told to `render`, which it is
+    /// even if there is none. A surface that is not visible stays that
+    /// way: the frame is not presented, and the GPU resources it took are
+    /// released again. Does nothing where the renderer cannot do this;
+    /// Direct3D 11 can.
+    export_frame: f32,
+
     /// Reset the cursor blink by immediately showing the cursor then
     /// restarting the timer.
     reset_cursor_blink,

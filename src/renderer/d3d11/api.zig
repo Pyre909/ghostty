@@ -183,6 +183,7 @@ pub const D3D11_BIND_SHADER_RESOURCE: UINT = 0x8;
 pub const D3D11_BIND_RENDER_TARGET: UINT = 0x20;
 pub const D3D11_CPU_ACCESS_WRITE: UINT = 0x10000;
 pub const D3D11_CPU_ACCESS_READ: UINT = 0x20000;
+pub const D3D11_RESOURCE_MISC_GENERATE_MIPS: UINT = 0x1;
 pub const D3D11_RESOURCE_MISC_BUFFER_STRUCTURED: UINT = 0x40;
 
 pub const D3D11_MAP = enum(c_int) {
@@ -1084,7 +1085,7 @@ pub const ID3D11DeviceContext = extern struct {
         ClearUnorderedAccessViewUint: Slot,
         ClearUnorderedAccessViewFloat: Slot,
         ClearDepthStencilView: Slot,
-        GenerateMips: Slot,
+        GenerateMips: *const fn (*ID3D11DeviceContext, *ID3D11ShaderResourceView) callconv(cc) void,
         SetResourceMinLOD: Slot,
         GetResourceMinLOD: Slot,
         ResolveSubresource: Slot,
@@ -1381,6 +1382,7 @@ test "d3d11 api: typed slot indices" {
     try testing.expectEqual(33 * p, @offsetOf(ID3D11DeviceContext.VTable, "OMSetRenderTargets"));
     try testing.expectEqual(47 * p, @offsetOf(ID3D11DeviceContext.VTable, "CopyResource"));
     try testing.expectEqual(50 * p, @offsetOf(ID3D11DeviceContext.VTable, "ClearRenderTargetView"));
+    try testing.expectEqual(54 * p, @offsetOf(ID3D11DeviceContext.VTable, "GenerateMips"));
     try testing.expectEqual(110 * p, @offsetOf(ID3D11DeviceContext.VTable, "ClearState"));
     try testing.expectEqual(8 * p, @offsetOf(IDXGISwapChain.VTable, "Present"));
     try testing.expectEqual(10 * p, @offsetOf(IDXGISwapChain.VTable, "SetFullscreenState"));

@@ -20,7 +20,8 @@
 //!
 //! Frames render into an offscreen target texture and are copied to the
 //! back buffer and presented synchronously from `Frame.complete`, so one
-//! swap chain slot is enough and nothing is exported.
+//! swap chain slot is enough. Nothing is exported but a small copy of a
+//! frame when the apprt asks for a thumbnail (`exportNext`).
 //! The target cannot be the back buffer itself: on resize the generic
 //! renderer creates the new target before it drops the old one.
 //!
@@ -72,6 +73,7 @@ const bufferpkg = @import("d3d11/buffer.zig");
 pub const Buffer = bufferpkg.Buffer;
 pub const Sampler = @import("d3d11/Sampler.zig");
 pub const Texture = @import("d3d11/Texture.zig");
+pub const ExportedFrame = @import("d3d11/Picture.zig");
 pub const shaders = @import("d3d11/shaders.zig");
 
 /// Custom shaders arrive as HLSL from shadertoy.zig and compile like the
@@ -325,6 +327,10 @@ blending: configpkg.Config.AlphaBlending,
 /// after the surface exists. A minimize does not change it: the apprt
 /// reports occlusion instead, and no frame is drawn while invisible.
 size: struct { width: u32 = 0, height: u32 = 0 } = .{},
+
+/// The copy asked of the next frame (`exportNext`), and then the copy.
+/// Under the draw mutex.
+wanted: ?Wanted = null,
 
 /// Frames presented, for the first-present log. Guarded by the generic
 /// renderer's draw mutex, like everything `present` touches.
@@ -1729,6 +1735,31 @@ pub const PresentError = error{
     StaleSize,
 };
 
+/// A copy of a frame, asked for and then made.
+const Wanted = struct {
+    alloc: Allocator,
+    /// Its size as a part of the frame's, at most 1.
+    scale: f32,
+    /// Whether the frame is presented as well.
+    show: bool,
+    copy: ?ExportedFrame = null,
+};
+
+/// Have the next frame the render thread draws copied, for `takeExport`.
+/// It is presented only if `show`: presenting one for a hidden window
+/// would give its chain the buffers back that `shrinkHiddenChain` took.
+pub fn exportNext(self: *D3D11, alloc: Allocator, scale: f32, show: bool) void {
+    assert(self.wanted == null);
+    self.wanted = .{ .alloc = alloc, .scale = scale, .show = show };
+}
+
+/// The copy, which is the caller's to free, and an end to asking for it.
+/// Null if no frame was drawn, or it could not be copied.
+pub fn takeExport(self: *D3D11) ?ExportedFrame {
+    defer self.wanted = null;
+    return (self.wanted orelse return null).copy;
+}
+
 /// Copy a finished target to the back buffer and present it, from
 /// `Frame.complete` under the draw mutex: usually on the render thread,
 /// but on the apprt's or host's thread when it draws through
@@ -1760,6 +1791,26 @@ pub const PresentError = error{
 /// which no interval was chosen for (`paceFrame`).
 pub fn present(self: *D3D11, target: Target, background: [3]u8, sync: bool) PresentError!void {
     if (self.lost) return error.DeviceLost;
+
+    // A sync frame is drawn for the window, maybe on another thread, so
+    // the copy is left to the one it was asked for. One that cannot be
+    // made is only missing: if the device is lost, `drawFrameEnd` finds out.
+    if (!sync) if (self.wanted) |*wanted| {
+        if (ExportedFrame.init(wanted.alloc, .{
+            .device = self.device,
+            .context = self.context,
+            .target = target,
+            .scale = wanted.scale,
+            .behind = if (self.presentsAlpha()) .{
+                .color = .{ background[2], background[1], background[0] },
+                .linear = self.blending.isLinear(),
+            } else null,
+        })) |copy| {
+            if (wanted.copy) |*old| old.deinit();
+            wanted.copy = copy;
+        } else |err| log.warn("cannot copy a frame hwnd={x} err={}", .{ @intFromPtr(self.hwnd), err });
+        if (!wanted.show) return self.drainDebugMessages();
+    };
 
     // Targets are at most max_texture_dimension on a side. A client area
     // that cannot be read is taken to match the target.
@@ -2209,6 +2260,137 @@ test "d3d11: a hidden window's chain gives up its buffers until the next frame" 
         // asked to resize.
         try testing.expectEqual(2, test_hidden_resizes);
     }
+}
+
+/// Draw `pixels` as a frame of 64x48.
+fn drawn(r: *D3D11, pixels: *const [64 * 48][4]u8) !Target {
+    const target = try r.initTarget(64, 48);
+    r.context.vtable.UpdateSubresource(r.context, target.texture.resource(), 0, null, pixels, 64 * 4, 0);
+    return target;
+}
+
+test "d3d11: a frame's copy has its light and is opaque, whatever its size" {
+    // The left half black and white in turn, the right half one colour.
+    // A quarter of the size takes a half by the GPU, which is to average
+    // light, whichever view of its bytes the frame has; at two thirds
+    // nothing but shrink.zig is at work, and at its own size the copy is
+    // the frame.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    const through = [4]u8{ 20, 40, 60, 51 };
+    var pixels: [64 * 48][4]u8 = undefined;
+    for (&pixels, 0..) |*p, i| {
+        const x = i % 64;
+        p.* = if (x >= 32) through else if ((x + i / 64) % 2 == 0) .{ 0, 0, 0, 255 } else .{ 255, 255, 255, 255 };
+    }
+
+    const Kind = struct { chain: Chain, blending: configpkg.Config.AlphaBlending };
+    for ([_]Kind{
+        .{ .chain = .hwnd, .blending = .native },
+        .{ .chain = .hwnd, .blending = .linear },
+        .{ .chain = .composition, .blending = .native },
+        .{ .chain = .composition, .blending = .linear },
+    }) |kind| {
+        var r = try initWindow(hwnd, try loadCompiler(), true, kind.blending, kind.chain);
+        defer r.deinit();
+        var target = try drawn(&r, &pixels);
+        defer target.deinit();
+        // Red 10, green 100 and blue 200 behind a frame that shows them:
+        // four fifths of each, and what the frame has, in light or as
+        // bytes, as the frame was blended.
+        const side: [4]u8 = if (kind.chain == .hwnd)
+            .{ 20, 40, 60, 255 }
+        else if (kind.blending == .linear) .{ 182, 98, 62, 255 } else .{ 180, 120, 68, 255 };
+
+        for ([_]struct { f32, u32, u32 }{ .{ 0.25, 16, 12 }, .{ 2.0 / 3.0, 43, 32 }, .{ 1, 64, 48 } }) |c| {
+            const scale, const width, const height = c;
+            r.exportNext(alloc, scale, false);
+            try r.present(target, .{ 10, 100, 200 }, false);
+            var copy = r.takeExport() orelse return error.TestUnexpectedResult;
+            defer copy.deinit();
+            try testing.expectEqual([2]u32{ width, height }, [2]u32{ copy.width, copy.height });
+            errdefer std.debug.print("{} at {d}\n", .{ kind, scale });
+            for (0..height) |y| for (0..width) |x| {
+                const p = copy.pixels[y * width + x];
+                try testing.expectEqual(255, p[3]);
+                // A pixel from where the halves meet, which one of the
+                // copy may lie across.
+                if (x > width / 2) {
+                    for (p, side) |got, expected| try testing.expect(@abs(@as(i32, got) - expected) <= 1);
+                } else if (scale == 0.25 and x + 1 < width / 2) {
+                    for (p[0..3]) |got| try testing.expect(@abs(@as(i32, got) - 188) <= 1);
+                } else if (scale == 1 and x < 32) {
+                    try testing.expectEqual(pixels[y * 64 + x], p);
+                }
+            };
+        }
+    }
+}
+
+test "d3d11: a frame copied for a terminal that is not shown is not presented" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const hwnd = try testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    var r = try initWindow(hwnd, try loadCompiler(), true, .native, .hwnd);
+    defer r.deinit();
+    r.gpuResourcesReleased();
+    const small: [2]api.UINT = .{ hidden_chain_size, hidden_chain_size };
+    try testing.expectEqual(small, try chainSize(&r));
+    var pixels: [64 * 48][4]u8 = @splat(.{ 1, 2, 3, 255 });
+    var target = try drawn(&r, &pixels);
+    defer target.deinit();
+
+    // Its chain stays as small as it was made.
+    r.exportNext(alloc, 0.5, false);
+    try r.present(target, .{ 0, 0, 0 }, false);
+    var copy = r.takeExport() orelse return error.TestUnexpectedResult;
+    defer copy.deinit();
+    try testing.expectEqual([4]u8{ 1, 2, 3, 255 }, copy.pixels[0]);
+    try testing.expectEqual(0, r.present_count);
+    try testing.expectEqual(small, try chainSize(&r));
+    try testing.expect(r.takeExport() == null);
+
+    // Asked for with no frame drawn, there is none, and the next frame is
+    // presented as ever.
+    r.exportNext(alloc, 0.5, false);
+    try testing.expect(r.takeExport() == null);
+    try r.present(target, .{ 0, 0, 0 }, false);
+    try testing.expectEqual(1, r.present_count);
+    try testing.expect(r.takeExport() == null);
+
+    // A terminal that is shown has its frame copied and presented.
+    r.exportNext(alloc, 0.5, true);
+    try r.present(target, .{ 0, 0, 0 }, false);
+    try testing.expectEqual(2, r.present_count);
+    var other = r.takeExport() orelse return error.TestUnexpectedResult;
+    defer other.deinit();
+    try testing.expectEqual(copy.pixels.len, other.pixels.len);
+
+    // A frame drawn for the window meanwhile is presented, and leaves the
+    // copy to the next.
+    r.exportNext(alloc, 0.5, false);
+    try r.present(target, .{ 0, 0, 0 }, true);
+    try testing.expectEqual(3, r.present_count);
+    try r.present(target, .{ 0, 0, 0 }, false);
+    try testing.expectEqual(3, r.present_count);
+    var third = r.takeExport() orelse return error.TestUnexpectedResult;
+    third.deinit();
+
+    // A lost device draws none.
+    r.exportNext(alloc, 0.5, false);
+    r.lost = true;
+    try testing.expectError(error.DeviceLost, r.present(target, .{ 0, 0, 0 }, false));
+    try testing.expect(r.takeExport() == null);
+    r.lost = false;
+
+    // Without memory for it, a frame that is to be shown still is.
+    r.exportNext(testing.failing_allocator, 0.5, true);
+    try r.present(target, .{ 0, 0, 0 }, false);
+    try testing.expectEqual(4, r.present_count);
+    try testing.expect(r.takeExport() == null);
 }
 
 test "d3d11: a frame of another size than the window is not taken for shown" {
