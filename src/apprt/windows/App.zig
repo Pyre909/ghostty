@@ -20440,6 +20440,13 @@ test "win32: a dark question is as large as what it says" {
                     MessageDialog.heading_id => {
                         const large = Q.app.windows.items[0].message.?.headingFont(win32.GetDpiForWindow(dialog)).?;
                         defer _ = win32.DeleteObject(large);
+                        // The message font, 12 points to its 9.
+                        var lf: win32.LOGFONTW = undefined;
+                        try std.testing.expectEqual(@sizeOf(win32.LOGFONTW), win32.GetObjectW(large, @sizeOf(win32.LOGFONTW), &lf));
+                        const want = TabBar.messageLogFont(win32.GetDpiForWindow(dialog)).?;
+                        errdefer std.debug.print("a heading's height of {d} to {d}\n", .{ lf.lfHeight, want.lfHeight });
+                        try std.testing.expectEqualSlices(u16, std.mem.sliceTo(&want.lfFaceName, 0), std.mem.sliceTo(&lf.lfFaceName, 0));
+                        try std.testing.expect(@abs(lf.lfHeight - @divTrunc(want.lfHeight * 12, 9)) <= 1);
                         const need = try measured(control, large, message.heading.?, 0, win32.DT_SINGLELINE | win32.DT_NOPREFIX);
                         errdefer std.debug.print("a heading of {any}\n", .{need});
                         try std.testing.expect(width >= need.right and height >= need.bottom);
