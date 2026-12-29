@@ -1,6 +1,7 @@
 //! The look of the app's own dialogs, which follow their window's light or
-//! dark mode, as its title bar and the command palette do. Windows draws a dialog light whatever its title
-//! bar's mode is; a dark one is made of two parts:
+//! dark mode, as its title bar and the command palette do. Windows draws a
+//! dialog light whatever its title bar's mode is; a dark one is made of two
+//! parts:
 //!
 //! - A dialog asks what its body, texts and fields are drawn in
 //!   (WM_CTLCOLORDLG and the messages like it), and gets the search bar's
