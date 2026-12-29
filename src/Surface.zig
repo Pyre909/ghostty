@@ -1117,6 +1117,20 @@ pub fn reportPresentationHealth(self: *Surface, health: rendererpkg.Health) void
         log.warn("failed to wake up renderer err={}", .{err});
 }
 
+/// Ask the renderer for a copy of a frame, `scale` of the surface's size,
+/// for the apprt to show elsewhere. The apprt is told with the `render`
+/// action once it is there, or could not be made (`Renderer.takeFrame`).
+/// See the renderer's `exportFrame`.
+pub fn exportFrame(self: *Surface, scale: f32) void {
+    _ = self.renderer_thread.mailbox.push(
+        global.io(),
+        .{ .export_frame = scale },
+        .forever,
+    );
+    self.renderer_thread.wakeup.notify() catch |err|
+        log.warn("failed to wake up renderer err={}", .{err});
+}
+
 /// Deactivate the inspector and stop collecting any information.
 pub fn deactivateInspector(self: *Surface) void {
     const insp = self.inspector orelse return;
