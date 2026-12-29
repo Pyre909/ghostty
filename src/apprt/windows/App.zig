@@ -20125,6 +20125,14 @@ test "win32: a question over a dark window is our own dialog, answered as a mess
         Q.reset(&app, window, &Q.enter);
         try std.testing.expectEqual(null, MessageDialog.show(&app, window.hwnd, &message));
         try std.testing.expectEqual(0, Q.times);
+        // So is one with the id of another of its controls, which would
+        // take its words or its click.
+        for ([_]u16{ MessageDialog.icon_id, MessageDialog.heading_id, MessageDialog.text_id, MessageDialog.link_id, MessageDialog.details_id }) |id| {
+            errdefer std.debug.print("a button of id {d}\n", .{id});
+            message.buttons = &.{ buttons[0], .{ .id = id, .words = "Later" } };
+            try std.testing.expectEqual(null, MessageDialog.show(&app, window.hwnd, &message));
+            try std.testing.expectEqual(0, Q.times);
+        }
         message.buttons = buttons[0..2];
         try std.testing.expectEqual(100, MessageDialog.show(&app, window.hwnd, &message));
         if (Q.failed) |err| return err;

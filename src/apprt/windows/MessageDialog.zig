@@ -65,6 +65,8 @@ pub const Message = struct {
     pub const Icon = enum { warning, information, app };
 
     pub const Button = struct {
+        /// None of the dialog's other controls' (`icon_id` and those after
+        /// it), or Windows' own box is shown.
         id: u16,
         /// Shown in the user's language where a catalog has it; at most
         /// `Label.max` bytes, as a link's.
@@ -137,6 +139,13 @@ pub fn show(app: *App, owner: ?win32.HWND, message: *const Message) ?u16 {
         log.warn("a dark message box cannot have {d} buttons, Windows' own shows", .{message.buttons.len});
         return null;
     }
+    for (message.buttons) |button| switch (button.id) {
+        icon_id, heading_id, text_id, link_id, details_id => {
+            log.warn("a dark message box's button cannot have the id {d} of another control, Windows' own shows", .{button.id});
+            return null;
+        },
+        else => {},
+    };
     if (SystemColors.contrast() != null) return null;
     const window = if (owner) |o| app.windowOf(o) else null;
     if (!if (window) |w| w.dark_frame else Window.nextDark(app)) return null;
