@@ -142,7 +142,7 @@ const IXmlDocument = extern struct {
 };
 
 /// EventRegistrationToken.
-const EventToken = extern struct { value: i64 };
+pub const EventToken = extern struct { value: i64 };
 
 const IToastNotification = extern struct {
     vtable: *const VTable,

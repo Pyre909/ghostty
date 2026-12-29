@@ -71,6 +71,7 @@ const TabTitleEditor = @import("TabTitleEditor.zig");
 const Thumbnails = @import("Thumbnails.zig");
 const Mica = @import("Mica.zig");
 const ScrollBar = @import("ScrollBar.zig");
+const ScrollBarSetting = @import("ScrollBarSetting.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const input_pane = @import("input_pane.zig");
 const toast = @import("toast.zig");
@@ -143,6 +144,9 @@ pub const WM_GHOSTTY_DROP: win32.UINT = win32.WM_APP + 11;
 /// thread of Windows' (Chrome.zig); its handler sees which
 /// (`chromeChanged`).
 pub const WM_GHOSTTY_CHROME: win32.UINT = win32.WM_APP + 12;
+/// Posted to the message-only window, by a thread of Windows', when its
+/// setting for scroll bars changed (`ScrollBarSetting`).
+pub const WM_GHOSTTY_SCROLLBARS: win32.UINT = win32.WM_APP + 13;
 
 /// Timer id for the quit-after-last-window timer on the app's message-only
 /// window. Any non-zero value works; it only has to be unique per window.
@@ -181,6 +185,10 @@ pub const App = struct {
     /// on. Null means no window is known to be snapped
     /// (`Window.isRestored`).
     is_window_arranged: ?win32.IsWindowArrangedFn,
+
+    /// Whether Windows' scroll bars hide while they are not used, which is
+    /// the kind the terminals' are (`ScrollBar.kindOf`).
+    scroll_bars: ScrollBarSetting,
 
     /// GetDpiForWindow and GetSystemMetricsForDpi, for a terminal's scroll
     /// bar width at its window's real DPI (`ScrollBar.width`). A pointer of
@@ -1041,6 +1049,7 @@ pub const App = struct {
         _ = win32.KillTimer(self.msg_hwnd, handoff_wait_timer_id);
         self.awaiting_handoff = false;
         self.startOle();
+        self.startScrollBars();
     }
 
     /// Record the consoles handed off (WM_GHOSTTY_HANDOFF) for `run` to
@@ -1470,6 +1479,7 @@ pub const App = struct {
             .hinstance = hinstance,
             .get_dpi_for_window = &win32.GetDpiForWindow,
             .is_window_arranged = is_window_arranged,
+            .scroll_bars = .init(),
             .bar_metric = ScrollBar.Metric.real,
             .taskbar_created = taskbar_created,
             .taskbar_list = null,
@@ -1610,8 +1620,9 @@ pub const App = struct {
             t.deinit();
             self.core_app.alloc.destroy(t);
         }
-        // A COM object, released before COM is uninitialized.
+        // COM objects, released before COM is uninitialized.
         self.bell_audio.deinit(self.core_app.alloc);
+        self.scroll_bars.stop();
         if (self.ole_initialized) win32.OleUninitialize();
         if (self.com_initialized) win32.CoUninitialize();
     }
@@ -1938,7 +1949,10 @@ pub const App = struct {
         try self.openFirstWindows(arguments);
         // With a console still to come, once its window shows
         // (`endHandoffWait`).
-        if (!self.awaiting_handoff) self.startOle();
+        if (!self.awaiting_handoff) {
+            self.startOle();
+            self.startScrollBars();
+        }
         self.showConfigErrors();
     }
 
@@ -1986,6 +2000,27 @@ pub const App = struct {
         }
         self.ole_initialized = true;
         for (self.surfaces.items) |surface| surface.drop_target = DropTarget.register(surface);
+    }
+
+    /// Ask Windows for its scroll bar setting the documented way, and hear
+    /// of its changes (`ScrollBarSetting.start`): as `startOle`, and for
+    /// the same reason, after the first windows, which went by the
+    /// registry's.
+    fn startScrollBars(self: *App) void {
+        if (!self.com_initialized) return;
+        if (self.scroll_bars.start(self.msg_hwnd, WM_GHOSTTY_SCROLLBARS)) self.redecorate();
+    }
+
+    /// Have `run` give the frames and the terminals what the configuration
+    /// and Windows' settings now ask for (`Request.redecorate`): not at
+    /// once, since a terminal's client area may change, which enters its
+    /// core.
+    pub fn redecorate(self: *App) void {
+        self.requests.append(self.core_app.alloc, .redecorate) catch |err| {
+            log.warn("cannot record redecorating the windows err={}", .{err});
+            return;
+        };
+        self.wakeup();
     }
 
     /// Open the saved windows this launch is to have (`Session.launch`),
@@ -3986,11 +4021,7 @@ pub const App = struct {
         // change for them from `run`, since a soft reload comes inside a
         // core frame. `run` is woken for it: the reload that `run`'s own
         // syncColorScheme makes comes after its createRequested.
-        self.requests.append(self.core_app.alloc, .redecorate) catch |err| {
-            log.warn("cannot record redecorating the windows err={}", .{err});
-            return true;
-        };
-        self.wakeup();
+        self.redecorate();
         return true;
     }
 
@@ -6083,6 +6114,11 @@ pub const App = struct {
                 return 0;
             },
 
+            WM_GHOSTTY_SCROLLBARS => {
+                if (self.scroll_bars.ask()) self.redecorate();
+                return 0;
+            },
+
             // `run` quits once the timer has expired, the next time round
             // its loop.
             // A switch and not a chain of comparisons: two timers of this
@@ -7031,6 +7067,8 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.hinstance = @ptrCast(std.os.windows.peb().ImageBaseAddress);
     app.get_dpi_for_window = null;
     app.is_window_arranged = null;
+    // As Windows' setting is unless it is changed, whatever it is here.
+    app.scroll_bars = .{};
     // The real ones, as `init` resolves them: no test stands in for them.
     app.bar_metric = ScrollBar.Metric.real;
     app.taskbar_created = 0;
