@@ -653,6 +653,17 @@ pub fn configChanged(window: *Window) void {
     invalidate(window);
 }
 
+/// `surface` draws again after it could not, as after a GPU reset: those of
+/// its window that could not draw a thumbnail are asked again. A hidden one
+/// has no frame to tell the same by.
+pub fn drawsAgain(surface: *Surface) void {
+    for (surface.app.windows.items) |window| {
+        if (window.find(surface) == null) continue;
+        if (window.overview.thumbnails.retry()) invalidate(window);
+        return;
+    }
+}
+
 /// The system's message font changed: made again and placed.
 pub fn fontChanged(window: *Window) void {
     if (window.overview.hwnd == null) return;

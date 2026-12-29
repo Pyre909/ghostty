@@ -3097,10 +3097,12 @@ pub const App = struct {
     /// (`RendererHealth.set`). `false` for the app, and for a terminal
     /// whose view could not be made.
     fn rendererHealth(target: apprt.Target, value: renderer.Health) bool {
-        return switch (target) {
-            .app => false,
-            .surface => |v| RendererHealth.set(v.rt_surface, value),
+        const surface = switch (target) {
+            .app => return false,
+            .surface => |v| v.rt_surface,
         };
+        if (value == .healthy) TabOverview.drawsAgain(surface);
+        return RendererHealth.set(surface, value);
     }
 
     /// `.color_change`, from the core as a program sets or resets one of
@@ -36481,9 +36483,8 @@ const TestThumbnails = struct {
 test "win32: the tab overview asks its cards' terminals for thumbnails, one at a time" {
     // In the cards' order, those that show in their tab: both of a split,
     // in its tree's order, and of a zoomed one the zoomed. Each is asked
-    // for once, whether or not it can draw one; and again as the cards'
-    // size changed, though not until a size drag has ended, or the
-    // configuration did.
+    // for once; and again as the cards' size changed, though not until a
+    // size drag has ended, or the configuration did.
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;
     core_app.alloc = alloc;
@@ -36542,7 +36543,7 @@ test "win32: the tab overview asks its cards' terminals for thumbnails, one at a
     _ = win32.UpdateWindow(hwnd);
     const pair: [2]*Surface = if (TestThumbnails.asked[1] == b) .{ b, beside } else .{ beside, b };
     try TestThumbnails.expectLast(2, pair[0]);
-    try TestThumbnails.answer(&app, pair[0], null);
+    try TestThumbnails.answer(&app, pair[0], try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
     _ = win32.UpdateWindow(hwnd);
     try TestThumbnails.expectLast(3, pair[1]);
     try TestThumbnails.answer(&app, pair[1], try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
@@ -36583,7 +36584,7 @@ test "win32: the tab overview asks its cards' terminals for thumbnails, one at a
     TestThumbnails.live(&panes, true);
     _ = win32.UpdateWindow(hwnd);
     try TestThumbnails.expectLast(7, a);
-    try TestThumbnails.answer(&app, a, null);
+    try TestThumbnails.answer(&app, a, try make(alloc, 30, 20, TestThumbnails.scales[6], .{ 1, 2, 3 }));
     _ = win32.UpdateWindow(hwnd);
     try TestThumbnails.expectLast(8, pair[0]);
 
@@ -36595,6 +36596,51 @@ test "win32: the tab overview asks its cards' terminals for thumbnails, one at a
     TestThumbnails.live(&panes, true);
     try TestThumbnails.answer(&app, b, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
     try std.testing.expectEqual(0, o.thumbnails.list.items.len);
+}
+
+test "win32: a terminal that cannot draw a thumbnail is asked once more, and again once its window's draw" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const a, const b, const c = t.panes;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try toggleOverview(&app, a);
+    const hwnd = window.overview.hwnd.?;
+    TestThumbnails.start();
+    defer TestThumbnails.stop();
+    TestThumbnails.live(&t.panes, true);
+    defer TestThumbnails.live(&t.panes, false);
+    TestThumbnails.paint(window);
+
+    // The first cannot either time, and the others can.
+    for ([_]*Surface{ a, a, b, c }, 1..) |pane, n| {
+        try TestThumbnails.expectLast(n, pane);
+        const frame = if (pane == a) null else try Thumbnails.testFrame(alloc, 30, 20, TestThumbnails.scales[n - 1], .{ 1, 2, 3 });
+        try TestThumbnails.answer(&app, pane, frame);
+        _ = win32.UpdateWindow(hwnd);
+    }
+    TestThumbnails.paint(window);
+    try std.testing.expectEqual(4, TestThumbnails.count);
+
+    // One of the window's could not draw, which changes nothing, and then
+    // can again.
+    try std.testing.expect(try app.performAction(.{ .surface = &b.core_surface }, .renderer_health, .unhealthy));
+    _ = win32.UpdateWindow(hwnd);
+    try std.testing.expectEqual(4, TestThumbnails.count);
+    try std.testing.expect(try app.performAction(.{ .surface = &b.core_surface }, .renderer_health, .healthy));
+    _ = win32.UpdateWindow(hwnd);
+    try TestThumbnails.expectLast(5, a);
 }
 
 test "win32: a card shows its terminals where they are in their tab, on a layer as with GDI" {

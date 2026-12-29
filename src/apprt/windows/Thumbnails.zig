@@ -31,8 +31,11 @@ pub const Ask = struct {
 pub const Thumbnail = struct {
     /// Which terminal's: its core surface's `id`, never 0.
     id: u64,
-    /// What it was last asked for; null once that is out of date.
+    /// What it was last asked for; null once that is out of date, or it
+    /// is to be asked again.
     asked: ?Ask,
+    /// Whether its last answer was that it could not draw one.
+    failed: bool = false,
     /// The last frame it gave, if it could.
     frame: ?Frame = null,
     /// `frame`'s own number (`Chrome.Image.serial`).
@@ -76,13 +79,20 @@ pub fn asked(self: *Thumbnails, alloc: Allocator, id: u64, ask: Ask) Allocator.E
     self.asking = id;
 }
 
-/// Terminal `id` answered, with `frame`, or null if it could not draw one,
-/// which it is then not asked for again. Whether it was ever asked: if
-/// not, `frame` is still the caller's.
+/// Terminal `id` answered, with `frame`, or null if it could not draw one.
+/// It is then asked once more: a hidden terminal finds out that the GPU was
+/// reset only as it draws, and draws again on a new device. After that not
+/// until `retry`. Whether it was ever asked: if not, `frame` is still the
+/// caller's.
 pub fn answered(self: *Thumbnails, id: u64, frame: ?Frame) bool {
     const t = self.find(id) orelse return false;
     if (self.asking == id) self.asking = 0;
-    const new = frame orelse return true;
+    const new = frame orelse {
+        if (!t.failed) t.asked = null;
+        t.failed = true;
+        return true;
+    };
+    t.failed = false;
     if (t.frame) |*old| old.deinit();
     t.frame = new;
     last_serial += 1;
@@ -99,8 +109,23 @@ pub fn answered(self: *Thumbnails, id: u64, frame: ?Frame) bool {
 /// yet to answer is not waited for: its frame may be of either kind, and
 /// the next replaces it.
 pub fn outdate(self: *Thumbnails) void {
-    for (self.list.items) |*t| t.asked = null;
+    for (self.list.items) |*t| {
+        t.asked = null;
+        t.failed = false;
+    }
     self.asking = 0;
+}
+
+/// The GPU draws again: the terminals that could not are asked again.
+/// Whether there are any.
+pub fn retry(self: *Thumbnails) bool {
+    var any = false;
+    for (self.list.items) |*t| if (t.failed) {
+        t.failed = false;
+        t.asked = null;
+        any = true;
+    };
+    return any;
 }
 
 /// Forget the terminals `there.has(id)` is false for.
@@ -170,12 +195,32 @@ test "win32: a tab overview's thumbnails: asked for once, and again for another 
     try testing.expect(second.serial != first.serial);
     try testing.expectEqual(20, second.width);
 
-    // One that cannot draw is not asked for the same again.
+    // One that cannot draw is asked for the same once more, and then not
+    // until the GPU draws again.
+    try testing.expect(!all.retry());
+    for (0..2) |_| {
+        for ([_]bool{ true, false }) |more| {
+            try all.asked(alloc, 2, half);
+            try testing.expect(all.answered(2, null));
+            try testing.expectEqual(0, all.asking);
+            try testing.expectEqual(more, all.wants(2, half, true));
+            try testing.expect(all.find(2).?.image() == null);
+        }
+        try testing.expect(all.retry());
+        try testing.expect(all.wants(2, half, true));
+        // One that could is not asked again for that.
+        try testing.expect(!all.wants(1, quarter, true));
+    }
+    // One that did, after it could not, has two more tries again.
     try all.asked(alloc, 2, half);
     try testing.expect(all.answered(2, null));
-    try testing.expectEqual(0, all.asking);
+    try all.asked(alloc, 2, half);
+    try testing.expect(all.answered(2, try testFrame(alloc, 40, 20, 0.5, .{ 1, 2, 3 })));
     try testing.expect(!all.wants(2, half, true));
-    try testing.expect(all.find(2).?.image() == null);
+    try testing.expect(!all.retry());
+    try all.asked(alloc, 2, quarter);
+    try testing.expect(all.answered(2, null));
+    try testing.expect(all.wants(2, quarter, true));
 }
 
 test "win32: a tab overview's thumbnails that are out of date are asked for again" {
