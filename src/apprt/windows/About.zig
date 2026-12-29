@@ -332,7 +332,9 @@ pub fn taskDialog() ?TaskDialogIndirectFn {
 /// `name`, a function of comctl32's that only its version 6 has, or null
 /// where this process gets another. Looked up once.
 pub fn comctl6(comptime Fn: type, comptime name: [:0]const u8) ?Fn {
-    // One of these for each name.
+    // One of these for each name: a type declared in a function is another
+    // one for each set of comptime values it takes from outside itself, so
+    // `export_name` is what tells two names of one `Fn` apart.
     const State = struct {
         const export_name = name;
         var looked_up = false;
