@@ -1,8 +1,9 @@
 //! A window's tab overview, as GTK's AdwTabOverview and macOS's own show
 //! one for `toggle_tab_overview`: every tab of the window as a card, in
-//! the tabs' order, with a field that narrows them by title or directory,
-//! and a "+" for a new tab. A card is chosen with the arrows and Enter or
-//! a click, and closed with its "×", a middle click or Delete.
+//! the tabs' order, then one with a "+" for a new tab, and over them a
+//! field that narrows them by title or directory. A card is chosen with the
+//! arrows and Enter or a click, and closed with its "×", which it has under
+//! the pointer, a middle click or Delete.
 //!
 //! The layout, the hit testing, the movement through the grid, the filter
 //! and what each key in the field does are pure functions, so that they
@@ -48,47 +49,54 @@ const log = std.log.scoped(.win32);
 
 /// The overview's sizes at a DPI.
 pub const Metrics = struct {
-    /// Around the header and the grid.
+    /// Around the header and the grid; twice that at the grid's sides,
+    /// where there is room for it.
     pad: i32,
     /// Between two cards, either way.
     gap: i32,
-    /// The header's height: the field, and the "+" at its right, square.
+    /// The header's height, the field's, and the most the field is wide.
     header: i32,
+    field: i32,
     /// The least and the most a card is wide.
     card_min: i32,
     card_max: i32,
-    /// The row under a card's preview, with its title.
+    /// The row over a card's preview, with its title.
     title: i32,
     /// The close glyph's box, square, at the right of the title row.
     close: i32,
     /// Between the title row's edges and what is in it.
     inset: i32,
-    /// How thick the selection's ring is.
+    /// How thick the selection's ring is, and the sign under the shown
+    /// tab's card (`Layout.signRect`); and how wide the sign is.
     ring: i32,
+    sign: i32,
     /// How wide and high a tab's colour mark is, the tab bar's
     /// (`TabBar.Metrics.mark_size`).
     mark: i32,
-    /// The frames' and the glyphs' lines.
+    /// The close glyph's lines, half the "+"'s, and a contrast theme's
+    /// frames.
     line: i32,
-    /// The radius of a card's corners on a layer, a tab's in the bar, and
-    /// of those of the field's box and of a button under the pointer.
+    /// The radius of a card's corners on a layer, and of those of the
+    /// field's box and of the close glyph's under the pointer.
     corner: i32,
     box_corner: i32,
 
     pub fn init(dpi: u32) Metrics {
         return .{
-            .pad = scale(16, dpi),
-            .gap = scale(12, dpi),
+            .pad = scale(20, dpi),
+            .gap = scale(20, dpi),
             .header = scale(32, dpi),
-            .card_min = scale(200, dpi),
+            .field = scale(320, dpi),
+            .card_min = scale(170, dpi),
             .card_max = scale(340, dpi),
-            .title = scale(28, dpi),
+            .title = scale(26, dpi),
             .close = scale(18, dpi),
             .inset = scale(8, dpi),
-            .ring = scale(2, dpi),
+            .ring = scale(3, dpi),
+            .sign = scale(24, dpi),
             .mark = TabBar.Metrics.init(dpi).mark_size,
             .line = @max(1, scale(1, dpi)),
-            .corner = TabBar.Metrics.init(dpi).tab_round,
+            .corner = scale(12, dpi),
             .box_corner = TabBar.Metrics.init(dpi).box_round,
         };
     }
@@ -105,14 +113,16 @@ pub const Hit = union(enum) {
     plus,
 };
 
-/// Where `count` cards go in an overview `width` by `height`, scrolled
-/// down by `scroll`.
+/// Where `count` cards, and the "+" after them, go in an overview `width`
+/// by `height`, scrolled down by `scroll`.
 pub const Layout = struct {
     m: Metrics,
     count: usize,
     width: i32,
     height: i32,
     columns: usize,
+    /// The first column's left edge: the grid is in the middle.
+    left: i32,
     card_width: i32,
     preview_height: i32,
     /// How far the grid can scroll: 0 when its rows fit.
@@ -122,14 +132,15 @@ pub const Layout = struct {
     /// Null where the header and one card of the least size do not fit:
     /// the overview is then not shown.
     pub fn init(m: Metrics, count: usize, width: i32, height: i32, scroll: i32) ?Layout {
-        const room = width - 2 * m.pad;
-        if (room < m.card_min) return null;
-        if (height < gridTop(m) + previewHeight(m.card_min) + m.title + m.pad) return null;
+        if (width < 2 * m.pad + m.card_min) return null;
+        if (height < cardsTop(m) + m.title + previewHeight(m.card_min) + m.pad) return null;
 
         // As many columns as fit at the least width, and no more than
-        // there are cards; the cards then take the room, up to the most.
+        // there are cards with the "+"; they then take the room, up to the
+        // most.
+        const room = width - 2 * sideOf(m, width);
         const fit: usize = @intCast(@divTrunc(room + m.gap, m.card_min + m.gap));
-        const columns = @max(1, @min(fit, @max(count, 1)));
+        const columns = @min(fit, count + 1);
         const n: i32 = @intCast(columns);
         const card_width = @min(m.card_max, @divTrunc(room - m.gap * (n - 1), n));
         var self: Layout = .{
@@ -138,14 +149,15 @@ pub const Layout = struct {
             .width = width,
             .height = height,
             .columns = columns,
+            .left = @divTrunc(width - n * card_width - (n - 1) * m.gap, 2),
             .card_width = card_width,
             .preview_height = previewHeight(card_width),
             .max_scroll = 0,
             .scroll = 0,
         };
         const n_rows: i32 = @intCast(self.rows());
-        const content = n_rows * self.cardHeight() + @max(0, n_rows - 1) * m.gap + m.pad;
-        self.max_scroll = @max(0, content - (height - gridTop(m)));
+        const content = n_rows * self.cardHeight() + (n_rows - 1) * m.gap + m.pad;
+        self.max_scroll = @max(0, content - (height - cardsTop(m)));
         self.scroll = std.math.clamp(scroll, 0, self.max_scroll);
         return self;
     }
@@ -155,60 +167,71 @@ pub const Layout = struct {
         return @divTrunc(card_width * 10, 16);
     }
 
-    fn gridTop(m: Metrics) i32 {
+    /// The first row's top while nothing is scrolled.
+    fn cardsTop(m: Metrics) i32 {
         return 2 * m.pad + m.header;
     }
 
-    /// A card's height: its preview and its title's line.
-    pub fn cardHeight(self: Layout) i32 {
-        return self.preview_height + self.m.title;
+    /// The least there is at either side of the grid: in a narrow overview
+    /// no more than leaves room for a card.
+    fn sideOf(m: Metrics, width: i32) i32 {
+        return std.math.clamp(@divTrunc(width - m.card_min, 2), m.pad, 2 * m.pad);
     }
 
-    /// The rows the cards fill, the last perhaps in part.
+    /// A card's height: its title's line and its preview.
+    pub fn cardHeight(self: Layout) i32 {
+        return self.m.title + self.preview_height;
+    }
+
+    /// The rows the cards and the "+" fill, the last perhaps in part.
     pub fn rows(self: Layout) usize {
-        return (self.count + self.columns - 1) / self.columns;
+        return (self.count + self.columns) / self.columns;
     }
 
     /// The rows a page key moves by: those that fit whole, at least one.
     pub fn pageRows(self: Layout) usize {
-        const view = self.height - gridTop(self.m);
+        const view = self.height - cardsTop(self.m);
         return @intCast(@max(1, @divTrunc(view + self.m.gap, self.cardHeight() + self.m.gap)));
     }
 
-    /// The grid's part of the overview, which the cards are clipped to.
+    /// The grid's part of the overview, which what is scrolled up goes
+    /// under the header at the top of: the first row is a little lower.
     pub fn gridRect(self: Layout) RECT {
-        return .{ .left = 0, .top = gridTop(self.m), .right = self.width, .bottom = self.height };
+        const top = cardsTop(self.m) - @divTrunc(self.m.pad, 2);
+        return .{ .left = 0, .top = top, .right = self.width, .bottom = self.height };
     }
 
-    /// Card `i`'s place, which may be above or below what shows.
+    /// Card `i`'s place, or the "+"'s after the last; it may be above or
+    /// below what shows.
     pub fn cardRect(self: Layout, i: usize) RECT {
         const col: i32 = @intCast(i % self.columns);
         const row: i32 = @intCast(i / self.columns);
-        const left = self.m.pad + col * (self.card_width + self.m.gap);
-        const top = gridTop(self.m) + row * (self.cardHeight() + self.m.gap) - self.scroll;
+        const left = self.left + col * (self.card_width + self.m.gap);
+        const top = cardsTop(self.m) + row * (self.cardHeight() + self.m.gap) - self.scroll;
         return .{ .left = left, .top = top, .right = left + self.card_width, .bottom = top + self.cardHeight() };
     }
 
-    /// Card `i`'s preview, above its title.
+    /// Card `i`'s preview, under its title: where its terminals show.
     pub fn previewRect(self: Layout, i: usize) RECT {
         var r = self.cardRect(i);
-        r.bottom = r.top + self.preview_height;
+        r.top += self.m.title;
         return r;
     }
 
-    /// Card `i`'s preview without the card's frame: where its terminals
-    /// show.
-    pub fn screenRect(self: Layout, i: usize) RECT {
-        var r = SearchBar.inset(self.cardRect(i), self.m.line);
-        r.bottom = self.titleRect(i).top;
-        return r;
-    }
-
-    /// Card `i`'s title line, under its preview.
+    /// Card `i`'s title line, over its preview.
     pub fn titleRect(self: Layout, i: usize) RECT {
         var r = self.cardRect(i);
-        r.top += self.preview_height;
+        r.bottom = r.top + self.m.title;
         return r;
+    }
+
+    /// The sign that card `i` is the shown tab's, in the gap under it, as
+    /// the taskbar has one under the button of the window in front.
+    pub fn signRect(self: Layout, i: usize) RECT {
+        const card = self.cardRect(i);
+        const left = card.left + @divTrunc(self.card_width - self.m.sign, 2);
+        const top = card.bottom + @divTrunc(self.m.gap, 4);
+        return .{ .left = left, .top = top, .right = left + self.m.sign, .bottom = top + self.m.ring };
     }
 
     /// Card `i`'s close glyph, at the right of its title line.
@@ -219,27 +242,28 @@ pub const Layout = struct {
         return .{ .left = right - self.m.close, .top = top, .right = right, .bottom = top + self.m.close };
     }
 
-    /// The "+", at the right of the field.
+    /// The "+", in the grid after the last card and as large as one.
     pub fn plusRect(self: Layout) RECT {
-        const right = self.width - self.m.pad;
-        return .{ .left = right - self.m.header, .top = self.m.pad, .right = right, .bottom = self.m.pad + self.m.header };
+        return self.cardRect(self.count);
     }
 
-    /// The field's box, from the left edge to the "+".
+    /// The field's box, in the middle of the header.
     pub fn fieldRect(self: Layout) RECT {
+        const wide = @min(self.m.field, self.width - 2 * sideOf(self.m, self.width));
+        const left = @divTrunc(self.width - wide, 2);
         return .{
-            .left = self.m.pad,
+            .left = left,
             .top = self.m.pad,
-            .right = self.plusRect().left - self.m.gap,
+            .right = left + wide,
             .bottom = self.m.pad + self.m.header,
         };
     }
 
     /// What the point is over. A card's close glyph comes before the
-    /// card, and a card scrolled out of the grid is not hit.
+    /// card, and what is scrolled under the header is not hit.
     pub fn hit(self: Layout, x: i32, y: i32) Hit {
-        if (contains(self.plusRect(), x, y)) return .plus;
         if (!contains(self.gridRect(), x, y)) return .none;
+        if (contains(self.plusRect(), x, y)) return .plus;
         for (0..self.count) |i| {
             if (!contains(self.cardRect(i), x, y)) continue;
             return if (contains(self.closeRect(i), x, y)) .{ .close = i } else .{ .card = i };
@@ -247,17 +271,18 @@ pub const Layout = struct {
         return .none;
     }
 
-    /// Whether any of card `i` shows.
+    /// Whether any of card `i` shows, the ring around it and the sign
+    /// under it included.
     pub fn visible(self: Layout, i: usize) bool {
-        const r = self.cardRect(i);
-        return r.bottom > gridTop(self.m) and r.top < self.height;
+        return self.signRect(i).bottom > self.gridRect().top and
+            self.cardRect(i).top - self.m.ring < self.height;
     }
 
     /// The scroll that shows all of card `i`, moved the least from the
     /// one there is; its top, where the card is taller than the grid.
     pub fn scrollToShow(self: Layout, i: usize) i32 {
         const r = self.cardRect(i);
-        const top = gridTop(self.m);
+        const top = cardsTop(self.m);
         var scroll = self.scroll;
         if (r.bottom + self.m.pad > self.height) scroll += r.bottom + self.m.pad - self.height;
         if (r.top - (scroll - self.scroll) < top) scroll = self.scroll + r.top - top;
@@ -897,6 +922,72 @@ fn setHover(window: *Window, hit: Hit) void {
     if (o.hwnd) |h| _ = win32.InvalidateRect(h, null, .FALSE);
 }
 
+/// The overview's colours. Its cards lie on a ground of its own, further
+/// from the terminals' background than the window's chrome is, so that they
+/// stand out without a frame, as macOS's do.
+pub const Colors = struct {
+    ground: win32.COLORREF,
+    /// A card's title row, and under the pointer; and the close glyph's
+    /// box in it, under the pointer.
+    row: win32.COLORREF,
+    row_over: win32.COLORREF,
+    box: win32.COLORREF,
+    /// The "+", under the pointer, and pressed.
+    plus: win32.COLORREF,
+    plus_over: win32.COLORREF,
+    plus_down: win32.COLORREF,
+    field: win32.COLORREF,
+    text: win32.COLORREF,
+    dim: win32.COLORREF,
+    /// Around the cards and the field, under a contrast theme, which has
+    /// one colour for all their grounds.
+    outline: ?win32.COLORREF = null,
+
+    /// The field's colours are the search bar's, which its EDIT is painted
+    /// with. The others go by whether the title bar is dark, or are the
+    /// frame's own (`Window.frame_colors`), as far apart; or the contrast
+    /// theme's. What is on them goes by those (`SystemColors.on`).
+    pub fn of(window: *const Window) Colors {
+        const own: SearchBar.Colors = .ofFrame(window);
+        var self: Colors = .{
+            .ground = win32.rgb(0x3c, 0x3c, 0x3c),
+            .row = own.field,
+            .row_over = win32.rgb(0x2f, 0x2f, 0x2f),
+            .box = win32.rgb(0x4a, 0x4a, 0x4a),
+            .plus = win32.rgb(0x56, 0x56, 0x56),
+            .plus_over = win32.rgb(0x66, 0x66, 0x66),
+            .plus_down = win32.rgb(0x4a, 0x4a, 0x4a),
+            .field = own.field,
+            .text = own.text,
+            .dim = own.dim,
+        };
+        if (SystemColors.contrast()) |c| {
+            self.ground = c.window;
+            self.row_over = c.highlight;
+            self.box = c.text;
+            self.plus = c.window;
+            self.plus_over = c.highlight;
+            self.plus_down = c.text;
+            self.outline = c.text;
+        } else if (window.frame_colors) |c| {
+            self.ground = c.toward(130);
+            self.row_over = c.toward(60);
+            self.box = c.toward(200);
+            self.plus = c.toward(230);
+            self.plus_over = c.toward(300);
+            self.plus_down = c.toward(180);
+        } else if (!window.dark_frame) {
+            self.ground = win32.rgb(0xe6, 0xe6, 0xe6);
+            self.row_over = win32.rgb(0xf2, 0xf2, 0xf2);
+            self.box = win32.rgb(0xd4, 0xd4, 0xd4);
+            self.plus = win32.rgb(0xd4, 0xd4, 0xd4);
+            self.plus_over = win32.rgb(0xc8, 0xc8, 0xc8);
+            self.plus_down = win32.rgb(0xbc, 0xbc, 0xbc);
+        }
+        return self;
+    }
+};
+
 /// `Overview.font` as a layer draws it: a card's label, and its shortcut.
 const Formats = struct {
     label: Chrome.Format,
@@ -1159,12 +1250,11 @@ fn editProc(
     return win32.CallWindowProcW(proc, hwnd, msg, wparam, lparam);
 }
 
-/// A plus or a cross in the middle of `r`, drawn with lines so that it is
-/// the same in every font.
-fn glyph(canvas: Canvas, r: RECT, cross: bool, color: win32.COLORREF, width: i32) void {
+/// A plus or a cross in the middle of `r`, reaching `h` from it each way,
+/// drawn with lines so that it is the same in every font.
+fn glyph(canvas: Canvas, r: RECT, h: i32, cross: bool, color: win32.COLORREF, width: i32) void {
     const cx = @divTrunc(r.left + r.right, 2);
     const cy = @divTrunc(r.top + r.bottom, 2);
-    const h = @max(2, @divTrunc(r.right - r.left, 5));
     const a: [2]win32.POINT, const b: [2]win32.POINT = if (cross) .{
         .{ .{ .x = cx - h, .y = cy - h }, .{ .x = cx + h, .y = cy + h } },
         .{ .{ .x = cx + h, .y = cy - h }, .{ .x = cx - h, .y = cy + h } },
@@ -1213,7 +1303,7 @@ fn askNext(window: *Window) void {
     if (all.asking != 0) return;
     const l = layoutOf(window) orelse return;
     const area = window.layoutArea() orelse return;
-    const scale = scaleOf(l.screenRect(0), area) orelse return;
+    const scale = scaleOf(l.previewRect(0), area) orelse return;
     const again = !window.modal_loops.inLoop();
     for (o.kept.items, 0..) |index, at| {
         if (!l.visible(at) or index >= window.tabs.items.len) continue;
@@ -1360,14 +1450,14 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
         o.layer.refuse(alloc, device);
         return false;
     };
-    const colors = SearchBar.Colors.ofFrame(window);
+    const colors: Colors = .of(window);
     const painter = o.layer.begin(
         alloc,
         device,
         hwnd,
         @intCast(client.right),
         @intCast(client.bottom),
-        .{ .color = colors.bar },
+        .{ .color = colors.ground },
     ) catch |err| return TabBar.refused(app, err);
     draw(window, .{ .layer = painter }, client, hdc, colors, .{
         .label = .{ .font = null, .format = formats.label, .across = .left },
@@ -1376,13 +1466,23 @@ fn paintLayer(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) bool {
     painter.end() catch |err| return TabBar.refused(app, err);
     // Before the layer has the window's new size, what the window paints
     // itself shows.
-    SearchBar.fill(hdc, client, colors.bar);
+    SearchBar.fill(hdc, client, colors.ground);
     return true;
 }
 
+/// Where a label `wide` goes in `row`, a card's title row: in its middle, or
+/// as near that as `room` allows, what is left of the row; in all of `room`,
+/// from its left edge, where it does not fit, to be cut short.
+fn labelPlace(row: RECT, room: RECT, wide: i32) RECT {
+    var r = room;
+    const middle = row.left + @divTrunc(row.right - row.left - wide, 2);
+    r.left = @max(room.left, @min(middle, room.right - wide));
+    return r;
+}
+
 /// Where a card whose title row is `title` has its tab's colour mark,
-/// if the tab has a colour: at the row's inset, where its label would
-/// begin, the label after it. Placed as the bar's (`TabBar.markBefore`).
+/// if the tab has a colour: at the row's inset, the label after it. Placed
+/// as the bar's (`TabBar.markBefore`).
 pub fn markPlace(m: Metrics, title: RECT) TabBar.MarkPlace {
     return TabBar.markBefore(title, title.left + m.inset, m.mark, @divTrunc(m.inset, 2));
 }
@@ -1407,8 +1507,8 @@ fn paintGdi(window: *Window, hwnd: win32.HWND, hdc: win32.HDC) void {
         _ = win32.SelectObject(mem, b);
     };
 
-    const colors = SearchBar.Colors.ofFrame(window);
-    SearchBar.fill(mem, client, colors.bar);
+    const colors: Colors = .of(window);
+    SearchBar.fill(mem, client, colors.ground);
     draw(window, .{ .gdi = mem }, client, mem, colors, .{
         .label = .{ .font = o.font, .format = null, .across = .left },
         .shortcut = .{ .font = o.font, .format = null, .across = .right },
@@ -1423,18 +1523,19 @@ const Faces = struct {
 };
 
 /// Draw the overview on `canvas`, over its whole client area, `client`,
-/// which has nothing but its colour yet: the cards, then the header over
-/// what of them scrolled under it. A card is its preview, the terminals'
-/// background and on it their thumbnails (`Preview`), over a row with its
-/// label, its shortcut and its close glyph; the shown tab's is framed in
-/// the accent colour, and the selected one has a ring around it. Text is
+/// which has nothing but its colour yet: the cards and the "+", then the
+/// header over what of them scrolled under it. A card is a row with its
+/// label and its shortcut, or its close glyph under the pointer, over its
+/// preview, the terminals' background and on it their thumbnails
+/// (`Preview`). The selected one has a ring around it in the accent colour,
+/// and the shown tab's a sign under it while another is selected. Text is
 /// measured on `hdc`, on either canvas, so that both draw the same.
 fn draw(
     window: *Window,
     canvas: Canvas,
     client: RECT,
     hdc: win32.HDC,
-    colors: SearchBar.Colors,
+    colors: Colors,
     faces: Faces,
 ) void {
     const o = &window.overview;
@@ -1462,80 +1563,94 @@ fn draw(
             .none, .plus => false,
         };
         if (at == o.selected) {
-            const gap = SearchBar.inset(card, -line);
-            canvas.round(SearchBar.inset(gap, -m.ring), m.corner + line + m.ring, colors.text);
-            canvas.round(gap, m.corner + line, colors.bar);
+            canvas.round(SearchBar.inset(card, -m.ring), m.corner + m.ring, accent);
+        } else {
+            if (colors.outline) |c| canvas.round(SearchBar.inset(card, -line), m.corner + line, c);
+            if (index == window.selected) canvas.round(l.signRect(at), @divTrunc(m.ring, 2), accent);
         }
-        canvas.round(card, m.corner, if (index == window.selected) accent else colors.border);
-        const inside = SearchBar.inset(card, line);
         const title = l.titleRect(at);
-        const row = if (hovered) colors.hover else colors.field;
-        const screen = l.screenRect(at);
-        canvas.roundPart(screen, inside, m.corner - line, win32.rgb(bg.r, bg.g, bg.b));
-        if (index < window.tabs.items.len) if (area) |a| if (scaleOf(screen, a)) |scale| {
-            var preview: Preview = .{
+        const row = if (hovered) colors.row_over else colors.row;
+        canvas.roundPart(title, card, m.corner, row);
+        const preview = l.previewRect(at);
+        canvas.roundPart(preview, card, m.corner, win32.rgb(bg.r, bg.g, bg.b));
+        if (index < window.tabs.items.len) if (area) |a| if (scaleOf(preview, a)) |scale| {
+            var terminals: Preview = .{
                 .canvas = canvas,
                 .thumbnails = &o.thumbnails,
-                .screen = screen,
-                .whole = inside,
-                .radius = m.corner - line,
+                .screen = preview,
+                .whole = card,
+                .radius = m.corner,
                 .area = a,
                 .scale = scale,
                 .dividers = null,
             };
             const tree = &window.tabs.items[index].tree;
-            Window.layout(tree, a, Window.dividerWidth(dpi), preview);
-            preview.dividers = win32.rgb(line_color.r, line_color.g, line_color.b);
-            Window.layout(tree, a, Window.dividerWidth(dpi), preview);
+            Window.layout(tree, a, Window.dividerWidth(dpi), terminals);
+            terminals.dividers = win32.rgb(line_color.r, line_color.g, line_color.b);
+            Window.layout(tree, a, Window.dividerWidth(dpi), terminals);
         };
-        var part = inside;
-        part.top = title.top;
-        canvas.roundPart(part, inside, m.corner - line, row);
 
-        const x = l.closeRect(at);
-        if (hovered or at == o.selected) {
-            const on_close = std.meta.eql(o.hover, Hit{ .close = at });
-            if (on_close) canvas.round(x, m.box_corner, colors.border);
-            glyph(canvas, x, true, SystemColors.on(if (on_close) colors.border else row, colors.text), line);
-        }
-        // The shortcut's width first, as the label gives way to it.
-        var text: RECT = .{ .left = title.left + m.inset, .top = title.top, .right = x.left - m.inset, .bottom = title.bottom };
-        // A tab's colour before its label, as in the bar, and as GTK's
-        // overview shows the tab's indicator.
+        // What the row has for its label: after the tab's colour, as in the
+        // bar, and as GTK's overview shows the tab's indicator; and before
+        // the close glyph, also while that does not show, so that the label
+        // stays where it is as the pointer comes.
+        var text = title;
+        text.left += m.inset;
+        text.right -= m.inset;
         if (tab.color) |color| {
             const marked = markPlace(m, title);
             TabBar.drawMark(canvas, marked.mark, color, row);
             text.left = marked.text_left;
         }
+        const x = l.closeRect(at);
+        var end = x.left;
+        if (hovered) {
+            const on_close = std.meta.eql(o.hover, Hit{ .close = at });
+            if (on_close) canvas.round(x, m.box_corner, colors.box);
+            glyph(canvas, x, @max(2, @divTrunc(m.close, 5)), true, SystemColors.on(if (on_close) colors.box else row, colors.text), line);
+        }
         if (tab.shortcut.len > 0) if (wideFromUtf8(alloc, tab.shortcut)) |s| {
             defer alloc.free(s);
             Chrome.oneLine(s);
-            var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
-            _ = win32.DrawTextW(hdc, s.ptr, @intCast(s.len), &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
+            const wide = textWidth(hdc, s);
             // Not where it would leave the label less than half the row.
-            if (r.right - r.left <= @divTrunc(text.right - text.left, 2)) {
-                canvas.text(s, text, faces.shortcut, SystemColors.on(row, colors.dim));
-                text.right -= r.right - r.left + m.inset;
+            if (wide <= @divTrunc(text.right - text.left, 2)) {
+                if (!hovered) canvas.text(s, text, faces.shortcut, SystemColors.on(row, colors.dim));
+                end = @min(end, text.right - wide);
             }
         } else |_| {};
+        text.right = end - m.inset;
         if (wideFromUtf8(alloc, tab.title)) |s| {
             defer alloc.free(s);
             Chrome.oneLine(s);
-            canvas.text(s, text, faces.label, SystemColors.on(row, colors.text));
+            canvas.text(s, labelPlace(title, text, textWidth(hdc, s)), faces.label, SystemColors.on(row, colors.text));
         } else |_| {}
     }
 
-    // The header, over the cards scrolled under it: the field's box,
-    // framed, behind the EDIT, and the "+".
-    const grid = l.gridRect();
-    canvas.fill(.{ .left = 0, .top = 0, .right = client.right, .bottom = grid.top - @divTrunc(m.pad, 2) }, colors.bar);
-    const box = l.fieldRect();
-    canvas.round(box, m.box_corner, colors.border);
-    canvas.round(SearchBar.inset(box, line), m.box_corner - line, colors.field);
     const plus = l.plusRect();
-    const button = if (o.pressed == .plus) colors.border else if (o.hover == .plus) colors.hover else null;
-    if (button) |c| canvas.round(plus, m.box_corner, c);
-    glyph(canvas, plus, false, SystemColors.on(button orelse colors.bar, colors.text), line);
+    const ground = if (o.pressed == .plus) colors.plus_down else if (o.hover == .plus) colors.plus_over else colors.plus;
+    if (colors.outline) |c| canvas.round(SearchBar.inset(plus, -line), m.corner + line, c);
+    canvas.round(plus, m.corner, ground);
+    glyph(canvas, plus, plusReach(l), false, SystemColors.on(ground, colors.dim), 2 * line);
+
+    // The header, over what is scrolled under it, and in it the field's box,
+    // behind the EDIT.
+    canvas.fill(.{ .left = 0, .top = 0, .right = client.right, .bottom = l.gridRect().top }, colors.ground);
+    const box = l.fieldRect();
+    if (colors.outline) |c| canvas.round(SearchBar.inset(box, -line), m.box_corner + line, c);
+    canvas.round(box, m.box_corner, colors.field);
+}
+
+/// How far the "+" reaches from the middle of its card.
+fn plusReach(l: Layout) i32 {
+    return @divTrunc(l.card_width, 12);
+}
+
+/// How wide `str`, a single line, is in `hdc`'s font.
+fn textWidth(hdc: win32.HDC, str: []const u16) i32 {
+    var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    _ = win32.DrawTextW(hdc, str.ptr, @intCast(str.len), &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
+    return r.right - r.left;
 }
 
 /// For tests: whether the pixel at `at` may differ between the overview
@@ -1543,24 +1658,24 @@ fn draw(
 /// round corner's. The header is over the cards.
 pub fn testSmooth(l: Layout, at: win32.POINT) bool {
     const m = l.m;
-    if (at.y < l.gridRect().top - @divTrunc(m.pad, 2)) {
-        const plus = l.plusRect();
-        return SearchBar.inCorner(l.fieldRect(), m.box_corner, at) or SearchBar.inCorner(plus, m.box_corner, at) or
-            contains(SearchBar.inset(plus, @divTrunc(m.header, 5)), at.x, at.y);
+    if (at.y < l.gridRect().top) {
+        return SearchBar.inCorner(SearchBar.inset(l.fieldRect(), -m.line), m.box_corner + m.line, at);
     }
-    for (0..l.count) |i| {
+    // The "+" is the last.
+    for (0..l.count + 1) |i| {
+        if (i < l.count and contains(l.signRect(i), at.x, at.y)) return true;
         // As far as the ring goes, a square of its corner's radius.
-        const out = m.line + m.ring;
-        const around = SearchBar.inset(l.cardRect(i), -out);
+        const around = SearchBar.inset(l.cardRect(i), -m.ring);
         if (!contains(around, at.x, at.y)) continue;
-        if (SearchBar.inCorner(around, m.corner + out, at)) return true;
-        const title = l.titleRect(i);
-        return contains(.{
-            .left = title.left + m.inset,
-            .top = title.top + m.line,
-            .right = title.right - m.inset,
-            .bottom = title.bottom - m.line,
-        }, at.x, at.y);
+        if (SearchBar.inCorner(around, m.corner + m.ring, at)) return true;
+        const r = if (i < l.count) l.titleRect(i) else blk: {
+            const reach = plusReach(l) + 2 * m.line;
+            const x = @divTrunc(around.left + around.right, 2);
+            const y = @divTrunc(around.top + around.bottom, 2);
+            break :blk RECT{ .left = x - reach, .top = y - reach, .right = x + reach, .bottom = y + reach };
+        };
+        const inset = if (i < l.count) m.inset else 0;
+        return contains(.{ .left = r.left + inset, .top = r.top, .right = r.right - inset, .bottom = r.bottom }, at.x, at.y);
     }
     return false;
 }
@@ -1607,97 +1722,183 @@ test "win32: the tab overview's cards fill columns by its width, and scroll by r
     const m = Metrics.init(96);
 
     // Too narrow for a card, or too short for the header and one.
+    try testing.expectEqual(210, 2 * m.pad + m.card_min);
     try testing.expectEqual(null, Layout.init(m, 3, 2 * m.pad + m.card_min - 1, 600, 0));
     const least = 2 * m.pad + m.header + @divTrunc(m.card_min * 10, 16) + m.title + m.pad;
     try testing.expectEqual(null, Layout.init(m, 3, 800, least - 1, 0));
     try testing.expect(Layout.init(m, 3, 2 * m.pad + m.card_min, least, 0) != null);
 
-    // 800 wide: 768 of room holds three cards of 200 with two gaps of
-    // 12, and not four; each is then (768 - 24) / 3 wide.
+    // 800 wide: the 720 between sides of 40 hold three cards of 170 with
+    // two gaps of 20, and not four; each is then (720 - 40) / 3 wide, and
+    // the two pixels over are shared by the sides.
     var l = Layout.init(m, 7, 800, 600, 0).?;
     try testing.expectEqual(3, l.columns);
-    try testing.expectEqual(248, l.card_width);
-    try testing.expectEqual(155, l.preview_height);
+    try testing.expectEqual(226, l.card_width);
+    try testing.expectEqual(141, l.preview_height);
     try testing.expectEqual(3, l.rows());
-    try testing.expectEqual(RECT{ .left = 16, .top = 64, .right = 264, .bottom = 247 }, l.cardRect(0));
-    try testing.expectEqual(RECT{ .left = 276, .top = 64, .right = 524, .bottom = 247 }, l.cardRect(1));
-    try testing.expectEqual(RECT{ .left = 16, .top = 259, .right = 264, .bottom = 442 }, l.cardRect(3));
-    try testing.expectEqual(RECT{ .left = 16, .top = 64, .right = 264, .bottom = 219 }, l.previewRect(0));
-    try testing.expectEqual(RECT{ .left = 16, .top = 219, .right = 264, .bottom = 247 }, l.titleRect(0));
-    try testing.expectEqual(RECT{ .left = 238, .top = 224, .right = 256, .bottom = 242 }, l.closeRect(0));
-    try testing.expectEqual(RECT{ .left = 752, .top = 16, .right = 784, .bottom = 48 }, l.plusRect());
-    try testing.expectEqual(RECT{ .left = 16, .top = 16, .right = 740, .bottom = 48 }, l.fieldRect());
+    try testing.expectEqual(RECT{ .left = 41, .top = 72, .right = 267, .bottom = 239 }, l.cardRect(0));
+    try testing.expectEqual(RECT{ .left = 287, .top = 72, .right = 513, .bottom = 239 }, l.cardRect(1));
+    try testing.expectEqual(RECT{ .left = 41, .top = 259, .right = 267, .bottom = 426 }, l.cardRect(3));
+    try testing.expectEqual(RECT{ .left = 41, .top = 72, .right = 267, .bottom = 98 }, l.titleRect(0));
+    try testing.expectEqual(RECT{ .left = 41, .top = 98, .right = 267, .bottom = 239 }, l.previewRect(0));
+    try testing.expectEqual(RECT{ .left = 241, .top = 76, .right = 259, .bottom = 94 }, l.closeRect(0));
+    try testing.expectEqual(RECT{ .left = 142, .top = 244, .right = 166, .bottom = 247 }, l.signRect(0));
+    // The "+" is the eighth card, the third row's second.
+    try testing.expectEqual(RECT{ .left = 287, .top = 446, .right = 513, .bottom = 613 }, l.plusRect());
+    try testing.expectEqual(RECT{ .left = 240, .top = 20, .right = 560, .bottom = 52 }, l.fieldRect());
 
-    // Three rows of 183 with two gaps and the pad under them are 589,
-    // and 536 show.
-    try testing.expectEqual(53, l.max_scroll);
+    // Three rows of 167 with two gaps and the pad under them are 561,
+    // and 528 show.
+    try testing.expectEqual(33, l.max_scroll);
     try testing.expectEqual(2, l.pageRows());
-    try testing.expectEqual(53, Layout.init(m, 7, 800, 600, 1000).?.scroll);
+    try testing.expectEqual(33, Layout.init(m, 7, 800, 600, 1000).?.scroll);
     try testing.expectEqual(0, Layout.init(m, 7, 800, 600, -5).?.scroll);
 
-    // No more columns than cards, and a card no wider than its most.
+    // Where the last row is full, the "+" has one of its own.
+    try testing.expectEqual(3, Layout.init(m, 6, 800, 600, 0).?.rows());
+    try testing.expectEqual(2, Layout.init(m, 5, 800, 600, 0).?.rows());
+
+    // No more columns than the cards and the "+", none wider than the
+    // most, and in the middle.
     l = Layout.init(m, 2, 1600, 600, 0).?;
-    try testing.expectEqual(2, l.columns);
+    try testing.expectEqual(3, l.columns);
     try testing.expectEqual(m.card_max, l.card_width);
+    try testing.expectEqual(270, l.cardRect(0).left);
+    try testing.expectEqual(1600 - 270, l.plusRect().right);
+    try testing.expectEqual(1, l.rows());
     try testing.expectEqual(0, l.max_scroll);
-    // None at all: one column, nothing to hit.
+    // No card at all, as for a query none has: the "+" alone.
     l = Layout.init(m, 0, 800, 600, 0).?;
     try testing.expectEqual(1, l.columns);
-    try testing.expectEqual(0, l.rows());
-    try testing.expectEqual(Hit.none, l.hit(20, 70));
+    try testing.expectEqual(1, l.rows());
+    try testing.expectEqual(RECT{ .left = 230, .top = 72, .right = 570, .bottom = 310 }, l.plusRect());
+    try testing.expectEqual(Hit.plus, l.hit(400, 200));
+    try testing.expectEqual(Hit.none, l.hit(100, 200));
+
+    // The narrowest: its sides are the pad, and the field between them.
+    l = Layout.init(m, 3, 210, 600, 0).?;
+    try testing.expectEqual(1, l.columns);
+    try testing.expectEqual(RECT{ .left = 20, .top = 72, .right = 190, .bottom = 204 }, l.cardRect(0));
+    try testing.expectEqual(RECT{ .left = 20, .top = 20, .right = 190, .bottom = 52 }, l.fieldRect());
 
     // At 144 DPI everything is half as large again.
     const big = Metrics.init(144);
-    try testing.expectEqual(24, big.pad);
-    try testing.expectEqual(300, big.card_min);
+    try testing.expectEqual(30, big.pad);
+    try testing.expectEqual(255, big.card_min);
     l = Layout.init(big, 7, 1200, 900, 0).?;
     try testing.expectEqual(3, l.columns);
-    try testing.expectEqual(372, l.card_width);
+    try testing.expectEqual(340, l.card_width);
+
+    // Whatever the size, the cards and the field are inside it with the
+    // pad to spare, and the cards apart.
+    for ([_]u32{ 96, 120, 144, 192, 288 }) |dpi| for (0..9) |count| {
+        const n = Metrics.init(dpi);
+        var width = 2 * n.pad + n.card_min;
+        while (width < 9 * n.card_max) : (width += 37) {
+            const at = Layout.init(n, count, width, 2 * n.card_max, 0).?;
+            try testing.expect(at.card_width >= n.card_min and at.card_width <= n.card_max);
+            const right = at.cardRect(at.columns - 1).right;
+            try testing.expect(at.cardRect(0).left >= n.pad and right <= width - n.pad);
+            // In the middle, to a pixel.
+            try testing.expect(@abs(at.cardRect(0).left - (width - right)) <= 1);
+            const field = at.fieldRect();
+            try testing.expect(field.left >= n.pad and field.right <= width - n.pad);
+            // The ring and the sign fit in the gap between two rows.
+            try testing.expect(at.signRect(0).bottom < at.cardRect(at.columns).top - n.ring);
+            try testing.expect(at.gridRect().top <= at.cardRect(0).top - n.ring);
+        }
+    };
+}
+
+test "win32: a tab overview card's label is in the middle of its row, or as near as there is room" {
+    const testing = std.testing;
+    const row: RECT = .{ .left = 100, .top = 10, .right = 300, .bottom = 36 };
+    const room: RECT = .{ .left = 108, .top = 10, .right = 260, .bottom = 36 };
+    const Case = struct { wide: i32, left: i32 };
+    for ([_]Case{
+        .{ .wide = 0, .left = 200 },
+        .{ .wide = 100, .left = 150 },
+        // As wide as leaves its middle the row's, then pushed to the left.
+        .{ .wide = 120, .left = 140 },
+        .{ .wide = 122, .left = 138 },
+        .{ .wide = 152, .left = 108 },
+        // Too wide: all of the room, from its start.
+        .{ .wide = 153, .left = 108 },
+        .{ .wide = 5000, .left = 108 },
+    }) |c| try testing.expectEqual(
+        RECT{ .left = c.left, .top = 10, .right = 260, .bottom = 36 },
+        labelPlace(row, room, c.wide),
+    );
+    // After a mark that takes the row's start as far as its middle.
+    const late: RECT = .{ .left = 210, .top = 10, .right = 260, .bottom = 36 };
+    try testing.expectEqual(210, labelPlace(row, late, 40).left);
+    try testing.expectEqual(210, labelPlace(row, late, 80).left);
 }
 
 test "win32: a point of the tab overview is a card, its close, the new tab button or nothing" {
     const testing = std.testing;
     const m = Metrics.init(96);
     var l = Layout.init(m, 7, 800, 600, 0).?;
-    try testing.expectEqual(Hit{ .card = 0 }, l.hit(16, 64));
-    try testing.expectEqual(Hit{ .card = 0 }, l.hit(263, 246));
-    try testing.expectEqual(Hit{ .card = 1 }, l.hit(276, 64));
+    try testing.expectEqual(Hit{ .card = 0 }, l.hit(41, 72));
+    try testing.expectEqual(Hit{ .card = 0 }, l.hit(266, 238));
+    try testing.expectEqual(Hit{ .card = 1 }, l.hit(287, 72));
     try testing.expectEqual(Hit{ .card = 3 }, l.hit(100, 300));
-    // Between two cards, and under the last row's one card.
-    try testing.expectEqual(Hit.none, l.hit(270, 100));
-    try testing.expectEqual(Hit.none, l.hit(100, 250));
-    try testing.expectEqual(Hit.none, l.hit(300, 500));
     try testing.expectEqual(Hit{ .card = 6 }, l.hit(100, 500));
+    // Between two cards, over the first row, and beside the "+".
+    try testing.expectEqual(Hit.none, l.hit(277, 150));
+    try testing.expectEqual(Hit.none, l.hit(100, 250));
+    try testing.expectEqual(Hit.none, l.hit(100, 71));
+    try testing.expectEqual(Hit.none, l.hit(600, 500));
     // The close glyph's box, to its edges.
-    try testing.expectEqual(Hit{ .close = 0 }, l.hit(238, 224));
-    try testing.expectEqual(Hit{ .close = 0 }, l.hit(255, 241));
-    try testing.expectEqual(Hit{ .card = 0 }, l.hit(237, 224));
-    try testing.expectEqual(Hit{ .card = 0 }, l.hit(256, 241));
-    try testing.expectEqual(Hit.plus, l.hit(760, 30));
-    try testing.expectEqual(Hit.none, l.hit(100, 30));
+    try testing.expectEqual(Hit{ .close = 0 }, l.hit(241, 76));
+    try testing.expectEqual(Hit{ .close = 0 }, l.hit(258, 93));
+    try testing.expectEqual(Hit{ .card = 0 }, l.hit(240, 76));
+    try testing.expectEqual(Hit{ .card = 0 }, l.hit(259, 93));
+    // All of the "+"'s card, and nothing in the header.
+    try testing.expectEqual(Hit.plus, l.hit(287, 446));
+    try testing.expectEqual(Hit.plus, l.hit(512, 599));
+    try testing.expectEqual(Hit.none, l.hit(400, 30));
 
-    // Scrolled, a card's part under the header is not it.
-    l = Layout.init(m, 7, 800, 600, 53).?;
-    try testing.expectEqual(RECT{ .left = 16, .top = 11, .right = 264, .bottom = 194 }, l.cardRect(0));
-    try testing.expectEqual(Hit.none, l.hit(100, 40));
-    try testing.expectEqual(Hit{ .card = 0 }, l.hit(100, 64));
+    // Scrolled, a card's part under the header is not it: the header ends
+    // at 62, over the first row's place.
+    l = Layout.init(m, 7, 800, 600, 33).?;
+    try testing.expectEqual(RECT{ .left = 41, .top = 39, .right = 267, .bottom = 206 }, l.cardRect(0));
+    try testing.expectEqual(62, l.gridRect().top);
+    try testing.expectEqual(Hit.none, l.hit(100, 61));
+    try testing.expectEqual(Hit{ .card = 0 }, l.hit(100, 62));
     try testing.expect(l.visible(0));
     try testing.expect(l.visible(6));
+
+    // Nor is the "+", under the field.
+    l = Layout.init(m, 1, 300, 230, 1000).?;
+    try testing.expectEqual(1, l.columns);
+    try testing.expect(l.plusRect().top < 62 and l.plusRect().bottom > 62);
+    try testing.expectEqual(Hit.none, l.hit(150, 61));
+    try testing.expectEqual(Hit.plus, l.hit(150, 62));
 
     // A grid of one row showing: the rest are not visible, and the
     // scroll that shows one moves no more than it must.
     l = Layout.init(m, 12, 800, 300, 0).?;
     try testing.expect(l.visible(0) and l.visible(3) and !l.visible(6));
     try testing.expectEqual(0, l.scrollToShow(0));
-    // Card 3's bottom, 442, and the pad under it reach 458 of 300.
-    try testing.expectEqual(158, l.scrollToShow(3));
+    // Card 3's bottom, 426, and the pad under it reach 446 of 300.
+    try testing.expectEqual(146, l.scrollToShow(3));
     l = Layout.init(m, 12, 800, 300, 400).?;
-    // From below: its top, 259, comes to the grid's, 64.
-    try testing.expectEqual(195, l.scrollToShow(3));
-    // Card 6's top is 10 above the grid's; once there, it stays.
-    try testing.expectEqual(390, l.scrollToShow(6));
-    try testing.expectEqual(390, Layout.init(m, 12, 800, 300, 390).?.scrollToShow(6));
-    try testing.expectEqual(l.max_scroll, l.scrollToShow(11));
+    // From below: its top, 259, comes to the first row's place, 72.
+    try testing.expectEqual(187, l.scrollToShow(3));
+    // Card 6's top is 26 above that; once there, it stays.
+    try testing.expectEqual(374, l.scrollToShow(6));
+    try testing.expectEqual(374, Layout.init(m, 12, 800, 300, 374).?.scrollToShow(6));
+    // The last card's row is not the last: that has the "+" alone.
+    try testing.expectEqual(520, l.scrollToShow(11));
+    try testing.expectEqual(520 + 187, l.max_scroll);
+
+    // A card whose sign alone is under the header's edge shows, and so
+    // does one whose ring alone is over the lower edge.
+    try testing.expect(Layout.init(m, 12, 800, 300, 184).?.visible(0));
+    try testing.expect(!Layout.init(m, 12, 800, 300, 185).?.visible(0));
+    try testing.expect(Layout.init(m, 12, 800, 300, 144).?.visible(6));
+    try testing.expect(!Layout.init(m, 12, 800, 300, 143).?.visible(6));
 }
 
 test "win32: the tab overview's selection moves by the arrows within the grid, and by Tab around it" {
