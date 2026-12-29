@@ -27110,11 +27110,11 @@ test "win32: a bar the frame reaches over is opaque without Mica, painted by GDI
             defer _ = win32.ReleaseDC(hwnd, own);
             const dc = win32.CreateCompatibleDC(own) orelse return error.TestUnexpectedResult;
             defer _ = win32.DeleteDC(dc);
-            const dib = @import("Dib.zig").init(dc, 1, 1) orelse return error.TestUnexpectedResult;
+            const dib = Dib.init(dc, 1, 1) orelse return error.TestUnexpectedResult;
             defer dib.deinit();
             dib.pixels[0] = @splat(0x55);
-            const old = win32.SelectObject(dc, dib.bitmap);
-            defer _ = win32.SelectObject(dc, old.?);
+            const old = win32.SelectObject(dc, dib.bitmap) orelse return error.TestUnexpectedResult;
+            defer _ = win32.SelectObject(dc, old);
             if (!win32.BitBlt(dc, 0, 0, 1, 1, own, x, y, win32.SRCCOPY).toBool()) return error.TestUnexpectedResult;
             _ = win32.GdiFlush();
             return dib.pixels[0][3];
