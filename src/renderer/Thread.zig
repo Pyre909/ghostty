@@ -344,7 +344,6 @@ fn drainMailbox(self: *Thread) !void {
                 self.state,
                 scale,
                 self.flags.cursor_blink_visible,
-                self.flags.visible,
             ),
 
             .focus => |v| focus: {
