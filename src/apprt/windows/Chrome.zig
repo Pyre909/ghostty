@@ -648,6 +648,8 @@ const Images = struct {
         const bitmap = made_bitmap orelse return error.ChromeFailed;
         // The brush has a reference of its own.
         defer com.release(bitmap);
+        // Without properties it blends the pixels nearest each point, which
+        // where the image is as large as it is drawn is the one there.
         var brush: ?*d2d1.ID2D1BitmapBrush = null;
         try check("CreateBitmapBrush", target.vtable.CreateBitmapBrush(target, bitmap, null, null, &brush));
         return brush orelse error.ChromeFailed;
@@ -919,8 +921,6 @@ pub const Painter = struct {
         const height: f32 = @floatFromInt(picture.height);
         const across = (box.right - box.left) / width;
         const down = (box.bottom - box.top) / height;
-        // Pixel for pixel where it is as large, else smoothly between them.
-        kept.vtable.SetInterpolationMode(kept, if (across == 1 and down == 1) .NEAREST_NEIGHBOR else .LINEAR);
         const brush = kept.brush();
         brush.vtable.SetTransform(brush, &.{ .m = .{ .{ across, 0 }, .{ 0, down }, .{ box.left, box.top } } });
 

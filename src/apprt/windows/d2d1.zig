@@ -99,13 +99,6 @@ pub const D2D1_DASH_STYLE = enum(c_int) {
     _,
 };
 
-/// How a bitmap brush colours a pixel that is not one of the bitmap's.
-pub const D2D1_BITMAP_INTERPOLATION_MODE = enum(c_int) {
-    NEAREST_NEIGHBOR = 0,
-    LINEAR = 1,
-    _,
-};
-
 /// A flag set in the header, passed as a C int.
 pub const D2D1_DRAW_TEXT_OPTIONS = UINT;
 pub const D2D1_DRAW_TEXT_OPTIONS_NONE: D2D1_DRAW_TEXT_OPTIONS = 0;
@@ -278,7 +271,7 @@ pub const ID2D1BitmapBrush = extern struct {
         base: ID2D1Brush.VTable,
         SetExtendModeX: Slot,
         SetExtendModeY: Slot,
-        SetInterpolationMode: *const fn (*ID2D1BitmapBrush, D2D1_BITMAP_INTERPOLATION_MODE) callconv(cc) void,
+        SetInterpolationMode: Slot,
         SetBitmap: Slot,
         GetExtendModeX: Slot,
         GetExtendModeY: Slot,
@@ -586,7 +579,6 @@ test "d2d1: typed slot indices" {
     const testing = std.testing;
     const p = @sizeOf(usize);
     try testing.expectEqual(5 * p, @offsetOf(ID2D1Brush.VTable, "SetTransform"));
-    try testing.expectEqual(10 * p, @offsetOf(ID2D1BitmapBrush.VTable, "SetInterpolationMode"));
     try testing.expectEqual(8 * p, @offsetOf(ID2D1SolidColorBrush.VTable, "SetColor"));
     try testing.expectEqual(4 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateBitmap"));
     try testing.expectEqual(7 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateBitmapBrush"));
