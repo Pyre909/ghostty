@@ -27080,6 +27080,65 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
     }
 }
 
+test "win32: a frame that never has Mica starts buffered painting for a bar it reaches over" {
+    // The bar is painted into a buffer, for the alpha GDI does not write
+    // (`TabBar.paintReached`), and Learn has BufferedPaintInit called before
+    // that. Mica's own start of it is no help to a frame Mica is not for.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    SystemColors.forget();
+    defer SystemColors.forget();
+    defer SystemColors.test_contrast = null;
+    TitleBar.test_buttons = TitledSeen.buttons;
+    defer TitleBar.test_buttons = null;
+    const dwm = struct {
+        fn extend(_: win32.HWND, _: i32) bool {
+            return true;
+        }
+        fn color(_: win32.HWND, _: win32.DWORD, _: win32.COLORREF) bool {
+            return true;
+        }
+    };
+    TestClear.start(0);
+    defer TestClear.stop();
+    Mica.test_extend = &dwm.extend;
+    defer Mica.test_extend = null;
+    Window.test_caption = &dwm.color;
+    defer Window.test_caption = null;
+
+    for ([_]?SystemColors.Contrast{ null, SystemColors.test_contrasts[0] }) |contrast| {
+        errdefer std.debug.print("contrast {}\n", .{contrast != null});
+        SystemColors.test_contrast = contrast;
+        SystemColors.forget();
+        const paints = Transparency.test_buffered_paints;
+        const window = try testFrame(&app);
+        testResize(window, 700, 300);
+        const pane = try testPane(&app, window);
+        window.tab().tree = try .init(alloc, pane);
+        window.tab().focused = pane;
+        try std.testing.expect(!window.buffered_paint);
+
+        var config: Config = try .default(alloc);
+        defer config.deinit();
+        config.@"window-theme" = if (contrast == null) .ghostty else .dark;
+        config.@"windows-titlebar-style" = .tabs;
+        config.@"window-show-tab-bar" = .always;
+        try TestQuick.reconfigure(&app, &config);
+        try std.testing.expect(window.reach > 0 and !window.over_mica);
+        try std.testing.expect(window.backdrop == .default);
+        try std.testing.expect(window.buffered_paint);
+        try std.testing.expectEqual(paints + 1, Transparency.test_buffered_paints);
+        try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
+        try std.testing.expectEqual(paints, Transparency.test_buffered_paints);
+    }
+}
+
 test "win32: a bar the frame reaches over is opaque without Mica, painted by GDI or under its layer" {
     // GDI writes alpha 0, which shows added to what the frame has there:
     // #203040 showed as #406080. With Mica the bar's own colour is alpha 0
