@@ -20689,6 +20689,7 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
 }
 
 test "win32: a dark question in a language read from the right is laid out from there" {
+    if (comptime !@import("../../os/main.zig").i18n.windows.embedded) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const MessageDialog = @import("MessageDialog.zig");
     var core_app: CoreApp = undefined;
