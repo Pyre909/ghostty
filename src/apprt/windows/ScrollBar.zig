@@ -1,15 +1,17 @@
-//! A terminal's scroll bar: the window's own vertical scroll bar
-//! (WS_VSCROLL), rather than GTK's overlay scrollbar, which floats over
-//! its surface and takes none of its width
-//! (src/apprt/gtk/class/surface_scrolled_window.zig). With
-//! `scrollbar = system` every terminal's window has it, and with `never`
-//! none does (`style`).
+//! A terminal's scroll bar, Windows' own, of one of two kinds (`Kind`).
+//! With `scrollbar = system` it is the one Windows' own setting asks for,
+//! as GTK's is (src/apprt/gtk/class/surface_scrolled_window.zig): a
+//! control that floats over the terminal's right edge, takes none of its
+//! width and shows only while it is used (FloatingBar.zig); or, once the
+//! user asks Windows to always show scroll bars, the bar of the terminal's
+//! window itself (WS_VSCROLL), at its side, which takes its width. With
+//! `never` no terminal has one (`kindOf`).
 //!
 //! It shows the core's rows (`.scrollbar`: the scrollback's total, the
 //! viewport's offset into it and its length), set with SetScrollInfo and
-//! SIF_DISABLENOSCROLL (`update`): a bar with nothing to scroll is
-//! disabled rather than removed, so that it never comes or goes, which
-//! would change the grid's width and reflow the text. An update that
+//! SIF_DISABLENOSCROLL (`update`): the bar at the side with nothing to
+//! scroll is disabled rather than removed, so that it never comes or goes,
+//! which would change the grid's width and reflow the text. An update that
 //! changes nothing is skipped, as GTK skips one, and while the thumb is
 //! dragged its position is left alone, as macOS leaves it: the system
 //! draws the thumb where the pointer holds it, and when the drag ends the
@@ -17,7 +19,8 @@
 //! reports it (`State.asked`), or the core's position. Past `i32` rows the
 //! range saturates (`infoFor`).
 //!
-//! What the user does on it, WM_VSCROLL, moves the viewport through the
+//! What the user does on it, WM_VSCROLL, sent to the terminal or, by the
+//! control, to its frame, moves the viewport through the
 //! core's `scroll_to_row`, as GTK's adjustment does, to a row worked out
 //! from the core's rows (`rowFor`), the last row for the thumb at the
 //! bar's end in a drag, and only when that row is another, as macOS asks
@@ -25,48 +28,77 @@
 //! as the bar's rows can be behind the core's (`scrolled`).
 //!
 //! A press on the bar, its thumb, track or an arrow, runs a modal loop
-//! inside the terminal's DefWindowProcW until the button comes up; and a
+//! inside the terminal's DefWindowProcW, or the control's own procedure,
+//! until the button comes up; and a
 //! right click on it shows the system's menu for it (Scroll Here, Top,
-//! Bottom, Page Up and Down, Scroll Up and Down), owned by the terminal,
-//! inside the same DefWindowProcW, which sends the choice as WM_VSCROLL
+//! Bottom, Page Up and Down, Scroll Up and Down) inside the same
+//! procedure, which sends the choice as WM_VSCROLL
 //! (`loop`). Neither tells the frame, as a size, move or menu loop of its
 //! own does (WM_ENTERSIZEMOVE, WM_ENTERMENULOOP), so the loop counts
 //! itself: the app keeps ticking, and no teardown frees the terminal under
 //! its handler (`App.beginTerminalLoop`). The menu is kept, under the same
 //! count, as every window's own scroll bar has it.
 //!
-//! In a dark frame it takes the "DarkMode_Explorer" theme class, as the
-//! command palette's list does (`applyTheme`). A configuration that
-//! changes `scrollbar` gives the terminals their bar, or takes it away,
-//! from `App.run` (`restyle`): the client area changes with it, and so
-//! does the core's grid.
+//! In a dark frame the bar at the side takes the "DarkMode_Explorer" theme
+//! class, as the command palette's list does (`applyTheme`). A
+//! configuration that changes `scrollbar`, and a change of what Windows is
+//! asked for, give the terminals their bar, or take it away, from
+//! `App.run` (`restyle`): the client area changes with one at the side,
+//! and so does the core's grid.
 
 const std = @import("std");
 const builtin = @import("builtin");
 
-const configpkg = @import("../../config.zig");
 const terminal = @import("../../terminal/main.zig");
 const win32 = @import("win32.zig");
 const L = win32.L;
+const App = @import("App.zig").App;
 const Surface = @import("Surface.zig").Surface;
+const FloatingBar = @import("FloatingBar.zig");
 const SearchBar = @import("SearchBar.zig");
+const SystemColors = @import("SystemColors.zig");
 const Window = @import("Window.zig");
 
 const log = std.log.scoped(.win32);
 
+/// The scroll bar a terminal has.
+pub const Kind = enum {
+    none,
+    /// At its side, its window's own (WS_VSCROLL), always shown.
+    side,
+    /// Over its right edge, while it is used (FloatingBar.zig).
+    floating,
+};
+
+/// The kind every terminal of `app` has: with `scrollbar = system` as
+/// Windows' "Always show scrollbars" says (ScrollBarSetting.zig). A
+/// contrast theme is there for what is on the screen to be told apart, and
+/// its bars are drawn without the theme a floating one is made with, so
+/// one is at the side under it.
+pub fn kindOf(app: *const App) Kind {
+    return switch (app.config.scrollbar) {
+        .never => .none,
+        .system => if (!app.scroll_bars.hide or FloatingBar.cannot_float or SystemColors.contrast() != null)
+            .side
+        else
+            .floating,
+    };
+}
+
 /// A terminal's scroll bar (`Surface.scroll_bar`).
 pub const State = struct {
-    /// The window has the bar (WS_VSCROLL): made with it (`made`) or given
-    /// it (`restyle`), the only places its style changes.
-    on: bool = false,
+    /// The one it has: made with it (`made`) or given it (`restyle`), the
+    /// only places the window's style changes. A floating one's window is
+    /// made as it first shows (`FloatingBar.make`).
+    kind: Kind = .none,
 
     /// The core's last `.scrollbar` (`update`), kept without a bar too, for
     /// one the terminal is given later.
     rows: terminal.Scrollbar = .zero,
 
     /// What SetScrollInfo was last given (`apply`), to skip an update that
-    /// changes nothing; null before the first, after a restyle, and at the
-    /// end of a drag (`endDrag`).
+    /// changes nothing; null before the first, for a new control, after a
+    /// restyle, and at the end of a drag (`endDrag`).
     set: ?Info = null,
 
     /// The thumb is being dragged: from an SB_THUMBTRACK inside one of the
@@ -80,12 +112,13 @@ pub const State = struct {
     /// It holds the thumb's last place in the bar's range at that first
     /// SB_THUMBTRACK (`lastPlace`): Windows works the thumb's places out
     /// from the range it takes there for the whole drag, whatever range the
-    /// bar is given meanwhile, so that place is the bar's end however far
-    /// the output has moved the bottom on since (`scrolled`).
+    /// bar at the side is given meanwhile, and a control is given none
+    /// (`holdThumb`), so that place is the bar's end however far the output
+    /// has moved the bottom on since (`scrolled`).
     tracking: ?i32 = null,
 
-    /// The bar's loop that runs in the terminal's DefWindowProcW (`loop`),
-    /// null outside one.
+    /// The bar's loop that runs in the terminal's DefWindowProcW or the
+    /// control's procedure (`loop`), null outside one.
     in_loop: ?Loop = null,
 
     /// The row the viewport was last asked to go to (`scrolled`), which
@@ -94,8 +127,8 @@ pub const State = struct {
     /// (`bottom_row`). Cleared by every `.scrollbar`.
     asked: ?usize = null,
 
-    /// The bar was last given the dark theme (`applyTheme`); a new window's
-    /// is the system's light one.
+    /// The bar at the side was last given the dark theme (`applyTheme`); a
+    /// new window's is the system's light one.
     dark: bool = false,
 
     /// The `.scrollbar` updates so far, wrapping, which the end of the
@@ -182,33 +215,43 @@ pub fn rowFor(code: u16, rows: terminal.Scrollbar, from: usize, thumb: ?i32) ?us
     return @min(row, last);
 }
 
-/// The style bit a terminal's window is made with for `config`: the bar
-/// with `scrollbar = system`.
-pub fn style(config: *const configpkg.Config) win32.DWORD {
-    return switch (config.scrollbar) {
-        .system => win32.WS_VSCROLL,
-        .never => 0,
+/// The style bit a terminal's window of `app`'s is made with: the bar at
+/// its side.
+pub fn style(app: *const App) win32.DWORD {
+    return switch (kindOf(app)) {
+        .side => win32.WS_VSCROLL,
+        .none, .floating => 0,
     };
 }
 
-/// `surface`'s window was just made, with `style`'s bit or not: a bar is
-/// disabled until the core's first rows come (`update`), rather than at
-/// the range of 0 to 100 a new bar has, and takes its frame's theme
-/// (`applyTheme`).
+/// `surface`'s window was just made, with `style`'s bit or not: a bar at
+/// its side is disabled until the core's first rows come (`update`),
+/// rather than at the range of 0 to 100 a new bar has, and takes its
+/// frame's theme (`applyTheme`).
 pub fn made(surface: *Surface) void {
     const bit: isize = win32.WS_VSCROLL;
-    surface.scroll_bar.on = win32.GetWindowLongPtrW(surface.hwnd, win32.GWL_STYLE) & bit != 0;
-    if (surface.scroll_bar.on) apply(surface);
+    const at_side = win32.GetWindowLongPtrW(surface.hwnd, win32.GWL_STYLE) & bit != 0;
+    surface.scroll_bar.kind = if (at_side) .side else if (kindOf(surface.app) == .floating) .floating else .none;
+    if (!at_side) return;
+    apply(surface);
     applyTheme(surface);
 }
 
-/// The bar's width in pixels, 0 without one: SM_CXVSCROLL at the window's
-/// DPI, the width Windows gives a window's own scroll bar
-/// (AdjustWindowRectEx leaves scroll bars out, and says to add it). The
-/// grid is laid out in what the bar leaves of the window
-/// (`Surface.getSize`), so what sizes a window for a grid adds it across.
+/// The width in pixels the bar takes from its terminal: its own
+/// (`barWidth`) at the side, else 0. The grid is laid out in what the bar
+/// leaves of the window (`Surface.getSize`), so what sizes a window for a
+/// grid adds it across.
 pub fn width(surface: *const Surface) i32 {
-    if (!surface.scroll_bar.on) return 0;
+    return switch (surface.scroll_bar.kind) {
+        .side => barWidth(surface),
+        .none, .floating => 0,
+    };
+}
+
+/// A scroll bar's width in pixels, of either kind: SM_CXVSCROLL at the
+/// window's DPI, the width Windows gives a window's own scroll bar
+/// (AdjustWindowRectEx leaves scroll bars out, and says to add it).
+pub fn barWidth(surface: *const Surface) i32 {
     const hwnd = surface.hwnd;
     const m = surface.app.bar_metric;
     const dpi = m.dpi_of(hwnd);
@@ -216,7 +259,7 @@ pub fn width(surface: *const Surface) i32 {
     return win32.GetSystemMetrics(win32.SM_CXVSCROLL);
 }
 
-/// How `width` reads SM_CXVSCROLL at a window's DPI, as Windows sizes the
+/// How `barWidth` reads SM_CXVSCROLL at a window's DPI, as Windows sizes the
 /// bar it draws: GetDpiForWindow and GetSystemMetricsForDpi
 /// (`App.bar_metric`); for a window GetDpiForWindow knows no DPI for,
 /// GetSystemMetrics', at the system DPI.
@@ -236,15 +279,24 @@ pub const Metric = struct {
 /// (`scrollbar = never`). The rows are kept either way, for a bar the
 /// terminal is given later (`restyle`), and a step up or down starts from
 /// them again (`asked`). It comes from the core's tick, inside its frame:
-/// SetScrollInfo with SIF_DISABLENOSCROLL never shows or hides the bar, so
-/// the client area keeps its size and no WM_SIZE enters the core.
+/// SetScrollInfo with SIF_DISABLENOSCROLL never shows or hides the bar at
+/// the side, so the client area keeps its size and no WM_SIZE enters the
+/// core; nor does a floating one's window, which is over it. A floating
+/// one that does not show gets its rows as it does (`FloatingBar.place`).
 pub fn update(surface: *Surface, rows: terminal.Scrollbar) bool {
     const s = &surface.scroll_bar;
+    const was = s.rows;
     s.rows = rows;
     s.asked = null;
     s.updates +%= 1;
-    if (!s.on) return false;
-    apply(surface);
+    switch (s.kind) {
+        .none => return false,
+        .side => apply(surface),
+        .floating => {
+            FloatingBar.rowsChanged(surface, was, rows);
+            if (surface.overlays.floating_bar.shown != .hidden) apply(surface);
+        },
+    }
     return true;
 }
 
@@ -255,9 +307,12 @@ pub var test_sets: if (builtin.is_test) usize else void = if (builtin.is_test) 0
 /// and the page, and the position unless the thumb is being dragged, at
 /// the row the viewport was last asked to go to while the core has not
 /// reported it (`asked`), as at the end of a drag released before the core
-/// caught up, else at the core's.
-fn apply(surface: *Surface) void {
+/// caught up, else at the core's. A control whose thumb is being dragged
+/// gets nothing until the drag ends (`holdThumb`).
+pub fn apply(surface: *Surface) void {
     const s = &surface.scroll_bar;
+    if (s.kind == .floating and s.tracking != null) return;
+    const bar = barOf(surface) orelse return;
     var rows = s.rows;
     rows.offset = s.asked orelse rows.offset;
     const want = infoFor(rows);
@@ -267,10 +322,21 @@ fn apply(surface: *Surface) void {
     var mask = win32.SIF_RANGE | win32.SIF_PAGE | win32.SIF_DISABLENOSCROLL;
     if (s.tracking == null) mask |= win32.SIF_POS;
     const info: win32.SCROLLINFO = .{ .fMask = mask, .nMax = want.max, .nPage = want.page, .nPos = want.pos };
-    _ = win32.SetScrollInfo(surface.hwnd, win32.SB_VERT, &info, .TRUE);
+    _ = win32.SetScrollInfo(bar.hwnd, bar.which, &info, .TRUE);
     if (builtin.is_test) test_sets += 1;
     const pos = if (s.tracking == null) want.pos else if (s.set) |had| had.pos else 0;
     s.set = .{ .max = want.max, .page = want.page, .pos = pos };
+}
+
+/// The window `surface`'s bar is of, and which of its bars it is, for
+/// SetScrollInfo and GetScrollInfo; null without one, as before a floating
+/// one first shows.
+fn barOf(surface: *const Surface) ?struct { hwnd: win32.HWND, which: c_int } {
+    return switch (surface.scroll_bar.kind) {
+        .none => null,
+        .side => .{ .hwnd = surface.hwnd, .which = win32.SB_VERT },
+        .floating => .{ .hwnd = surface.overlays.floating_bar.hwnd orelse return null, .which = win32.SB_CTL },
+    };
 }
 
 /// WM_VSCROLL from `surface`'s bar, `wparam` its request: the viewport
@@ -296,7 +362,7 @@ fn apply(surface: *Surface) void {
 /// held, as the output moves it in a scrollback at its limit, which takes
 /// rows off the top, it would put the viewport back there. The bar's
 /// menu's SB_THUMBPOSITION (Scroll Here), and another program's, are
-/// taken. A terminal without the bar (`scrollbar = never`) takes none: it
+/// taken. A terminal without a bar (`scrollbar = never`) takes none: it
 /// has no bar to send one, and its window's scroll info is the last bar's,
 /// if it had one.
 ///
@@ -316,8 +382,8 @@ fn apply(surface: *Surface) void {
 /// to: a place past its last row is its last row.
 pub fn scrolled(surface: *Surface, wparam: win32.WPARAM) void {
     const s = &surface.scroll_bar;
-    // Without the bar, nothing of this window's sends it.
-    if (!s.on) return;
+    // Without a bar, nothing of this window's sends it.
+    if (s.kind == .none) return;
     const code: u16 = @truncate(wparam);
     switch (code) {
         win32.SB_ENDSCROLL => return endDrag(surface),
@@ -330,9 +396,10 @@ pub fn scrolled(surface: *Surface, wparam: win32.WPARAM) void {
         else => {},
     }
     const thumb: ?i32 = switch (code) {
-        win32.SB_THUMBTRACK, win32.SB_THUMBPOSITION => trackPos(surface.hwnd),
+        win32.SB_THUMBTRACK, win32.SB_THUMBPOSITION => trackPos(surface),
         else => null,
     };
+    if (s.kind == .floating and s.tracking != null) if (thumb) |at| holdThumb(surface, at);
     const at_end = if (s.tracking) |end| if (thumb) |at| at >= end else false else false;
     const from = s.asked orelse s.rows.offset;
     const row = rowFor(if (at_end) win32.SB_BOTTOM else code, s.rows, from, thumb) orelse return;
@@ -343,6 +410,20 @@ pub fn scrolled(surface: *Surface, wparam: win32.WPARAM) void {
     }
     s.asked = row;
     _ = SearchBar.perform(surface, .{ .scroll_to_row = if (row == lastRow(s.rows)) bottom_row else row });
+}
+
+/// The thumb of `surface`'s floating bar is held at `at`: the control's
+/// position goes with it. Windows draws a held thumb of a window's own bar
+/// under the pointer, and works its places out from the range at the press,
+/// whatever the bar is given; a control's it draws at the control's
+/// position whenever it paints it, and works out from the range the control
+/// has by then. So a control keeps its range until the drag ends (`apply`),
+/// or the thumb would jump away from the pointer as output comes, and the
+/// place under it would be another row's.
+fn holdThumb(surface: *Surface, at: i32) void {
+    const bar = barOf(surface) orelse return;
+    const info: win32.SCROLLINFO = .{ .fMask = win32.SIF_POS, .nPos = at };
+    _ = win32.SetScrollInfo(bar.hwnd, bar.which, &info, .FALSE);
 }
 
 /// The thumb is no longer dragged: the bar takes the row the viewport was
@@ -357,19 +438,20 @@ fn endDrag(surface: *Surface) void {
     const s = &surface.scroll_bar;
     s.tracking = null;
     s.set = null;
-    if (s.on) apply(surface);
+    apply(surface);
 }
 
-/// Where the thumb is, SCROLLINFO's 32-bit nTrackPos; null if Windows does
-/// not say.
-fn trackPos(hwnd: win32.HWND) ?i32 {
+/// Where the thumb of `surface`'s bar is, SCROLLINFO's 32-bit nTrackPos;
+/// null if Windows does not say.
+fn trackPos(surface: *const Surface) ?i32 {
+    const bar = barOf(surface) orelse return null;
     var info: win32.SCROLLINFO = .{ .fMask = win32.SIF_TRACKPOS };
-    if (!win32.GetScrollInfo(hwnd, win32.SB_VERT, &info).toBool()) return null;
+    if (!win32.GetScrollInfo(bar.hwnd, bar.which, &info).toBool()) return null;
     return info.nTrackPos;
 }
 
-/// Whether `msg` to a terminal runs one of the bar's loops in its
-/// DefWindowProcW (`loop`): WM_SYSCOMMAND's scroll commands, which
+/// Whether `msg` to a terminal runs one of the loops of the bar at its side
+/// in its DefWindowProcW (`loop`): WM_SYSCOMMAND's scroll commands, which
 /// DefWindowProcW sends for a press on the bar (WM_NCLBUTTONDOWN) and for
 /// a double click on it (WM_NCLBUTTONDBLCLK), and another program may
 /// send, and WM_CONTEXTMENU at a point on the bar, which a right click
@@ -402,13 +484,15 @@ fn onBar(hwnd: win32.HWND, lparam: win32.LPARAM) bool {
 pub var test_loop: if (builtin.is_test) ?*const fn (*Surface, win32.UINT, win32.WPARAM, win32.LPARAM) win32.LRESULT else void =
     if (builtin.is_test) null else {};
 
-/// DefWindowProcW for `msg`, which runs one of the bar's loops
-/// (`runsLoop`), and its answer. The loop dispatches every message posted
-/// meanwhile and returns to the terminal's handler when the button comes
-/// up or the menu closes, and the frame hears of none of it. So it is
-/// counted in `App.modal_loop_depth`, as the frame counts a size, move or
-/// menu loop, and the app keeps ticking while the thumb is held: the bar
-/// follows the output that keeps coming. It is counted in
+/// What Windows does for `msg` to `hwnd`, which runs one of the bar's
+/// loops, and its answer: the terminal's DefWindowProcW (`runsLoop`), or
+/// the control's own procedure, for a press on it or a right click. The
+/// loop dispatches every message posted meanwhile and returns to the
+/// handler it is called from when the button comes up or the menu closes,
+/// and the frame hears of none of it. So it is counted in
+/// `App.modal_loop_depth`, as the frame counts a size, move or menu loop,
+/// and the app keeps ticking while the thumb is held: the bar follows the
+/// output that keeps coming. It is counted in
 /// `App.terminal_loops` as well, so that a teardown posted meanwhile, the
 /// shell exiting or the window closed, waits until it has returned
 /// (`App.beginTerminalLoop`). While it runs the bar knows which loop it is
@@ -434,53 +518,65 @@ pub fn loop(
     s.in_loop = if (msg == win32.WM_CONTEXTMENU) .menu else .press;
     const result = result: {
         if (builtin.is_test) break :result if (test_loop) |run| run(surface, msg, wparam, lparam) else 0;
-        break :result win32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        break :result if (hwnd == surface.hwnd)
+            win32.DefWindowProcW(hwnd, msg, wparam, lparam)
+        else
+            FloatingBar.callControl(hwnd, msg, wparam, lparam);
     };
     s.in_loop = outer;
     app.modal_loop_depth -= 1;
     if (s.tracking != null) endDrag(surface);
+    if (s.kind == .floating and outer == null) FloatingBar.released(surface);
     log.debug("scroll bar loop ended ms={d} updates={d}", .{ win32.GetTickCount64() - start, s.updates -% updates });
     app.endTerminalLoop();
     return result;
 }
 
-/// Give `surface`'s window the bar the configuration asks for (`style`),
-/// or take it away, and give a new bar the core's rows. The client area
-/// changes by the bar's width, which reaches the core as WM_SIZE, so this
-/// runs from `App.run` (`App.Request.redecorate`), never inside the
+/// Give `surface`'s window the bar it is to have (`kindOf`), or take the
+/// one it has away, and give a new one at its side the core's rows and its
+/// theme; a floating one gets both as it shows. The client area changes by
+/// the width of the bar at the side, which reaches the core as WM_SIZE, so
+/// this runs from `App.run` (`App.Request.redecorate`), never inside the
 /// action or a core frame, as the frames' decorations change
 /// (`Window.applyDecorations`).
 pub fn restyle(surface: *Surface) void {
     const s = &surface.scroll_bar;
-    const want = surface.app.config.scrollbar == .system;
-    if (want == s.on) return;
+    const want = kindOf(surface.app);
+    const had = s.kind;
+    if (want == had) return;
+    if (had == .floating) FloatingBar.drop(surface);
+    s.kind = want;
+    s.set = null;
+    s.tracking = null;
+    if (want != .side and had != .side) return;
     const hwnd = surface.hwnd;
     const bit: isize = win32.WS_VSCROLL;
     const now = win32.GetWindowLongPtrW(hwnd, win32.GWL_STYLE);
-    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_STYLE, if (want) now | bit else now & ~bit);
-    s.on = want;
-    s.set = null;
-    s.tracking = null;
+    _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_STYLE, if (want == .side) now | bit else now & ~bit);
     const flags = win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOOWNERZORDER |
         win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED;
     _ = win32.SetWindowPos(hwnd, null, 0, 0, 0, 0, flags);
-    if (want) apply(surface);
+    if (want != .side) return;
+    apply(surface);
+    applyTheme(surface);
 }
 
-/// Give `surface`'s bar its terminal's mode (`Window.frameDark`), as GTK
-/// themes its scroll bars by its color scheme: under
-/// `window-theme = ghostty` that of the terminal's background, not of the
-/// caption's colour (`Window.dark_frame`). The
-/// "DarkMode_Explorer" theme class in a dark one, as the command palette's
-/// list takes it (`CommandPalette.applyListTheme`), and the system's own
-/// back in a light one. The class name is not documented: a Windows
-/// without it keeps the light bar. Only when the mode changes, as each
+/// Give `surface`'s bar, at its side, its terminal's mode
+/// (`Window.frameDark`), as GTK themes its scroll bars by its color scheme:
+/// under `window-theme = ghostty` that of the terminal's background, not of
+/// the caption's colour (`Window.dark_frame`). The "DarkMode_Explorer"
+/// theme class in a dark one, as the command palette's list takes it
+/// (`CommandPalette.applyListTheme`), and the system's own back in a light
+/// one. The class name is not documented: a Windows without it keeps the
+/// light bar. Only when the mode changes, as each
 /// call sends the window WM_THEMECHANGED. The bar's width stays: the
 /// client area keeps its size, which matters as the frame's theme follows
 /// a configuration a soft reload gives inside a core frame
-/// (`App.configChange`).
+/// (`App.configChange`). A floating one goes by its terminal's background
+/// (`FloatingBar.dress`).
 pub fn applyTheme(surface: *Surface) void {
     const s = &surface.scroll_bar;
+    if (s.kind != .side) return;
     const app = surface.app;
     const dark = Window.frameDark(&app.config, app.system_scheme, app.window_theme_override);
     if (dark == s.dark) return;

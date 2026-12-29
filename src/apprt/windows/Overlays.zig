@@ -65,6 +65,7 @@ const KeyState = @import("KeyState.zig");
 const UnfocusedSplit = @import("UnfocusedSplit.zig");
 const DragHandle = @import("DragHandle.zig");
 const DropPreview = @import("DropPreview.zig");
+const FloatingBar = @import("FloatingBar.zig");
 const AppNotice = @import("AppNotice.zig");
 const SystemColors = @import("SystemColors.zig");
 const messageFont = @import("TabBar.zig").messageFont;
@@ -75,6 +76,11 @@ const CommandPalette = @import("CommandPalette.zig");
 const RECT = win32.RECT;
 const L = win32.L;
 const log = std.log.scoped(.win32);
+
+/// The terminal's floating scroll bar, a control of Windows' under them
+/// all (FloatingBar.zig): not one of `stack`, it is given its place and
+/// goes with them.
+floating_bar: FloatingBar = .{},
 
 /// The read-only badge, made the first time the terminal is made
 /// read-only (`ReadOnly.set`).
@@ -185,6 +191,7 @@ const text_format = win32.DT_SINGLELINE | win32.DT_NOPREFIX;
 /// Hide the windows, as when their terminal is hidden; what they show
 /// stays.
 pub fn hideWindows(self: *Overlays) void {
+    self.floating_bar.hide();
     inline for (stack) |name| hide(&@field(self, name));
 }
 
@@ -205,6 +212,7 @@ pub fn hideWindow(hwnd: ?win32.HWND) void {
 /// Destroy the windows, for a terminal leaving its window
 /// (`Surface.destroy`) or never put in one (`Surface.discard`).
 pub fn destroy(self: *const Overlays) void {
+    if (self.floating_bar.hwnd) |hwnd| _ = win32.DestroyWindow(hwnd);
     inline for (stack) |name| {
         if (@field(self, name).hwnd) |hwnd| _ = win32.DestroyWindow(hwnd);
     }
@@ -216,6 +224,8 @@ pub fn destroy(self: *const Overlays) void {
 /// to its children in an order of its own, so each window loses its
 /// back-pointer, as the search bar's does, and goes with its frame.
 pub fn deinit(self: *Overlays, alloc: std.mem.Allocator) void {
+    if (self.floating_bar.hwnd) |hwnd| _ = win32.SetWindowLongPtrW(hwnd, win32.GWLP_USERDATA, 0);
+    self.floating_bar.hwnd = null;
     inline for (stack) |name| {
         const o = &@field(self, name);
         if (o.hwnd) |hwnd| _ = win32.SetWindowLongPtrW(hwnd, win32.GWLP_USERDATA, 0);
@@ -241,8 +251,10 @@ pub fn chromeAgain(self: *const Overlays, window: *const Window) void {
     }
 }
 
-/// Draw them again: the theme changed.
+/// Draw them again: the theme or the terminal's background changed, which
+/// the floating scroll bar takes its own theme from.
 pub fn invalidate(self: *const Overlays) void {
+    if (self.floating_bar.hwnd) |hwnd| if (surfaceOf(hwnd)) |surface| FloatingBar.dress(surface);
     inline for (stack) |name| {
         if (@field(self, name).hwnd) |hwnd| _ = win32.InvalidateRect(hwnd, null, .FALSE);
     }
@@ -363,10 +375,11 @@ fn allSquare(app: *App, err: ?win32.Win32Error) void {
 }
 
 /// Place `surface`'s overlays over its terminal, each where its own file
-/// says (`placeIn`), the first that shows just above the terminal and
-/// each other one just above the one under it in `stack`; or hide those
-/// with nothing to show, and all of them while the terminal is hidden (a
-/// hidden tab, a zoom). Overlays whose terminal moved to another frame
+/// says (`placeIn`), the first that shows just above the terminal, or its
+/// floating scroll bar (`FloatingBar.place`), and each other one just above
+/// the one under it in `stack`; or hide those with nothing to show, and all
+/// of them while the terminal is hidden (a hidden tab, a zoom). Overlays
+/// whose terminal moved to another frame
 /// (`Window.moveTabTo`) go there first; one that cannot is destroyed and
 /// logged. The link preview, made only with its terminal, is not made
 /// again, so the terminal shows no more previews; the key-state
@@ -378,7 +391,8 @@ fn allSquare(app: *App, err: ?win32.Win32Error) void {
 /// time the renderer is unhealthy (`RendererHealth.set`), the resize
 /// overlay at its terminal's next change of size
 /// (`ResizeOverlay.resized`), the dim of an unfocused split the next
-/// time it is placed (`UnfocusedSplit.sync`, from here), the drag handle
+/// time it is placed (`UnfocusedSplit.sync`, from here), the floating
+/// scroll bar as it next shows (`FloatingBar.place`), the drag handle
 /// the next time the pointer is over the terminal's top
 /// (`DragHandle.pointerAt`), and the drop preview the next time a drag
 /// is over the terminal (`DropPreview.set`), and the notice at the next
@@ -399,13 +413,14 @@ pub fn place(surface: *Surface) void {
     // Whether it has a handle changes with its tab's splits and the
     // configuration, each of which places it again.
     DragHandle.sync(surface, &surface.app.config);
+    if (self.floating_bar.hwnd) |hwnd| reparent(hwnd, window, "floating_bar");
     inline for (stack) |name| {
         if (@field(self, name).hwnd) |hwnd| reparent(hwnd, window, name);
     }
     const pane = paneRect(surface) orelse return self.hideWindows();
     const size: Size = .{ .width = pane.right - pane.left, .height = pane.bottom - pane.top };
     const dpi = Window.dpiOf(surface.app, window.hwnd);
-    var under = surface.hwnd;
+    var under = FloatingBar.place(surface, pane) orelse surface.hwnd;
     inline for (stack) |name| {
         const o = &@field(self, name);
         if (o.hwnd) |hwnd| {
@@ -456,9 +471,9 @@ fn reparent(hwnd: win32.HWND, window: *const Window, comptime name: []const u8) 
 }
 
 /// `surface`'s client area in its frame's client coordinates, which leaves
-/// out its scroll bar (`ScrollBar`); null while the terminal is hidden: a
-/// hidden tab's terminals are hidden (`Window.selectTab`), and so is one a
-/// zoom hides (`Window.layout`).
+/// out a scroll bar at its side (`ScrollBar`); null while the terminal is
+/// hidden: a hidden tab's terminals are hidden (`Window.selectTab`), and so
+/// is one a zoom hides (`Window.layout`).
 pub fn paneRect(surface: *const Surface) ?RECT {
     if (!SearchBar.visibleStyle(surface.hwnd)) return null;
     var client: RECT = undefined;
@@ -473,7 +488,7 @@ pub fn paneRect(surface: *const Surface) ?RECT {
 /// `under`. Whether it was moved, sized, shown or put back in its place
 /// in the Z order, and so is to be drawn again; nothing is done for one
 /// already there.
-fn put(window: *const Window, hwnd: win32.HWND, under: win32.HWND, at: RECT) bool {
+pub fn put(window: *const Window, hwnd: win32.HWND, under: win32.HWND, at: RECT) bool {
     const above = win32.GetWindow(under, win32.GW_HWNDPREV);
     var now: RECT = undefined;
     const in_place = SearchBar.visibleStyle(hwnd) and above == hwnd and

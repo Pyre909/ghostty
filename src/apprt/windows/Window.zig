@@ -41,6 +41,7 @@ const SystemColors = @import("SystemColors.zig");
 const Overlays = @import("Overlays.zig");
 const Dividers = @import("Dividers.zig");
 const ScrollBar = @import("ScrollBar.zig");
+const FloatingBar = @import("FloatingBar.zig");
 const TitleDialog = @import("TitleDialog.zig");
 const ClipboardDialog = @import("ClipboardDialog.zig");
 const Transparency = @import("Transparency.zig");
@@ -2863,6 +2864,13 @@ fn handleMessage(
         // as well.
         win32.WM_CAPTURECHANGED => Dividers.captureLost(self),
 
+        // From a terminal's floating scroll bar, a child of the frame,
+        // which lParam names (`FloatingBar`).
+        win32.WM_VSCROLL => if (FloatingBar.surfaceOf(self, lparam)) |surface| {
+            ScrollBar.scrolled(surface, wparam);
+            return 0;
+        },
+
         // Erased by WM_PAINT below, all of it at once.
         win32.WM_ERASEBKGND => return 1,
 
@@ -5278,8 +5286,8 @@ fn frameAgain(self: *Window) void {
     self.refitMaximized(flags);
 }
 
-/// Give each terminal of every tab the scroll bar the configuration asks
-/// for (`ScrollBar.restyle`). Their client areas change, so this never runs
+/// Give each terminal of every tab the scroll bar it is to have
+/// (`ScrollBar.restyle`). Their client areas change, so this never runs
 /// inside a core frame (`App.requests`), as `applyDecorations`.
 pub fn applyScrollBars(self: *Window) void {
     for (self.tabs.items) |t| {
@@ -6554,7 +6562,7 @@ test "win32: a terminal's least is a cell and its padding, at its font's DPI" {
     Bar.app.bar_metric = .{ .dpi_of = &Bar.dpi, .metric_for = &Bar.metric };
     s.a.app = &Bar.app;
     s.a.hwnd = @ptrFromInt(0x1000);
-    s.a.scroll_bar.on = true;
+    s.a.scroll_bar.kind = .side;
     core.size.cell.width = 10;
     try std.testing.expectEqual(10 + 25, leastExtent(&s.a, true));
     try std.testing.expectEqual(39, leastExtent(&s.a, false));

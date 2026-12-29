@@ -250,6 +250,8 @@ pub const WM_ERASEBKGND: UINT = 0x0014;
 pub const WM_ENDSESSION: UINT = 0x0016;
 /// Sent to top-level windows once a colour GetSysColor gives has changed.
 pub const WM_SYSCOLORCHANGE: UINT = 0x0015;
+/// https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-themechanged
+pub const WM_THEMECHANGED: UINT = 0x031A;
 /// Sent to top-level windows, never to message-only ones.
 pub const WM_SETTINGCHANGE: UINT = 0x001A;
 pub const WM_SETCURSOR: UINT = 0x0020;
@@ -428,6 +430,7 @@ pub const SC_KEYMENU: WPARAM = 0xF100;
 pub const SC_RESTORE: WPARAM = 0xF120;
 
 // Virtual-key codes.
+pub const VK_LBUTTON: WPARAM = 0x01;
 pub const VK_SPACE: WPARAM = 0x20;
 pub const VK_PROCESSKEY: WPARAM = 0xE5;
 pub const VK_PACKET: WPARAM = 0xE7;
@@ -1606,6 +1609,8 @@ pub extern "gdi32" fn BitBlt(
 ) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getpixel
 pub extern "gdi32" fn GetPixel(hdc: HDC, x: c_int, y: c_int) callconv(.winapi) COLORREF;
+/// What GetPixel returns outside of the bitmap.
+pub const CLR_INVALID: COLORREF = 0xFFFFFFFF;
 pub const TRANSPARENT: c_int = 1;
 pub const OPAQUE: c_int = 2;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setbkmode
@@ -2130,6 +2135,12 @@ pub extern "uxtheme" fn OpenThemeData(hwnd: ?HWND, classes: LPCWSTR) callconv(.w
 pub extern "uxtheme" fn CloseThemeData(theme: HTHEME) callconv(.winapi) HRESULT;
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-getthemecolor
 pub extern "uxtheme" fn GetThemeColor(theme: HTHEME, part: c_int, state: c_int, prop: c_int, color: *COLORREF) callconv(.winapi) HRESULT;
+/// A vertical scroll bar's track below its thumb, with no pointer on it
+/// (vssym32.h).
+pub const SBP_LOWERTRACKVERT: c_int = 7;
+pub const SCRBS_NORMAL: c_int = 1;
+/// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-drawthemebackground
+pub extern "uxtheme" fn DrawThemeBackground(theme: HTHEME, hdc: HDC, part: c_int, state: c_int, rect: *const RECT, clip: ?*const RECT) callconv(.winapi) HRESULT;
 
 // Buffered painting: GDI drawn into a 32-bit buffer whose alpha can be
 // set before it is copied to the window, as GDI alone writes alpha 0
@@ -2642,7 +2653,8 @@ pub const WM_PRINTCLIENT: UINT = 0x0318;
 pub const PRF_CLIENT: LPARAM = 0x0004;
 
 // A terminal's scroll bar (ScrollBar.zig): the window's own vertical scroll
-// bar, WS_VSCROLL, and the loops DefWindowProcW runs for it.
+// bar, WS_VSCROLL, and the loops DefWindowProcW runs for it; or a scroll bar
+// control over it (FloatingBar.zig).
 
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-scrollinfo
 pub const SCROLLINFO = extern struct {
@@ -2665,6 +2677,11 @@ pub const SIF_TRACKPOS: UINT = 0x0010;
 pub const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
 /// The window's own vertical scroll bar.
 pub const SB_VERT: c_int = 1;
+/// The window is a scroll bar control.
+pub const SB_CTL: c_int = 2;
+/// A scroll bar control's style: a vertical one.
+/// https://learn.microsoft.com/en-us/windows/win32/controls/scroll-bar-control-styles
+pub const SBS_VERT: DWORD = 0x0001;
 /// WM_VSCROLL's request, the low word of wParam.
 /// https://learn.microsoft.com/en-us/windows/win32/controls/wm-vscroll
 pub const SB_LINEUP: u16 = 0;

@@ -72,6 +72,7 @@ const Thumbnails = @import("Thumbnails.zig");
 const Mica = @import("Mica.zig");
 const ScrollBar = @import("ScrollBar.zig");
 const ScrollBarSetting = @import("ScrollBarSetting.zig");
+const FloatingBar = @import("FloatingBar.zig");
 const overlay_keys = @import("overlay_keys.zig");
 const input_pane = @import("input_pane.zig");
 const toast = @import("toast.zig");
@@ -191,7 +192,7 @@ pub const App = struct {
     scroll_bars: ScrollBarSetting,
 
     /// GetDpiForWindow and GetSystemMetricsForDpi, for a terminal's scroll
-    /// bar width at its window's real DPI (`ScrollBar.width`). A pointer of
+    /// bar width at its window's real DPI (`ScrollBar.barWidth`). A pointer of
     /// its own, not `get_dpi_for_window`, which tests stand in for.
     bar_metric: ScrollBar.Metric,
 
@@ -2654,6 +2655,9 @@ pub const App = struct {
             }
             window.invalidateControls();
         }
+        // The terminals' scroll bars are at their side under a contrast
+        // theme (`ScrollBar.kindOf`).
+        if (what.contrast) self.redecorate();
     }
 
     /// Every open inspector's title bar follows the terminals' mode
@@ -7362,7 +7366,7 @@ fn testPane(app: *App, window: *Window) !*Surface {
         0,
         L(surface_class_name),
         null,
-        win32.WS_CHILD | ScrollBar.style(&app.config),
+        win32.WS_CHILD | ScrollBar.style(app),
         0,
         0,
         200,
@@ -7511,6 +7515,8 @@ test "win32: a window's terminal fills it, and both are freed once" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -7980,6 +7986,8 @@ test "win32: resize_split goes as far as a terminal's least, and back from where
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -8032,6 +8040,8 @@ test "win32: resize_split of a split under a held one starts where its line show
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -8318,6 +8328,8 @@ test "win32: a new window shows at window-position-x and window-position-y" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -21647,6 +21659,8 @@ test "win32: resize_window waits for run and resizes the window of a lone termin
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -21738,6 +21752,8 @@ test "win32: reset_window_size waits for run and gives the window a new one's si
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -27644,6 +27660,8 @@ test "win32: window-theme = ghostty gives the caption the configured colours" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -37732,6 +37750,8 @@ test "win32: toggle_command_palette opens the command palette over its window, a
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43386,6 +43406,8 @@ test "win32: scrollbar gives a terminal's bar the core's rows, and skips an upda
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43449,6 +43471,8 @@ test "win32: while its thumb is dragged the bar keeps its place, and takes the c
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43530,6 +43554,8 @@ test "win32: a press on the thumb that does not move it asks for no row at its r
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43595,6 +43621,8 @@ test "win32: a drag of the thumb back to its end follows the output, however far
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43695,6 +43723,8 @@ test "win32: every step to the bar's last row asks past the core's last, which t
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43793,6 +43823,8 @@ test "win32: a drag through a cleared scrollback ends with the bar where the cor
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43839,6 +43871,8 @@ test "win32: the bar's requests scroll the terminal to their row, once each" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43935,6 +43969,8 @@ test "win32: scrollbar = never makes terminals without a bar, and its action is 
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     app.config.scrollbar = .never;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
@@ -43976,6 +44012,8 @@ test "win32: a new configuration's scrollbar gives the terminals their bar, or t
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44032,6 +44070,8 @@ test "win32: beside a divider a terminal's scroll bar keeps its pixels" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44100,6 +44140,8 @@ test "win32: a terminal's least width counts its scroll bar beside the cell" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44362,6 +44404,8 @@ test "win32: a press on the scroll bar runs its loop counted, and a teardown pos
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44460,6 +44504,8 @@ test "win32: a terminal's overlays, its search bar and the command palette stay 
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44544,6 +44590,8 @@ test "win32: a terminal's scroll bar takes its frame's dark or light theme" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
+    // Windows' "Always show scrollbars" is on: the bar at the side.
+    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44575,6 +44623,683 @@ test "win32: a terminal's scroll bar takes its frame's dark or light theme" {
         }
         try std.testing.expectEqual(widths, try testWidths(window, a));
     }
+}
+
+/// For tests: a floating scroll bar's surroundings (FloatingBar.zig): its
+/// time, the pointer's place and what is under it, the layering the test
+/// runner has none of, and a track's colour for each theme.
+const TestFloat = struct {
+    const dark_track: win32.COLORREF = 0x171717;
+    const light_track: win32.COLORREF = 0xF0F0F0;
+
+    /// The window under the pointer.
+    var under: ?win32.HWND = null;
+    /// No theme says its track's colour.
+    var no_theme = false;
+
+    fn start() void {
+        TestClear.start(0);
+        under = null;
+        no_theme = false;
+        FloatingBar.cannot_float = false;
+        FloatingBar.test_track = &track;
+        FloatingBar.Timer.test_now = 1000;
+        Dividers.test_cursor_pos = .{ .x = 0, .y = 0 };
+        DragHandle.test_window_at = &windowAt;
+    }
+
+    fn stop() void {
+        TestClear.stop();
+        FloatingBar.cannot_float = false;
+        FloatingBar.test_track = null;
+        FloatingBar.Timer.test_now = null;
+        FloatingBar.Timer.test_fails = false;
+        Dividers.test_cursor_pos = null;
+        DragHandle.test_window_at = null;
+    }
+
+    fn track(dark: bool) ?win32.COLORREF {
+        if (no_theme) return null;
+        return if (dark) dark_track else light_track;
+    }
+
+    fn windowAt(_: win32.POINT) ?win32.HWND {
+        return under;
+    }
+
+    /// `ms` later, `surface`'s timer fires, if it runs.
+    fn after(surface: *Surface, ms: u64) void {
+        FloatingBar.Timer.test_now.? += ms;
+        if (surface.overlays.floating_bar.timer.hides_at == 0) return;
+        _ = win32.SendMessageW(surface.hwnd, win32.WM_TIMER, FloatingBar.timer_id, 0);
+    }
+
+    /// The pointer moves to `x`, `y` in `hwnd`'s client area, with
+    /// `buttons` down: what is under it, and its WM_MOUSEMOVE.
+    fn point(hwnd: win32.HWND, x: i32, y: i32, buttons: win32.WPARAM) void {
+        var at: win32.POINT = .{ .x = x, .y = y };
+        _ = win32.ClientToScreen(hwnd, &at);
+        Dividers.test_cursor_pos = at;
+        under = hwnd;
+        _ = win32.SendMessageW(hwnd, win32.WM_MOUSEMOVE, buttons, testPoint(x, y));
+    }
+
+    /// The control of `surface`'s bar holds the range from 0 to `max`, a
+    /// page of `page`, at `pos`.
+    fn expectRows(surface: *const Surface, max: c_int, page: c_uint, pos: c_int) !void {
+        var info: win32.SCROLLINFO = .{ .fMask = win32.SIF_ALL };
+        const hwnd = surface.overlays.floating_bar.hwnd orelse return error.TestUnexpectedResult;
+        if (!win32.GetScrollInfo(hwnd, win32.SB_CTL, &info).toBool()) return error.TestUnexpectedResult;
+        try std.testing.expectEqual(0, info.nMin);
+        try std.testing.expectEqual(max, info.nMax);
+        try std.testing.expectEqual(page, info.nPage);
+        try std.testing.expectEqual(pos, info.nPos);
+    }
+
+    /// `surface`'s bar looks as `look`: its window hidden, or shown with
+    /// its track's colour taken away for the thumb alone.
+    fn expectLook(surface: *const Surface, look: FloatingBar.Look) !void {
+        const bar = &surface.overlays.floating_bar;
+        try std.testing.expectEqual(look, bar.shown);
+        const hwnd = bar.hwnd orelse return std.testing.expectEqual(FloatingBar.Look.hidden, look);
+        try std.testing.expectEqual(look != .hidden, shown(hwnd));
+        if (look == .hidden) return;
+        try std.testing.expectEqual(hwnd, TestClear.key_of);
+        try std.testing.expectEqual(if (look == .thumb) bar.key else null, TestClear.key);
+    }
+};
+
+test "win32: a floating scroll bar shows its thumb as the viewport moves, over the terminal's right edge" {
+    // Windows' own setting as it is unless changed: the bar takes none of
+    // the terminal's width, and is not there until the viewport moves. Then
+    // it holds the core's rows, over the terminal's last columns, just
+    // above the terminal and under its overlays, for two seconds from the
+    // last move. Output that takes a viewport at the bottom along shows
+    // nothing, nor do rows that all fit.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    try std.testing.expect(!testHasBar(a));
+    try std.testing.expectEqual(0, ScrollBar.width(a));
+    const widths = try testWidths(window, a);
+    try std.testing.expectEqual(widths[0], widths[1]);
+    try std.testing.expect(try testReadOnly(&app, a, .on));
+
+    // The first rows, and output, with the viewport at the bottom.
+    for ([_][3]usize{ .{ 50, 0, 50 }, .{ 60, 10, 50 }, .{ 1000, 950, 50 } }) |r| {
+        try std.testing.expect(try testRows(&app, a, r[0], r[1], r[2]));
+        try TestFloat.expectLook(a, .hidden);
+        try std.testing.expectEqual(null, a.overlays.floating_bar.hwnd);
+    }
+
+    // Up from there.
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    try TestFloat.expectLook(a, .thumb);
+    try TestFloat.expectRows(a, 999, 50, 900);
+    const bar = a.overlays.floating_bar.hwnd.?;
+    const pane = try paneClient(window, a);
+    const wide = ScrollBar.barWidth(a);
+    try std.testing.expect(wide > 0);
+    try std.testing.expectEqual(
+        win32.RECT{ .left = pane.right - wide, .top = pane.top, .right = pane.right, .bottom = pane.bottom },
+        try childRect(window, bar),
+    );
+    try std.testing.expectEqual(bar, win32.GetWindow(a.hwnd, win32.GW_HWNDPREV));
+    try std.testing.expectEqual(a.overlays.readonly.hwnd, win32.GetWindow(bar, win32.GW_HWNDPREV));
+    try std.testing.expect(TestClear.isLayered(bar));
+    try std.testing.expectEqual(widths, try testWidths(window, a));
+
+    // Two seconds from the last move, with one timer for both.
+    TestFloat.after(a, 1500);
+    try std.testing.expect(try testRows(&app, a, 1000, 880, 50));
+    try TestFloat.expectRows(a, 999, 50, 880);
+    TestFloat.after(a, 1999);
+    try TestFloat.expectLook(a, .thumb);
+    TestFloat.after(a, 1);
+    try TestFloat.expectLook(a, .hidden);
+    try std.testing.expectEqual(0, a.overlays.floating_bar.timer.hides_at);
+
+    // Output while it is scrolled up moves no viewport.
+    try std.testing.expect(try testRows(&app, a, 1100, 880, 50));
+    try TestFloat.expectLook(a, .hidden);
+    // Back to the bottom is a move; the same control shows it.
+    try std.testing.expect(try testRows(&app, a, 1100, 1050, 50));
+    try TestFloat.expectLook(a, .thumb);
+    try TestFloat.expectRows(a, 1099, 50, 1050);
+    try std.testing.expectEqual(bar, a.overlays.floating_bar.hwnd.?);
+    // The screen cleared with its scrollback: at once.
+    try std.testing.expect(try testRows(&app, a, 50, 0, 50));
+    try TestFloat.expectLook(a, .hidden);
+
+    // With no timer to hide it, it does not show.
+    FloatingBar.Timer.test_fails = true;
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    try TestFloat.expectLook(a, .hidden);
+}
+
+test "win32: a floating scroll bar is whole while the pointer is at it, and goes for a key" {
+    // The strip the whole bar takes, along the terminal's right edge: a
+    // pointer that stays there makes it whole, one on its thumb at once,
+    // and one gone for half a second leaves the thumb. Not in the middle
+    // of a selection, which comes there with a button down, nor for a
+    // pointer that has not moved, which Windows sends a move for as a
+    // window comes or goes under it. A key pressed in the terminal puts a
+    // whole bar away, but not a modifier's.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    const client = try clientRect(a.hwnd);
+    const wide = ScrollBar.barWidth(a);
+    const bar = &a.overlays.floating_bar;
+
+    // Nothing to scroll: nothing to show.
+    try std.testing.expect(try testRows(&app, a, 50, 0, 50));
+    TestFloat.point(a.hwnd, client.right - 2, 40, 0);
+    TestFloat.after(a, 400);
+    try TestFloat.expectLook(a, .hidden);
+    try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+
+    // Beside the strip, and on it with a button down.
+    TestFloat.point(a.hwnd, client.right - wide - 1, 40, 0);
+    TestFloat.point(a.hwnd, client.right - 3, 40, win32.MK_LBUTTON);
+    try std.testing.expectEqual(0, bar.timer.hides_at);
+
+    FloatingBar.test_looks = 0;
+    TestFloat.point(a.hwnd, client.right - wide, 40, 0);
+    TestFloat.after(a, 399);
+    try TestFloat.expectLook(a, .hidden);
+    try std.testing.expectEqual(0, FloatingBar.test_looks);
+    TestFloat.after(a, 1);
+    try TestFloat.expectLook(a, .whole);
+    try TestFloat.expectRows(a, 999, 50, 950);
+    // The pointer rests: Windows is asked to look where it is.
+    try std.testing.expectEqual(1, FloatingBar.test_looks);
+    // As the bar shows under it the pointer is on the bar: it stays, for
+    // as long as the pointer does.
+    TestFloat.under = bar.hwnd.?;
+    for (0..20) |_| TestFloat.after(a, 200);
+    try TestFloat.expectLook(a, .whole);
+    // On another window, which no message says: the poll finds it.
+    TestFloat.under = window.hwnd;
+    TestFloat.after(a, 200);
+    TestFloat.after(a, 499);
+    try TestFloat.expectLook(a, .whole);
+    TestFloat.after(a, 1);
+    try TestFloat.expectLook(a, .thumb);
+    try std.testing.expectEqual(1, FloatingBar.test_looks);
+    TestFloat.after(a, 2000);
+    try TestFloat.expectLook(a, .hidden);
+
+    // Back from there to the very place it was at: it has moved.
+    TestFloat.point(a.hwnd, client.right - wide, 40, 0);
+    TestFloat.after(a, 400);
+    try TestFloat.expectLook(a, .whole);
+    TestFloat.under = window.hwnd;
+    for ([_]u64{ 200, 500, 2000 }) |ms| TestFloat.after(a, ms);
+    try TestFloat.expectLook(a, .hidden);
+
+    // On the thumb: at once. A move Windows sends for a pointer that
+    // rests is none.
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    try TestFloat.expectLook(a, .thumb);
+    TestFloat.point(bar.hwnd.?, 5, 40, 0);
+    try TestFloat.expectLook(a, .whole);
+    _ = win32.SendMessageW(a.hwnd, win32.WM_KEYDOWN, @intCast(win32.VK_SHIFT), 0);
+    try TestFloat.expectLook(a, .whole);
+    _ = win32.SendMessageW(a.hwnd, win32.WM_KEYDOWN, 'A', 0);
+    try TestFloat.expectLook(a, .hidden);
+    var rests: win32.POINT = Dividers.test_cursor_pos.?;
+    try std.testing.expect(win32.ScreenToClient(a.hwnd, &rests).toBool());
+    TestFloat.point(a.hwnd, rests.x, rests.y, 0);
+    TestFloat.after(a, 1000);
+    try TestFloat.expectLook(a, .hidden);
+    TestFloat.point(a.hwnd, rests.x, rests.y + 1, 0);
+    TestFloat.after(a, 400);
+    try TestFloat.expectLook(a, .whole);
+
+    // The wheel over the bar is the terminal's: the control passes it on.
+    TestWheels.watch(a);
+    for ([_]win32.UINT{ win32.WM_MOUSEWHEEL, win32.WM_MOUSEHWHEEL }) |msg| {
+        TestWheels.len = 0;
+        try testWheelAt(bar.hwnd.?, window, msg, client.right - 2, 40);
+        try TestWheels.expect(msg, &.{a});
+    }
+
+    // Its timer lost: it goes, as nothing would take it away.
+    FloatingBar.Timer.test_fails = true;
+    TestFloat.point(a.hwnd, 10, 40, 0);
+    TestFloat.after(a, 200);
+    try TestFloat.expectLook(a, .hidden);
+}
+
+test "win32: what is done on a floating scroll bar moves its terminal's viewport, in a counted loop" {
+    // The control tells its parent, the frame, which row to go to, naming
+    // itself: the frame's WM_VSCROLL is that terminal's, whichever of its
+    // terminals has the focus, and one that names no bar of the frame's is
+    // nobody's. A press and a right click on it run its loops, counted as
+    // the bar at the side's are, in which its look is left alone.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+    SearchBar.test_perform = &PaletteSeen.seen;
+    defer SearchBar.test_perform = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 600, 300);
+    const a = try testPane(&app, window);
+    const b = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, b });
+    window.tab().focused = a;
+    window.relayout();
+    for ([_]*Surface{ a, b }) |pane| {
+        try std.testing.expect(try testRows(&app, pane, 1000, 950, 50));
+        try std.testing.expect(try testRows(&app, pane, 1000, 500, 50));
+        try TestFloat.expectLook(pane, .thumb);
+    }
+    const bar = b.overlays.floating_bar.hwnd.?;
+    const lparam: win32.LPARAM = @bitCast(@intFromPtr(bar));
+    _ = PaletteSeen.take();
+    _ = win32.SendMessageW(window.hwnd, win32.WM_VSCROLL, win32.SB_LINEDOWN, lparam);
+    try std.testing.expectEqualStrings("scroll_to_row:501;", PaletteSeen.take());
+    try std.testing.expect(PaletteSeen.on == b);
+    _ = win32.SendMessageW(window.hwnd, win32.WM_VSCROLL, win32.SB_TOP, @bitCast(@intFromPtr(a.overlays.floating_bar.hwnd.?)));
+    try std.testing.expectEqualStrings("scroll_to_row:0;", PaletteSeen.take());
+    try std.testing.expect(PaletteSeen.on == a);
+    for ([_]win32.LPARAM{ 0, @bitCast(@intFromPtr(a.hwnd)), 0x7FFF0 }) |other| {
+        _ = win32.SendMessageW(window.hwnd, win32.WM_VSCROLL, win32.SB_LINEDOWN, other);
+    }
+    try std.testing.expectEqualStrings("", PaletteSeen.take());
+
+    ScrollBar.test_loop = &FloatLoop.run;
+    defer ScrollBar.test_loop = null;
+    for ([_]win32.UINT{ win32.WM_LBUTTONDOWN, win32.WM_LBUTTONDBLCLK, win32.WM_CONTEXTMENU }) |msg| {
+        FloatLoop.calls = 0;
+        FloatLoop.app = &app;
+        FloatLoop.surface = b;
+        TestFloat.under = bar;
+        _ = win32.SendMessageW(bar, msg, 0, testPoint(5, 40));
+        try std.testing.expectEqual(1, FloatLoop.calls);
+        try std.testing.expectEqual(1, FloatLoop.depth);
+        try std.testing.expectEqual(1, FloatLoop.loops);
+        // Whole from the press on, though the rows went as it was held and
+        // its timer came: put right as it ends.
+        try std.testing.expectEqual(FloatingBar.Look.whole, FloatLoop.held);
+        try TestFloat.expectLook(b, .hidden);
+        try std.testing.expectEqual(0, app.modal_loop_depth);
+        try std.testing.expectEqual(0, app.terminal_loops);
+        try std.testing.expect(try testRows(&app, b, 1000, 950, 50));
+        try std.testing.expect(try testRows(&app, b, 1000, 500, 50));
+        try TestFloat.expectLook(b, .thumb);
+    }
+}
+
+/// For tests: a loop of a floating scroll bar's (`ScrollBar.test_loop`),
+/// in which the terminal loses its scrollback, the pointer goes and the
+/// timer comes.
+const FloatLoop = struct {
+    var calls: usize = 0;
+    var app: *App = undefined;
+    var surface: *Surface = undefined;
+    var depth: u32 = 0;
+    var loops: u32 = 0;
+    var held: FloatingBar.Look = .hidden;
+
+    fn run(s: *Surface, _: win32.UINT, _: win32.WPARAM, _: win32.LPARAM) win32.LRESULT {
+        calls += 1;
+        depth = app.modal_loop_depth;
+        loops = app.terminal_loops;
+        std.debug.assert(s == surface);
+        _ = testRows(app, s, 50, 0, 50) catch return 0;
+        TestFloat.under = null;
+        for (0..5) |_| TestFloat.after(s, 1000);
+        held = s.overlays.floating_bar.shown;
+        return 0;
+    }
+};
+
+test "win32: a floating scroll bar's held thumb stays under the pointer as output comes" {
+    // Windows draws a held thumb of a control's at the control's position,
+    // and works its places out from the range the control has: so while it
+    // is held the position goes with it, and the range stays the one it was
+    // pressed in, though each row asked for brings 1000 more. Here the
+    // control runs its own loop, on moves posted to it.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+    SearchBar.test_perform = &FloatDrag.perform;
+    defer SearchBar.test_perform = null;
+    ScrollBar.test_loop = &FloatDrag.run;
+    defer ScrollBar.test_loop = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 600);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+    // The thumb in the middle of its track, wherever Windows draws it.
+    try std.testing.expect(try testRows(&app, a, 1000, 475, 50));
+    const bar = a.overlays.floating_bar.hwnd.?;
+    const client = try clientRect(bar);
+    const x = @divTrunc(client.right, 2);
+    const middle = @divTrunc(client.bottom, 2);
+    TestFloat.point(bar, x, middle, 0);
+    try TestFloat.expectLook(a, .whole);
+    try TestFloat.expectRows(a, 999, 50, 475);
+
+    // Up to a quarter, back to the middle, and to the end of the track.
+    FloatDrag.bar = bar;
+    FloatDrag.total = 1000;
+    FloatDrag.len = 0;
+    const end = client.bottom - client.right;
+    for ([_]i32{ @divTrunc(middle, 2), middle, end }) |y| {
+        try std.testing.expect(win32.PostMessageW(bar, win32.WM_MOUSEMOVE, win32.MK_LBUTTON, testPoint(x, y)).toBool());
+    }
+    try std.testing.expect(win32.PostMessageW(bar, win32.WM_LBUTTONUP, 0, testPoint(x, end)).toBool());
+    try FloatDrag.button(0x80);
+    defer FloatDrag.button(0) catch {};
+    _ = RealLoop.send(bar, win32.WM_LBUTTONDOWN, win32.MK_LBUTTON, testPoint(x, middle));
+    try std.testing.expect(!RealLoop.ran);
+
+    try std.testing.expectEqual(3, FloatDrag.len);
+    const asked = FloatDrag.asked;
+    try std.testing.expect(asked[0] > 0 and asked[0] < 400);
+    try std.testing.expect(asked[1] > 400 and asked[1] < 550);
+    try std.testing.expect(asked[2] > FloatDrag.total);
+    for (FloatDrag.held[0..3], [_]usize{ asked[0], asked[1], 950 }) |held, row| {
+        try std.testing.expectEqual(999, held.nMax);
+        try std.testing.expectEqual(50, held.nPage);
+        try std.testing.expectEqual(row, @as(usize, @intCast(held.nPos)));
+    }
+    // Let go: the rows there are by now.
+    try TestFloat.expectRows(a, 3999, 50, 3950);
+}
+
+/// For tests: a drag of a floating scroll bar's thumb in the control's own
+/// loop (`ScrollBar.test_loop`), each row asked for (`SearchBar.test_perform`)
+/// reported back with 1000 rows more, and what the control holds then.
+const FloatDrag = struct {
+    var bar: win32.HWND = undefined;
+    var total: usize = 0;
+    var asked: [8]usize = undefined;
+    var held: [8]win32.SCROLLINFO = undefined;
+    var len: usize = 0;
+
+    /// The left button is down (0x80), or up, for this thread: the
+    /// control's loop ends as soon as it is not down.
+    fn button(state: win32.BYTE) !void {
+        var keys: [256]win32.BYTE = undefined;
+        if (!win32.GetKeyboardState(&keys).toBool()) return error.TestUnexpectedResult;
+        keys[win32.VK_LBUTTON] = state;
+        if (!win32.SetKeyboardState(&keys).toBool()) return error.TestUnexpectedResult;
+    }
+
+    fn run(_: *Surface, msg: win32.UINT, wparam: win32.WPARAM, lparam: win32.LPARAM) win32.LRESULT {
+        return FloatingBar.callControl(bar, msg, wparam, lparam);
+    }
+
+    fn perform(surface: *Surface, action: input.Binding.Action) bool {
+        if (len == asked.len) return true;
+        const row = action.scroll_to_row;
+        total += 1000;
+        _ = testRows(surface.app, surface, total, @min(row, total - 50), 50) catch return false;
+        asked[len] = row;
+        held[len] = .{ .fMask = win32.SIF_ALL };
+        _ = win32.GetScrollInfo(bar, win32.SB_CTL, &held[len]);
+        len += 1;
+        return true;
+    }
+};
+
+test "win32: Windows' setting, a contrast theme or no layering puts the scroll bars at the side" {
+    // The user turns "Always show scrollbars" on: Windows says so on a
+    // thread of its own, which posts to the app's window, and the
+    // terminals get the bar at their side from `run`, their client areas
+    // less wide by it; and lose it as it is turned off. The same under a
+    // contrast theme, and, for the rest of the process, once a floating
+    // one's window cannot be what it has to be.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    TestFloat.start();
+    defer TestFloat.stop();
+    defer ScrollBarSetting.test_hide = null;
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    const widths = try testWidths(window, a);
+    try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+
+    for ([_]bool{ false, true }) |hide| {
+        try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+        const bar = a.overlays.floating_bar.hwnd;
+        try std.testing.expectEqual(!hide, bar != null);
+        ScrollBarSetting.test_hide = hide;
+        _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_SCROLLBARS, 0, 0);
+        try std.testing.expectEqual(1, app.requests.items.len);
+        try std.testing.expectEqual(hide, testHasBar(a));
+        app.createRequested();
+        try std.testing.expectEqual(!hide, testHasBar(a));
+        try std.testing.expectEqual(if (hide) widths[1] else widths[1] - ScrollBar.barWidth(a), (try testWidths(window, a))[1]);
+        try std.testing.expectEqual(null, a.overlays.floating_bar.hwnd);
+        if (bar) |hwnd| try std.testing.expect(!win32.IsWindow(hwnd).toBool());
+        if (!hide) try expectBar(a, 999, 50, 900);
+        // Told again of what it is: nothing.
+        _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_SCROLLBARS, 0, 0);
+        try std.testing.expectEqual(0, app.requests.items.len);
+        // Back at the bottom, for the next move.
+        try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+    }
+
+    // A contrast theme, on and off.
+    defer {
+        SystemColors.test_contrast = null;
+        SystemColors.forget();
+    }
+    for ([_]bool{ true, false }) |on| {
+        SystemColors.test_contrast = if (on) SystemColors.test_contrasts[0] else null;
+        app.systemColorsChanged();
+        app.createRequested();
+        try std.testing.expectEqual(on, testHasBar(a));
+    }
+
+    // Each way a window cannot be made what it has to be.
+    for (0..3) |way| {
+        FloatingBar.cannot_float = false;
+        app.redecorate();
+        app.createRequested();
+        try std.testing.expect(!testHasBar(a));
+        if (way != 0) try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+        const bar = a.overlays.floating_bar.hwnd;
+        switch (way) {
+            // The first asks for its theme as it is made.
+            0 => TestFloat.no_theme = true,
+            1 => TestClear.refuse_key = true,
+            else => {
+                a.overlays.floating_bar.hide();
+                TestClear.refuse_layer = bar;
+            },
+        }
+        try std.testing.expect(try testRows(&app, a, 1000, 800, 50));
+        if (way == 1) TestFloat.point(bar.?, 5, 40, 0);
+        try std.testing.expect(FloatingBar.cannot_float);
+        try TestFloat.expectLook(a, .hidden);
+        app.createRequested();
+        try std.testing.expect(testHasBar(a));
+        try std.testing.expectEqual(null, a.overlays.floating_bar.hwnd);
+        try expectBar(a, 999, 50, 800);
+        try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+        TestFloat.no_theme = false;
+        TestClear.refuse_key = false;
+        TestClear.refuse_layer = null;
+    }
+}
+
+test "win32: a floating scroll bar's theme goes by its terminal's background, light or dark" {
+    // Not by the frame's: a light terminal in a dark frame has a dark
+    // thumb to be seen by. The track's colour, which is taken away for the
+    // thumb alone, is that theme's from then on.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    const bar = &a.overlays.floating_bar;
+    for ([_]struct { terminal.color.RGB, bool }{
+        .{ .{ .r = 0xFA, .g = 0xFA, .b = 0xFA }, false },
+        .{ .{ .r = 0x28, .g = 0x2C, .b = 0x34 }, true },
+        .{ .{ .r = 0xFF, .g = 0xF0, .b = 0xD0 }, false },
+    }) |c| {
+        _ = try app.performAction(.{ .surface = &a.core_surface }, .color_change, .{
+            .kind = .background,
+            .r = c[0].r,
+            .g = c[0].g,
+            .b = c[0].b,
+        });
+        try std.testing.expectEqual(c[1], bar.dark);
+        // SetWindowTheme sends the control its WM_THEMECHANGED.
+        try std.testing.expectEqual(if (c[1]) TestFloat.dark_track else TestFloat.light_track, bar.key);
+        try TestFloat.expectLook(a, .thumb);
+    }
+}
+
+test "win32: a floating scroll bar goes with its terminal, hidden, moved to another window or closed" {
+    // Hidden with its tab, and not there again as the tab shows until the
+    // viewport moves; in the new frame of a terminal that moves; and gone
+    // with the terminal, its window letting go of it first.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start();
+    defer TestFloat.stop();
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    try TestFloat.expectLook(a, .thumb);
+    const bar = a.overlays.floating_bar.hwnd.?;
+
+    // Another tab in front: its rows still come, and show nothing.
+    const c = try testTab(&app, window);
+    window.selectTab(1);
+    try TestFloat.expectLook(a, .hidden);
+    try std.testing.expect(try testRows(&app, a, 1000, 700, 50));
+    try TestFloat.expectLook(a, .hidden);
+    window.selectTab(0);
+    try TestFloat.expectLook(a, .hidden);
+    try std.testing.expect(try testRows(&app, a, 1000, 600, 50));
+    try TestFloat.expectLook(a, .thumb);
+    try TestFloat.expectRows(a, 999, 50, 600);
+
+    // In the frame its tab moves to.
+    const other = try testFrame(&app);
+    testResize(other, 500, 300);
+    try std.testing.expectEqual(window.hwnd, win32.GetAncestor(bar, win32.GA_PARENT));
+    try std.testing.expect(try window.moveTabTo(0, other) == .whole);
+    try std.testing.expect(a.window == other);
+    try std.testing.expectEqual(other.hwnd, win32.GetAncestor(bar, win32.GA_PARENT));
+    try std.testing.expect(try testRows(&app, a, 1000, 500, 50));
+    try TestFloat.expectLook(a, .thumb);
+    const pane = try paneClient(other, a);
+    try std.testing.expectEqual(pane.right, (try childRect(other, bar)).right);
+
+    // The window closes: the bar, above its terminal, lets go of it first;
+    // and with the terminal above it, which Windows then destroys and
+    // frees first, the terminal does.
+    Overlays.test_detached = 0;
+    try std.testing.expect(win32.DestroyWindow(other.hwnd).toBool());
+    try std.testing.expect(!win32.IsWindow(bar).toBool());
+    try std.testing.expectEqual(0, Overlays.test_detached);
+    try std.testing.expect(try testRows(&app, c, 1000, 950, 50));
+    try std.testing.expect(try testRows(&app, c, 1000, 900, 50));
+    try TestFloat.expectLook(c, .thumb);
+    const under = c.overlays.floating_bar.hwnd.?;
+    _ = win32.SetWindowPos(c.hwnd, win32.HWND_TOP, 0, 0, 0, 0, win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOACTIVATE);
+    // The bar, and each overlay the terminal was given.
+    var detached: usize = 1;
+    inline for (Overlays.stack) |name| {
+        if (@field(c.overlays, name).hwnd != null) detached += 1;
+    }
+    try std.testing.expect(win32.DestroyWindow(window.hwnd).toBool());
+    try std.testing.expect(!win32.IsWindow(under).toBool());
+    try std.testing.expectEqual(detached, Overlays.test_detached);
 }
 
 /// For tests: what `Hotkeys` asked of the system, in place of

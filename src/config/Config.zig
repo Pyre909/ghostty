@@ -1500,9 +1500,12 @@ input: RepeatableReadableIO = .{},
 ///     On macOS, we only show scrollbars while actively scrolling or hovering
 ///     the gutter. If the system setting is set to "Always", the scrollbar
 ///     will be shown when the mouse is over the gutter area. On Windows,
-///     each terminal has a standard scroll bar at its side, which takes
-///     its width from the terminal. It is always shown, and disabled while
-///     there is nothing to scroll.
+///     the scrollbar floats over the right edge of the terminal: a thin
+///     line while scrolling, and a whole scrollbar while the mouse is on
+///     it. If "Always show scrollbars" is on in Windows' accessibility
+///     settings, or a contrast theme is used, each terminal has a standard
+///     scrollbar at its side instead, which is always shown and takes its
+///     width from the terminal.
 ///
 ///   * `never` - Never show a scrollbar. You can still scroll using the mouse,
 ///     keybind actions, etc. but you will not have a visual UI widget showing

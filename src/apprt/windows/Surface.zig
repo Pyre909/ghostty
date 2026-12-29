@@ -34,6 +34,7 @@ const Dividers = @import("Dividers.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const input_pane = @import("input_pane.zig");
 const ScrollBar = @import("ScrollBar.zig");
+const FloatingBar = @import("FloatingBar.zig");
 const RenderWindow = @import("RenderWindow.zig");
 const Inspector = @import("Inspector.zig");
 const Transparency = @import("Transparency.zig");
@@ -1022,7 +1023,7 @@ pub const Surface = struct {
             win32.WS_EX_ACCEPTFILES,
             L(surface_class_name),
             null,
-            win32.WS_CHILD | win32.WS_CLIPSIBLINGS | ScrollBar.style(&app.config),
+            win32.WS_CHILD | win32.WS_CLIPSIBLINGS | ScrollBar.style(app),
             rect.left,
             rect.top,
             rect.right - rect.left,
@@ -2909,6 +2910,10 @@ pub const Surface = struct {
                     ProgressBar.timer(self);
                     return 0;
                 },
+                FloatingBar.timer_id => {
+                    FloatingBar.fired(self);
+                    return 0;
+                },
                 progress_show_timer_id => {
                     self.progressShowTimer();
                     return 0;
@@ -3013,6 +3018,10 @@ pub const Surface = struct {
                 if (self.app.hotkeyRelease(msg, wparam)) {
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
+
+                // Whatever the key does: a scroll bar that is whole covers
+                // what is typed.
+                if (msg == win32.WM_KEYDOWN or msg == win32.WM_SYSKEYDOWN) FloatingBar.pressed(self, wparam);
 
                 const core_surface = self.liveCore() orelse
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -3150,6 +3159,8 @@ pub const Surface = struct {
                 // Over the top of the terminal, its drag handle shows and
                 // takes the pointer from here.
                 DragHandle.pointerAt(self, .{ .x = win32.xLparam(lparam), .y = win32.yLparam(lparam) }, Mouse.Button.downIn(wparam).count() != 0);
+                // And at its right edge its scroll bar, which floats there.
+                FloatingBar.pointerAt(self, .{ .x = win32.xLparam(lparam), .y = win32.yLparam(lparam) }, Mouse.Button.downIn(wparam).count() != 0);
                 self.followMouse(wparam, lparam);
                 const core_surface = self.liveCore() orelse
                     return win32.DefWindowProcW(hwnd, msg, wparam, lparam);
