@@ -490,11 +490,13 @@ pub const Font = struct {
     size: u16,
     face: [win32.LF_FACESIZE]u16,
 
+    /// A height above zero, which is the line's and not the letters', is
+    /// taken as if it were theirs: Windows ships a negative one.
     pub fn system() Font {
         const dpi = TabBar.systemDpi();
         const lf = TabBar.messageLogFont(dpi) orelse TabBar.fallbackLogFont(dpi);
         return .{
-            .size = std.math.lossyCast(u16, TabBar.scaleDpi(@intCast(@abs(lf.lfHeight)), 72, dpi)),
+            .size = std.math.lossyCast(u16, @abs(TabBar.scaleDpi(lf.lfHeight, 72, dpi))),
             .face = lf.lfFaceName,
         };
     }
@@ -752,6 +754,23 @@ test "win32: the title prompt's template fits, every control on a DWORD" {
             i += 2;
         }
         try std.testing.expectEqual(got.len, i);
+    }
+}
+
+test "win32: a dialog's font is the message font's size in points, of any height" {
+    defer TabBar.test_message_font = null;
+    const dpi = TabBar.systemDpi();
+    var lf = TabBar.fallbackLogFont(dpi);
+    for ([_]struct { i32, u16 }{
+        .{ -TabBar.scaleDpi(9, dpi, 72), 9 },
+        .{ TabBar.scaleDpi(9, dpi, 72), 9 },
+        .{ std.math.minInt(i32), std.math.maxInt(u16) },
+        .{ std.math.maxInt(i32), std.math.maxInt(u16) },
+    }) |case| {
+        errdefer std.debug.print("a height of {d}\n", .{case[0]});
+        lf.lfHeight = case[0];
+        TabBar.test_message_font = lf;
+        try std.testing.expectEqual(case[1], Font.system().size);
     }
 }
 

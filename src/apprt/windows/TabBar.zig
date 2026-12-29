@@ -725,12 +725,13 @@ pub fn systemDpi() u32 {
 
 /// A length at DPI `from` scaled to DPI `to`, rounded half away from
 /// zero, as MulDiv rounds; its sign kept (a negative LOGFONT height is the
-/// character height, a positive one the cell's).
+/// character height, a positive one the cell's). One past an i32, from a
+/// height no font has, is the largest there is.
 pub fn scaleDpi(height: i32, to: u32, from: u32) i32 {
     const n = @as(i64, height) * to;
     const d: i64 = from;
     const q = @divTrunc(@as(i64, @intCast(@abs(n))) * 2 + d, 2 * d);
-    return @intCast(if (n < 0) -q else q);
+    return std.math.lossyCast(i32, if (n < 0) -q else q);
 }
 
 /// The bar's colours: a contrast theme's while one is on
@@ -1725,6 +1726,12 @@ test "win32: the tab bar's font is the system's message font" {
     try testing.expectEqual(-18, scaleDpi(-12, 144, 96));
     try testing.expectEqual(14, scaleDpi(9, 144, 96));
     try testing.expectEqual(-14, scaleDpi(-9, 144, 96));
+    // A program can set a font of any height for the session.
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(i32);
+    try testing.expectEqual(min, scaleDpi(min, 96, 96));
+    try testing.expectEqual(min, scaleDpi(min, 144, 96));
+    try testing.expectEqual(max, scaleDpi(max, 144, 96));
 
     var ncm = std.mem.zeroes(win32.NONCLIENTMETRICSW);
     ncm.cbSize = @sizeOf(win32.NONCLIENTMETRICSW);
