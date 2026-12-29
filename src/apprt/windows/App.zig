@@ -36541,7 +36541,8 @@ test "win32: the tab overview asks its cards' terminals for thumbnails, one at a
     try TestThumbnails.answer(&app, a, try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
     try std.testing.expect(waits(hwnd));
     _ = win32.UpdateWindow(hwnd);
-    const pair: [2]*Surface = if (TestThumbnails.asked[1] == b) .{ b, beside } else .{ beside, b };
+    var in_tree = window.tabs.items[1].tree.iterator();
+    const pair = [2]*Surface{ in_tree.next().?.view, in_tree.next().?.view };
     try TestThumbnails.expectLast(2, pair[0]);
     try TestThumbnails.answer(&app, pair[0], try make(alloc, 30, 20, scale, .{ 1, 2, 3 }));
     _ = win32.UpdateWindow(hwnd);
@@ -36649,6 +36650,73 @@ test "win32: the tab overview asks on once a terminal it waits for has closed" {
     try std.testing.expect(!win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
     window.setTree(tab, both);
     try std.testing.expect(win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
+}
+
+test "win32: the tab overview asks only the terminals whose cards show, and none that is closing" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const o = &window.overview;
+    // One column of three cards, of which the last is below the window.
+    const m: TabOverview.Metrics = .init(Window.dpiOf(&app, window.hwnd));
+    testResize(window, 2 * m.pad + m.card_min + 8 * m.gap, 2 * m.card_min);
+    window.relayout();
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    try toggleOverview(&app, t.panes[0]);
+    const hwnd = o.hwnd.?;
+
+    TestThumbnails.start();
+    defer TestThumbnails.stop();
+    defer TestThumbnails.live(&t.panes, false);
+    // Paint it, and have each terminal it asks answer until it asks none.
+    // How often each was asked in all.
+    const Asks = struct {
+        var answered: usize = 0;
+        fn all(a: *App, of: *Window, panes: []const *Surface) ![3]usize {
+            TestThumbnails.live(panes, true);
+            TestThumbnails.paint(of);
+            while (answered < TestThumbnails.count) : (answered += 1) {
+                const frame = try Thumbnails.testFrame(a.core_app.alloc, 30, 20, TestThumbnails.scales[answered], .{ 1, 2, 3 });
+                try TestThumbnails.answer(a, TestThumbnails.asked[answered], frame);
+                _ = win32.UpdateWindow(of.overview.hwnd.?);
+            }
+            TestThumbnails.live(panes, false);
+            var times: [3]usize = @splat(0);
+            for (TestThumbnails.asked[0..TestThumbnails.count]) |pane| {
+                times[std.mem.indexOfScalar(*Surface, panes, pane).?] += 1;
+            }
+            return times;
+        }
+    };
+    Asks.answered = 0;
+
+    // Those of the tabs the query leaves out have no card.
+    _ = win32.SetWindowTextW(o.edit.?, L("two"));
+    try std.testing.expectEqual([3]usize{ 0, 1, 0 }, try Asks.all(&app, window, &t.panes));
+    _ = win32.SetWindowTextW(o.edit.?, L(""));
+    try std.testing.expect(TabOverview.layoutOf(window).?.visible(0));
+    try std.testing.expect(!TabOverview.layoutOf(window).?.visible(2));
+    try std.testing.expectEqual([3]usize{ 1, 1, 0 }, try Asks.all(&app, window, &t.panes));
+
+    // Scrolled there, but it is closing; and once it is not.
+    for (0..40) |_| _ = win32.SendMessageW(hwnd, win32.WM_MOUSEWHEEL, testWheel(-120), 0);
+    try std.testing.expect(TabOverview.layoutOf(window).?.visible(2));
+    t.panes[2].closing = true;
+    const closing = Asks.all(&app, window, &t.panes);
+    t.panes[2].closing = false;
+    try std.testing.expectEqual([3]usize{ 1, 1, 0 }, try closing);
+    try std.testing.expectEqual([3]usize{ 1, 1, 1 }, try Asks.all(&app, window, &t.panes));
 }
 
 test "win32: a terminal that cannot draw a thumbnail is asked once more, and again once its window's draw" {
