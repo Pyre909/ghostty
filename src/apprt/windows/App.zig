@@ -26517,12 +26517,6 @@ const TitledSeen = struct {
         );
     }
 
-    /// `app` reloads its configuration, a copy of `config`.
-    fn reload(app: *App, config: *const Config) !void {
-        try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = config }));
-        app.createRequested();
-    }
-
     /// What `hwnd` answers for the point `x`, `y` of its client area.
     fn hit(hwnd: win32.HWND, x: i32, y: i32) !win32.LRESULT {
         var at: win32.POINT = .{ .x = x, .y = y };
@@ -26572,7 +26566,7 @@ test "win32: with the tabs in the title bar the client area takes the caption's 
     var native: Config = try .default(alloc);
     defer native.deinit();
     native.@"window-show-tab-bar" = .never;
-    const reload = TitledSeen.reload;
+    const reload = TestQuick.reconfigure;
 
     try reload(&app, &tabs);
     try std.testing.expectEqual(placed, try windowRect(window.hwnd));
@@ -27070,7 +27064,7 @@ test "win32: a frame refused Mica gives up its reach with the tabs in the title 
         window.tab().tree = try .init(alloc, pane);
         window.tab().focused = pane;
         for ([_]*const Config{ &native, &tabs, &native }) |config| {
-            try TitledSeen.reload(&app, config);
+            try TestQuick.reconfigure(&app, config);
             try std.testing.expect(window.barShown());
             const reach = if (config == &tabs) window.barHeight() else 0;
             try std.testing.expectEqual(config == &tabs, window.titleTabs());
@@ -27156,8 +27150,7 @@ test "win32: a bar the frame reaches over is opaque without Mica, painted by GDI
             // The configured colours are the bar's, and no Mica's.
             config.@"window-theme" = if (c.mica) .dark else .ghostty;
             config.@"windows-titlebar-style" = c.style;
-            try std.testing.expect(try app.performAction(.app, .config_change, .{ .config = &config }));
-            app.createRequested();
+            try TestQuick.reconfigure(&app, &config);
             try std.testing.expectEqual(c.mica, window.over_mica);
             try std.testing.expectEqual(c.style == .tabs, window.reach > 0);
             _ = win32.UpdateWindow(hwnd);
@@ -27260,7 +27253,7 @@ test "win32: with the tabs in the title bar the caption has the bar's colours, o
     var config: Config = try .default(alloc);
     defer config.deinit();
     config.@"windows-titlebar-style" = .tabs;
-    const reload = TitledSeen.reload;
+    const reload = TestQuick.reconfigure;
     var before: ?win32.COLORREF = null;
     for ([_]Config.WindowTheme{ .dark, .light }) |theme| {
         config.@"window-theme" = theme;
