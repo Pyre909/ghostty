@@ -1243,11 +1243,13 @@ const Faces = struct {
 /// tabs, the dragged one last, and the "+" button.
 fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces: Faces) void {
     const l = layoutOf(window, hwnd);
+    // The bar's own right edge, which the layout stops short of.
+    const right = l.width + TitleBar.grip(window, l.m);
 
     // A dragged tab is drawn last, over the others, under the pointer;
     // nothing is highlighted meanwhile.
     const drag: ?Drag = if (window.bar.drag) |d| (if (d.active) d else null) else null;
-    if (colors.line) |c| canvas.fill(underIn(.{ .left = 0, .top = 0, .right = l.width + TitleBar.grip(window, l.m), .bottom = l.m.height }, l.m), c);
+    if (colors.line) |c| canvas.fill(underIn(.{ .left = 0, .top = 0, .right = right, .bottom = l.m.height }, l.m), c);
     for (window.tabs.items, 0..) |t, index| {
         if (drag) |d| if (d.index == index) continue;
         const hover: Hover = if (drag != null)
@@ -1273,7 +1275,7 @@ fn draw(window: *Window, hwnd: win32.HWND, canvas: Canvas, colors: Colors, faces
     // place left to be dragged by (`TitleBar.grip`).
     const plus = l.plusRect();
     var past = plus;
-    past.right = l.width + TitleBar.grip(window, l.m);
+    past.right = right;
     canvas.erase(past, colors.bar);
     if (colors.line) |c| canvas.fill(underIn(past, l.m), c);
     const hovered = window.bar.hover == .plus;
