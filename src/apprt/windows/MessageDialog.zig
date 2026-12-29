@@ -732,11 +732,16 @@ fn copy(self: *const MessageDialog, hwnd: win32.HWND) !void {
 fn append(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: win32.LPCWSTR) !void {
     const utf8 = try clipboard.utf8FromWide(alloc, std.mem.span(text));
     defer alloc.free(utf8);
-    for (utf8, 0..) |c, i| {
-        if (c == '\n' and (i == 0 or utf8[i - 1] != '\r')) try out.append(alloc, '\r');
+    try appendLines(alloc, out, utf8);
+    try out.appendSlice(alloc, "\r\n");
+}
+
+/// `text` with every line of it ended as Windows' are.
+pub fn appendLines(alloc: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    for (text, 0..) |c, i| {
+        if (c == '\n' and (i == 0 or text[i - 1] != '\r')) try out.append(alloc, '\r');
         try out.append(alloc, c);
     }
-    try out.appendSlice(alloc, "\r\n");
 }
 
 /// Run in place of DialogBoxIndirectParamW in tests (`test_run`).

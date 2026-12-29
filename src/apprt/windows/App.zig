@@ -6375,10 +6375,14 @@ fn configErrorsLines(alloc: Allocator, config: *const Config) ![:0]u16 {
     defer text.deinit();
     const w = &text.writer;
     for (config._diagnostics.items(), 0..) |*diag, i| {
-        if (i > 0) try w.writeAll("\r\n");
+        if (i > 0) try w.writeByte('\n');
         try diag.format(w);
     }
-    return configErrorsWide(alloc, text.written());
+    // One of a command line's can have lines of its own.
+    var lines: std.ArrayList(u8) = .empty;
+    defer lines.deinit(alloc);
+    try @import("MessageDialog.zig").appendLines(alloc, &lines, text.written());
+    return configErrorsWide(alloc, lines.items);
 }
 
 /// A diagnostic can quote the file, so invalid UTF-8 becomes U+FFFD
@@ -21478,6 +21482,16 @@ test "win32: the configuration errors list at most twenty diagnostics" {
     defer alloc.free(text_one);
     try std.testing.expect(std.mem.indexOf(u8, text_one, "bad \u{FFFD} byte\nbad \u{FFFD} byte\nnext\n") != null);
     try std.testing.expect(std.mem.endsWith(u8, text_one, "Cancel ignores these errors."));
+
+    // The field that scrolls takes no other end of a line than Windows',
+    // which one a diagnostic quotes from the command line may not be.
+    try one.addDiagnosticFmt("two\nlines", .{});
+    try one.addDiagnosticFmt("and\r\ntwo", .{});
+    const wide_lines = try configErrorsLines(alloc, &one);
+    defer alloc.free(wide_lines);
+    const lines = try std.unicode.utf16LeToUtf8Alloc(alloc, wide_lines);
+    defer alloc.free(lines);
+    try std.testing.expectEqualStrings("bad \u{FFFD} byte\r\nbad \u{FFFD} byte\r\nnext\r\ntwo\r\nlines\r\nand\r\ntwo", lines);
 }
 
 test "win32: maximize starts a window maximized, and under fullscreen too" {
