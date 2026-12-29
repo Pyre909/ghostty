@@ -73,7 +73,9 @@ const bufferpkg = @import("d3d11/buffer.zig");
 pub const Buffer = bufferpkg.Buffer;
 pub const Sampler = @import("d3d11/Sampler.zig");
 pub const Texture = @import("d3d11/Texture.zig");
-pub const ExportedFrame = @import("d3d11/Picture.zig");
+pub const Picture = @import("d3d11/Picture.zig");
+/// What the generic renderer calls it.
+pub const ExportedFrame = Picture;
 pub const shaders = @import("d3d11/shaders.zig");
 
 /// Custom shaders arrive as HLSL from shadertoy.zig and compile like the
