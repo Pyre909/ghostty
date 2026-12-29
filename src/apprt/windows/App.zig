@@ -21384,8 +21384,11 @@ test "win32: a dark window lists every configuration error in a field that scrol
 
         fn ignore(it: win32.HWND) !void {
             _ = win32.SendMessageW(it, win32.WM_COPY, 0, 0);
-            // Escape, with the keyboard in the field, to scroll it.
-            _ = win32.SetFocus(win32.GetDlgItem(it, MessageDialog.details_id));
+            // Tab from the last button brings the keyboard into the field,
+            // to scroll it, and Escape answers from there.
+            _ = win32.SetFocus(win32.GetDlgItem(it, win32.IDCANCEL));
+            try Q.key(it, win32.IDCANCEL, win32.VK_TAB);
+            try std.testing.expectEqual(win32.GetDlgItem(it, MessageDialog.details_id), win32.GetFocus());
             try Q.key(it, MessageDialog.details_id, win32.VK_ESCAPE);
         }
 
