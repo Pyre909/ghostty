@@ -1595,11 +1595,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
                 self.api.exportNext(self.alloc, scale, self.visible);
+                // A visible surface shows its last frame already, and is
+                // to draw one more: of the cells it has, if a program
+                // holds updates back (synchronized output).
+                self.cells_rebuilt = true;
             }
 
-            // A visible surface shows its last frame already, and one
-            // more is only drawn when asked for.
-            self.drawAgain();
             self.updateFrame(state, cursor_blink_visible) catch |err|
                 log.warn("error updating a frame to export err={}", .{err});
             self.drawFrame(false) catch |err|
