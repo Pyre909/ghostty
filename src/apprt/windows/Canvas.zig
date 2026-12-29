@@ -7,6 +7,7 @@ const std = @import("std");
 
 const win32 = @import("win32.zig");
 const Chrome = @import("Chrome.zig");
+const Dib = @import("Dib.zig");
 
 const RECT = win32.RECT;
 
@@ -61,6 +62,31 @@ pub const Canvas = union(enum) {
         switch (self) {
             .gdi => |hdc| fillGdi(hdc, part, color),
             .layer => |painter| painter.roundPart(part, whole, radius, color),
+        }
+    }
+
+    /// `picture` drawn as large as `to`, as much of it as is in `part` of
+    /// `whole`: on a layer with the corners that `whole` rounded to
+    /// `radius` has there.
+    pub fn image(self: Canvas, picture: Chrome.Image, to: RECT, part: RECT, whole: RECT, radius: i32) void {
+        switch (self) {
+            .gdi => |hdc| {
+                const saved = win32.SaveDC(hdc);
+                if (saved == 0) return;
+                defer _ = win32.RestoreDC(hdc, saved);
+                _ = win32.IntersectClipRect(hdc, part.left, part.top, part.right, part.bottom);
+                const width: i32 = @intCast(picture.width);
+                const height: i32 = @intCast(picture.height);
+                const wide = to.right - to.left;
+                const high = to.bottom - to.top;
+                if (wide != width or high != height) {
+                    _ = win32.SetStretchBltMode(hdc, win32.HALFTONE);
+                    _ = win32.SetBrushOrgEx(hdc, 0, 0, null);
+                }
+                const header = Dib.headerOf(width, height);
+                _ = win32.StretchDIBits(hdc, to.left, to.top, wide, high, 0, 0, width, height, picture.pixels.ptr, &header, win32.DIB_RGB_COLORS, win32.SRCCOPY);
+            },
+            .layer => |painter| painter.image(picture, to, part, whole, radius),
         }
     }
 

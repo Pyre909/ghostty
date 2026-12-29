@@ -99,6 +99,13 @@ pub const D2D1_DASH_STYLE = enum(c_int) {
     _,
 };
 
+/// How a bitmap brush colours a pixel that is not one of the bitmap's.
+pub const D2D1_BITMAP_INTERPOLATION_MODE = enum(c_int) {
+    NEAREST_NEIGHBOR = 0,
+    LINEAR = 1,
+    _,
+};
+
 /// A flag set in the header, passed as a C int.
 pub const D2D1_DRAW_TEXT_OPTIONS = UINT;
 pub const D2D1_DRAW_TEXT_OPTIONS_NONE: D2D1_DRAW_TEXT_OPTIONS = 0;
@@ -168,6 +175,24 @@ pub const D2D1_STROKE_STYLE_PROPERTIES = extern struct {
 pub const D2D1_PIXEL_FORMAT = extern struct {
     format: dxgi.DXGI_FORMAT,
     alphaMode: D2D1_ALPHA_MODE,
+};
+
+pub const D2D1_SIZE_U = extern struct {
+    width: UINT,
+    height: UINT,
+};
+
+/// Rows of x's part, y's part and what is added: a point is
+/// `x * m[0] + y * m[1] + m[2]`.
+pub const D2D1_MATRIX_3X2_F = extern struct {
+    m: [3][2]FLOAT,
+};
+
+pub const D2D1_BITMAP_PROPERTIES = extern struct {
+    pixelFormat: D2D1_PIXEL_FORMAT,
+    /// 96 makes a unit of drawing a pixel.
+    dpiX: FLOAT,
+    dpiY: FLOAT,
 };
 
 pub const D2D1_BITMAP_PROPERTIES1 = extern struct {
@@ -240,10 +265,30 @@ pub const ID2D1Brush = extern struct {
     pub const VTable = extern struct {
         base: ID2D1Resource.VTable,
         SetOpacity: Slot,
-        SetTransform: Slot,
+        SetTransform: *const fn (*ID2D1Brush, *const D2D1_MATRIX_3X2_F) callconv(cc) void,
         GetOpacity: Slot,
         GetTransform: Slot,
     };
+};
+
+pub const ID2D1BitmapBrush = extern struct {
+    vtable: *const VTable,
+
+    pub const VTable = extern struct {
+        base: ID2D1Brush.VTable,
+        SetExtendModeX: Slot,
+        SetExtendModeY: Slot,
+        SetInterpolationMode: *const fn (*ID2D1BitmapBrush, D2D1_BITMAP_INTERPOLATION_MODE) callconv(cc) void,
+        SetBitmap: Slot,
+        GetExtendModeX: Slot,
+        GetExtendModeY: Slot,
+        GetInterpolationMode: Slot,
+        GetBitmap: Slot,
+    };
+
+    pub inline fn brush(self: *ID2D1BitmapBrush) *ID2D1Brush {
+        return @ptrCast(self);
+    }
 };
 
 pub const ID2D1SolidColorBrush = extern struct {
@@ -286,10 +331,27 @@ pub const ID2D1RenderTarget = extern struct {
 
     pub const VTable = extern struct {
         base: ID2D1Resource.VTable,
-        CreateBitmap: Slot,
+        CreateBitmap: *const fn (
+            *ID2D1RenderTarget,
+            D2D1_SIZE_U,
+            /// The pixels, copied, and the bytes from one row to the next.
+            ?*const anyopaque,
+            UINT,
+            *const D2D1_BITMAP_PROPERTIES,
+            *?*ID2D1Bitmap,
+        ) callconv(cc) HRESULT,
         CreateBitmapFromWicBitmap: Slot,
         CreateSharedBitmap: Slot,
-        CreateBitmapBrush: Slot,
+        CreateBitmapBrush: *const fn (
+            *ID2D1RenderTarget,
+            ?*ID2D1Bitmap,
+            /// What lies beside the bitmap and between its pixels; null
+            /// for its edge's colours, and LINEAR.
+            ?*const anyopaque,
+            /// Opacity and transform; null for 1 and none.
+            ?*const anyopaque,
+            *?*ID2D1BitmapBrush,
+        ) callconv(cc) HRESULT,
         CreateSolidColorBrush: *const fn (
             *ID2D1RenderTarget,
             *const D2D1_COLOR_F,
@@ -509,6 +571,7 @@ test "d2d1: vtable slot counts" {
     try testing.expectEqual(11 * p, @sizeOf(ID2D1Bitmap.VTable));
     try testing.expectEqual(16 * p, @sizeOf(ID2D1Bitmap1.VTable));
     try testing.expectEqual(8 * p, @sizeOf(ID2D1Brush.VTable));
+    try testing.expectEqual(16 * p, @sizeOf(ID2D1BitmapBrush.VTable));
     try testing.expectEqual(10 * p, @sizeOf(ID2D1SolidColorBrush.VTable));
     try testing.expectEqual(13 * p, @sizeOf(ID2D1StrokeStyle.VTable));
     try testing.expectEqual(57 * p, @sizeOf(ID2D1RenderTarget.VTable));
@@ -522,7 +585,11 @@ test "d2d1: typed slot indices" {
     // A typed slot that drifted by one would still pass the size test.
     const testing = std.testing;
     const p = @sizeOf(usize);
+    try testing.expectEqual(5 * p, @offsetOf(ID2D1Brush.VTable, "SetTransform"));
+    try testing.expectEqual(10 * p, @offsetOf(ID2D1BitmapBrush.VTable, "SetInterpolationMode"));
     try testing.expectEqual(8 * p, @offsetOf(ID2D1SolidColorBrush.VTable, "SetColor"));
+    try testing.expectEqual(4 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateBitmap"));
+    try testing.expectEqual(7 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateBitmapBrush"));
     try testing.expectEqual(8 * p, @offsetOf(ID2D1RenderTarget.VTable, "CreateSolidColorBrush"));
     try testing.expectEqual(15 * p, @offsetOf(ID2D1RenderTarget.VTable, "DrawLine"));
     try testing.expectEqual(17 * p, @offsetOf(ID2D1RenderTarget.VTable, "FillRectangle"));
@@ -551,5 +618,8 @@ test "d2d1: struct sizes" {
     try testing.expectEqual(24, @sizeOf(D2D1_ROUNDED_RECT));
     try testing.expectEqual(16, @sizeOf(D2D1_ELLIPSE));
     try testing.expectEqual(28, @sizeOf(D2D1_STROKE_STYLE_PROPERTIES));
+    try testing.expectEqual(8, @sizeOf(D2D1_SIZE_U));
+    try testing.expectEqual(24, @sizeOf(D2D1_MATRIX_3X2_F));
+    try testing.expectEqual(16, @sizeOf(D2D1_BITMAP_PROPERTIES));
     try testing.expectEqual(24 + @sizeOf(usize), @sizeOf(D2D1_BITMAP_PROPERTIES1));
 }

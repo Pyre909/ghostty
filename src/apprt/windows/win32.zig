@@ -1914,6 +1914,9 @@ pub extern "gdi32" fn SaveDC(hdc: HDC) callconv(.winapi) c_int;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-restoredc
 /// Back to the state SaveDC numbered `saved`.
 pub extern "gdi32" fn RestoreDC(hdc: HDC, saved: c_int) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-intersectcliprect
+/// The kind of the new clipping region; 0 on failure.
+pub extern "gdi32" fn IntersectClipRect(hdc: HDC, left: c_int, top: c_int, right: c_int, bottom: c_int) callconv(.winapi) c_int;
 /// https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-stretchdibits
 /// The scan lines copied; 0 on failure.
 pub extern "gdi32" fn StretchDIBits(

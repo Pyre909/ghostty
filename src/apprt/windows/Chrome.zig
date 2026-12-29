@@ -581,12 +581,98 @@ const Texts = struct {
     }
 };
 
+/// Pixels for a control to draw, blue, green, red and a byte that is not
+/// looked at, the top row first.
+pub const Image = struct {
+    pixels: []const [4]u8,
+    width: u32,
+    height: u32,
+    /// No other image's, in any control: a layer keeps one by it, and
+    /// does not look at the pixels again.
+    serial: u64,
+};
+
+/// The images in a layer's picture as Direct2D draws them, for the next
+/// picture that has them.
+const Images = struct {
+    list: std.ArrayList(Kept) = .empty,
+
+    const Kept = struct {
+        serial: u64,
+        /// Null if it could not be made, which is not tried again while
+        /// the pictures have it.
+        brush: ?*d2d1.ID2D1BitmapBrush,
+        /// Whether it is in the picture being drawn.
+        drawn: bool,
+
+        fn deinit(self: Kept) void {
+            if (self.brush) |brush| com.release(brush);
+        }
+    };
+
+    fn deinit(self: *Images, alloc: Allocator) void {
+        for (self.list.items) |kept| kept.deinit();
+        self.list.deinit(alloc);
+        self.* = .{};
+    }
+
+    /// What paints `image`, which `Images` owns. Null if there is none.
+    fn get(self: *Images, alloc: Allocator, device: *const Device, image: Image) ?*d2d1.ID2D1BitmapBrush {
+        for (self.list.items) |*kept| if (kept.serial == image.serial) {
+            kept.drawn = true;
+            return kept.brush;
+        };
+        self.list.ensureUnusedCapacity(alloc, 1) catch return null;
+        const brush = make(device, image) catch null;
+        self.list.appendAssumeCapacity(.{ .serial = image.serial, .brush = brush, .drawn = true });
+        return brush;
+    }
+
+    fn make(device: *const Device, image: Image) error{ChromeFailed}!*d2d1.ID2D1BitmapBrush {
+        std.debug.assert(image.pixels.len == @as(usize, image.width) * image.height);
+        const target = device.d2d.target();
+        const properties: d2d1.D2D1_BITMAP_PROPERTIES = .{
+            .pixelFormat = .{ .format = .B8G8R8A8_UNORM, .alphaMode = .IGNORE },
+            .dpiX = 96,
+            .dpiY = 96,
+        };
+        var made_bitmap: ?*d2d1.ID2D1Bitmap = null;
+        try check("ID2D1RenderTarget.CreateBitmap", target.vtable.CreateBitmap(
+            target,
+            .{ .width = image.width, .height = image.height },
+            image.pixels.ptr,
+            image.width * 4,
+            &properties,
+            &made_bitmap,
+        ));
+        const bitmap = made_bitmap orelse return error.ChromeFailed;
+        // The brush has a reference of its own.
+        defer com.release(bitmap);
+        var brush: ?*d2d1.ID2D1BitmapBrush = null;
+        try check("CreateBitmapBrush", target.vtable.CreateBitmapBrush(target, bitmap, null, null, &brush));
+        return brush orelse error.ChromeFailed;
+    }
+
+    /// The picture is drawn: what is not in it goes.
+    fn sweep(self: *Images) void {
+        var i: usize = 0;
+        while (i < self.list.items.len) {
+            const kept = &self.list.items[i];
+            if (kept.drawn) {
+                kept.drawn = false;
+                i += 1;
+            } else self.list.swapRemove(i).deinit();
+        }
+    }
+};
+
 /// A control's own layer. It keeps the text of its last picture laid out
-/// (`texts`), in memory of the `alloc` given to `begin`: every call for one
-/// layer takes the same one.
+/// (`texts`) and its images (`images`), in memory of the `alloc` given to
+/// `begin`: every call for one layer takes the same one.
 pub const Layer = struct {
     bound: ?Bound = null,
     texts: Texts = .{},
+    images: Images = .{},
     /// Whether one could not be made or painted: the control is GDI's from
     /// then on, until `release`.
     refused: bool = false,
@@ -609,6 +695,7 @@ pub const Layer = struct {
     pub fn release(self: *Layer, alloc: Allocator, device: ?*const Device) void {
         self.refused = false;
         self.texts.deinit(alloc);
+        self.images.deinit(alloc);
         const bound = self.bound orelse return;
         self.bound = null;
         // The target is taken from the window as its last reference goes,
@@ -822,6 +909,30 @@ pub const Painter = struct {
         t.vtable.PopAxisAlignedClip(t);
     }
 
+    /// `picture` drawn as large as `to`, as much of it as is in `part` of
+    /// `whole`, whose corners are rounded to `radius`. Nothing if it cannot
+    /// be made, which is logged.
+    pub fn image(self: Painter, picture: Image, to: RECT, part: RECT, whole: RECT, radius: i32) void {
+        const kept = self.layer.images.get(self.alloc, self.device, picture) orelse return;
+        const box = rectOf(to);
+        const width: f32 = @floatFromInt(picture.width);
+        const height: f32 = @floatFromInt(picture.height);
+        const across = (box.right - box.left) / width;
+        const down = (box.bottom - box.top) / height;
+        // Pixel for pixel where it is as large, else smoothly between them.
+        kept.vtable.SetInterpolationMode(kept, if (across == 1 and down == 1) .NEAREST_NEIGHBOR else .LINEAR);
+        const brush = kept.brush();
+        brush.vtable.SetTransform(brush, &.{ .m = .{ .{ across, 0 }, .{ 0, down }, .{ box.left, box.top } } });
+
+        const t = self.target();
+        const f: f32 = @floatFromInt(radius);
+        t.vtable.PushAxisAlignedClip(t, &rectOf(part), .ALIASED);
+        t.vtable.PushAxisAlignedClip(t, &box, .ALIASED);
+        t.vtable.FillRoundedRectangle(t, &.{ .rect = rectOf(whole), .radiusX = f, .radiusY = f }, brush);
+        t.vtable.PopAxisAlignedClip(t);
+        t.vtable.PopAxisAlignedClip(t);
+    }
+
     /// The circle that fills `r`, a square.
     pub fn disc(self: Painter, r: RECT, color: win32.COLORREF) void {
         const t = self.target();
@@ -884,6 +995,7 @@ pub const Painter = struct {
         try self.device.checkLost("Present", bound.chain.present(0, 0));
         self.device.shown = true;
         self.layer.texts.sweep(self.alloc);
+        self.layer.images.sweep();
         if (bound.shown) return;
         try check("SetRoot", bound.target.vtable.SetRoot(bound.target, bound.visual));
         const compositor = self.device.compositor;
@@ -1092,6 +1204,116 @@ test "win32: a control's layer that fails goes, for good unless its device is lo
             try testing.expectError(error.ChromeFailed, layer.begin(alloc, &device, hwnd, 200, 40, .clear));
             layer.release(alloc, &device);
         }
+    }
+}
+
+test "win32: a layer and GDI draw an image on the same pixels" {
+    // Four colours in a grid no neighbour repeats, so that a pixel taken
+    // from beside its own shows. As large as it is, moved half out of the
+    // part it is drawn in. Then larger and smaller, each quarter of it one
+    // colour: the same but where they meet, which the two blend each in
+    // its way. And the corners of a layer's.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const Canvas = @import("Canvas.zig").Canvas;
+    const Dib = @import("Dib.zig");
+    const hwnd = try testHwnd();
+    defer _ = win32.DestroyWindow(hwnd);
+    var device = try Device.init(hwnd);
+    defer device.deinit();
+    test_drawn = &TestPicture.drawn;
+    defer test_drawn = null;
+    var layer: Layer = .{};
+    defer layer.release(alloc, &device);
+    const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
+    defer _ = win32.ReleaseDC(null, screen);
+    const mem = win32.CreateCompatibleDC(screen) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteDC(mem);
+    const dib = Dib.init(mem, 100, 60) orelse return error.TestUnexpectedResult;
+    defer dib.deinit();
+    const old_bitmap = win32.SelectObject(mem, dib.bitmap);
+    defer _ = win32.SelectObject(mem, old_bitmap.?);
+
+    var grid: [40 * 30][4]u8 = undefined;
+    for (&grid, 0..) |*p, i| p.* = switch ((i % 40 % 2) + 2 * (i / 40 % 2)) {
+        0 => .{ 250, 20, 10, 0 },
+        1 => .{ 10, 250, 20, 255 },
+        2 => .{ 20, 10, 250, 7 },
+        else => .{ 128, 200, 90, 0 },
+    };
+    var quarters: [40 * 30][4]u8 = undefined;
+    for (&quarters, 0..) |*p, i| p.* = grid[(i % 40 / 20) + 40 * (i / 40 / 15)];
+    const plain: [40 * 30][4]u8 = @splat(.{ 30, 90, 180, 0 });
+    const ground = win32.rgb(1, 2, 3);
+    const part: RECT = .{ .left = 10, .top = 5, .right = 60, .bottom = 40 };
+    const Case = struct { pixels: []const [4]u8, serial: u64, to: RECT };
+    for ([_]Case{
+        .{ .pixels = &grid, .serial = 1, .to = .{ .left = 15, .top = 6, .right = 55, .bottom = 36 } },
+        .{ .pixels = &grid, .serial = 1, .to = .{ .left = 31, .top = -9, .right = 71, .bottom = 21 } },
+        .{ .pixels = &quarters, .serial = 2, .to = .{ .left = -8, .top = -8, .right = 72, .bottom = 52 } },
+        .{ .pixels = &quarters, .serial = 2, .to = .{ .left = 12, .top = 6, .right = 32, .bottom = 16 } },
+    }) |c| {
+        const picture: Image = .{ .pixels = c.pixels, .width = 40, .height = 30, .serial = c.serial };
+        const on_dc: Canvas = .{ .gdi = mem };
+        on_dc.fill(.{ .left = 0, .top = 0, .right = 100, .bottom = 60 }, ground);
+        on_dc.image(picture, c.to, part, part, 0);
+        _ = win32.GdiFlush();
+
+        const painter = try layer.begin(alloc, &device, hwnd, 100, 60, .{ .color = ground });
+        const on_layer: Canvas = .{ .layer = painter };
+        on_layer.image(picture, c.to, part, part, 0);
+        try painter.end();
+        // It is kept for the next picture, and only that.
+        try testing.expectEqual(1, layer.images.list.items.len);
+        try testing.expect(layer.images.list.items[0].brush != null);
+
+        const same = c.to.right - c.to.left == 40;
+        for (0..60) |y| for (0..100) |x| {
+            errdefer std.debug.print("image {d} at {d},{d}: pixel {d},{d}\n", .{ c.serial, c.to.left, c.to.top, x, y });
+            const across: i32 = @intCast(x);
+            const down: i32 = @intCast(y);
+            const in = across >= @max(part.left, c.to.left) and across < @min(part.right, c.to.right) and
+                down >= @max(part.top, c.to.top) and down < @min(part.bottom, c.to.bottom);
+            // From the image's middle, which is a pixel's edge here.
+            const right = across - @divExact(c.to.left + c.to.right, 2);
+            const below = down - @divExact(c.to.top + c.to.bottom, 2);
+            if (in and !same and (@abs(right * 2 + 1) < 5 or @abs(below * 2 + 1) < 5)) continue;
+            const expected: [3]u8 = if (!in)
+                .{ 3, 2, 1 }
+            else if (same)
+                grid[@intCast((down - c.to.top) * 40 + across - c.to.left)][0..3].*
+            else
+                grid[@as(usize, @intFromBool(right >= 0)) + 40 * @as(usize, @intFromBool(below >= 0))][0..3].*;
+            const drawn: [4]u8 = @bitCast(TestPicture.at(x, y));
+            try testing.expectEqual(expected, drawn[0..3].*);
+            try testing.expectEqual(expected, dib.pixels[y * 100 + x][0..3].*);
+        };
+    }
+
+    // The corners a rounded card has at the part the image is in: the
+    // upper two of it.
+    const painter = try layer.begin(alloc, &device, hwnd, 100, 60, .{ .color = ground });
+    const whole: RECT = .{ .left = 10, .top = 5, .right = 60, .bottom = 50 };
+    painter.image(.{ .pixels = &plain, .width = 40, .height = 30, .serial = 3 }, .{ .left = 0, .top = 0, .right = 80, .bottom = 60 }, part, whole, 8);
+    try painter.end();
+    for ([_]struct { usize, usize, bool }{
+        .{ 10, 5, false }, .{ 59, 5, false }, .{ 30, 5, true },   .{ 10, 20, true },
+        .{ 10, 39, true }, .{ 59, 39, true }, .{ 30, 40, false }, .{ 9, 20, false },
+    }) |c| {
+        const x, const y, const in = c;
+        const drawn: [4]u8 = @bitCast(TestPicture.at(x, y));
+        try testing.expectEqual(if (in) [3]u8{ 30, 90, 180 } else [3]u8{ 3, 2, 1 }, drawn[0..3].*);
+    }
+
+    // Without memory to keep it in there is no image, and the picture is
+    // shown all the same. The next picture has it.
+    layer.release(alloc, &device);
+    for ([_]Allocator{ testing.failing_allocator, alloc }, [_][3]u8{ .{ 3, 2, 1 }, .{ 30, 90, 180 } }) |a, expected| {
+        const p = try layer.begin(a, &device, hwnd, 100, 60, .{ .color = ground });
+        p.image(.{ .pixels = &plain, .width = 40, .height = 30, .serial = 4 }, part, part, part, 0);
+        try p.end();
+        const drawn: [4]u8 = @bitCast(TestPicture.at(30, 20));
+        try testing.expectEqual(expected, drawn[0..3].*);
     }
 }
 
