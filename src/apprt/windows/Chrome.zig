@@ -1212,7 +1212,8 @@ test "win32: a layer and GDI draw an image on the same pixels" {
     // from beside its own shows. As large as it is, moved half out of the
     // part it is drawn in. Then larger and smaller, each quarter of it one
     // colour: the same but where they meet, which the two blend each in
-    // its way. And the corners of a layer's.
+    // its way. And the corners of a layer's. The DC is left as it was, and
+    // the layer's brush is the same one for the same image.
     const testing = std.testing;
     const alloc = testing.allocator;
     const Canvas = @import("Canvas.zig").Canvas;
@@ -1246,6 +1247,7 @@ test "win32: a layer and GDI draw an image on the same pixels" {
     const plain: [40 * 30][4]u8 = @splat(.{ 30, 90, 180, 0 });
     const ground = win32.rgb(1, 2, 3);
     const part: RECT = .{ .left = 10, .top = 5, .right = 60, .bottom = 40 };
+    var last: struct { serial: u64 = 0, brush: ?*d2d1.ID2D1BitmapBrush = null } = .{};
     const Case = struct { pixels: []const [4]u8, serial: u64, to: RECT };
     for ([_]Case{
         .{ .pixels = &grid, .serial = 1, .to = .{ .left = 15, .top = 6, .right = 55, .bottom = 36 } },
@@ -1256,8 +1258,16 @@ test "win32: a layer and GDI draw an image on the same pixels" {
         const picture: Image = .{ .pixels = c.pixels, .width = 40, .height = 30, .serial = c.serial };
         const on_dc: Canvas = .{ .gdi = mem };
         on_dc.fill(.{ .left = 0, .top = 0, .right = 100, .bottom = 60 }, ground);
+        // An origin of its own, which drawing must not leave at 0,0.
+        _ = win32.SetBrushOrgEx(mem, 3, 3, null);
+        const mode = win32.GetStretchBltMode(mem);
+        try testing.expect(mode != 0 and mode != win32.HALFTONE);
         on_dc.image(picture, c.to, part, part, 0);
         _ = win32.GdiFlush();
+        try testing.expectEqual(mode, win32.GetStretchBltMode(mem));
+        var origin: win32.POINT = undefined;
+        try testing.expect(win32.GetBrushOrgEx(mem, &origin).toBool());
+        try testing.expectEqual([2]i32{ 3, 3 }, [2]i32{ origin.x, origin.y });
 
         const painter = try layer.begin(alloc, &device, hwnd, 100, 60, .{ .color = ground });
         const on_layer: Canvas = .{ .layer = painter };
@@ -1265,7 +1275,10 @@ test "win32: a layer and GDI draw an image on the same pixels" {
         try painter.end();
         // It is kept for the next picture, and only that.
         try testing.expectEqual(1, layer.images.list.items.len);
-        try testing.expect(layer.images.list.items[0].brush != null);
+        const brush = layer.images.list.items[0].brush;
+        try testing.expect(brush != null);
+        try testing.expectEqual(c.serial == last.serial, brush == last.brush);
+        last = .{ .serial = c.serial, .brush = brush };
 
         const same = c.to.right - c.to.left == 40;
         for (0..60) |y| for (0..100) |x| {
@@ -1288,6 +1301,10 @@ test "win32: a layer and GDI draw an image on the same pixels" {
             try testing.expectEqual(expected, drawn[0..3].*);
             try testing.expectEqual(expected, dib.pixels[y * 100 + x][0..3].*);
         };
+        // All of the DC can be drawn on again.
+        on_dc.fill(.{ .left = 0, .top = 0, .right = 100, .bottom = 60 }, win32.rgb(4, 5, 6));
+        _ = win32.GdiFlush();
+        try testing.expectEqual([3]u8{ 6, 5, 4 }, dib.pixels[0][0..3].*);
     }
 
     // The corners a rounded card has at the part the image is in: the
