@@ -20661,6 +20661,10 @@ test "win32: a dark question is drawn in its window's mode, and leaves no GDI ob
             const has = win32.GetGuiResources(win32.current_process, win32.GR_GDIOBJECTS);
             errdefer std.debug.print("drawn: {d} GDI objects, then {d}\n", .{ had, has });
             try std.testing.expect(has < had + rounds / 2);
+            try std.testing.expectEqual(
+                win32.RECT{ .left = printed.width, .top = printed.height, .right = 0, .bottom = 0 },
+                printed.inked(SearchBar.Colors.of(true).bar),
+            );
         }
     };
     const message: MessageDialog.Message = .{
