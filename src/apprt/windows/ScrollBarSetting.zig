@@ -49,11 +49,16 @@ token: ?EventToken = null,
 /// As the Settings app last left it: its DWORD under Accessibility, 0 for
 /// always shown, absent until the setting is first changed.
 pub fn init() Setting {
+    return fromRegistry(L("Control Panel\\Accessibility"));
+}
+
+/// `init`, from the current user's key `subkey`.
+fn fromRegistry(subkey: win32.LPCWSTR) Setting {
     var value: win32.DWORD = 1;
     var size: win32.DWORD = @sizeOf(win32.DWORD);
     const rc = win32.RegGetValueW(
         win32.HKEY_CURRENT_USER,
-        L("Control Panel\\Accessibility"),
+        subkey,
         L("DynamicScrollbars"),
         win32.RRF_RT_REG_DWORD,
         null,
@@ -237,6 +242,26 @@ test "win32: the scroll bar setting's interface has the slots Windows gives it" 
     try testing.expectEqual(9 * slot, @sizeOf(IUISettings5.VTable));
     // A delegate: IUnknown's 3 and Invoke.
     try testing.expectEqual(3 * slot, @offsetOf(Changed.VTable, "Invoke"));
+}
+
+test "win32: the scroll bar setting is read as Settings leaves it, and is to hide when never set" {
+    var path_buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buf, "Software\\GhosttyTest\\{d}\\scroll-bars", .{std.os.windows.GetCurrentProcessId()});
+    var path_w: [96]u16 = undefined;
+    const n = try std.unicode.utf8ToUtf16Le(&path_w, path);
+    path_w[n] = 0;
+    const subkey = path_w[0..n :0];
+    // No key, and then no value in it.
+    try testing.expect(fromRegistry(subkey).hide);
+    var key: win32.HKEY = undefined;
+    try testing.expectEqual(0, win32.RegCreateKeyExW(win32.HKEY_CURRENT_USER, subkey, 0, null, win32.REG_OPTION_NON_VOLATILE, win32.KEY_SET_VALUE, null, &key, null));
+    defer _ = win32.RegDeleteTreeW(win32.HKEY_CURRENT_USER, subkey);
+    defer _ = win32.RegCloseKey(key);
+    try testing.expect(fromRegistry(subkey).hide);
+    for ([_]win32.DWORD{ 0, 1 }) |value| {
+        try testing.expectEqual(0, win32.RegSetValueExW(key, L("DynamicScrollbars"), 0, win32.REG_DWORD, std.mem.asBytes(&value), @sizeOf(win32.DWORD)));
+        try testing.expectEqual(value != 0, fromRegistry(subkey).hide);
+    }
 }
 
 test "win32: a change of the scroll bar setting is posted, by a handler that counts its references" {
