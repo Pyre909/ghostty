@@ -40933,14 +40933,14 @@ fn expectBadgeAt(window: *const Window, surface: *const Surface) !void {
 /// For tests: what the window `hwnd` draws into a DC for its
 /// WM_PRINTCLIENT, kept in a bitmap as big as its client area to read the
 /// colours of.
-const Printed = struct {
+pub const Printed = struct {
     dc: win32.HDC,
     bitmap: win32.HGDIOBJ,
     old: ?win32.HGDIOBJ,
     width: i32,
     height: i32,
 
-    fn of(hwnd: win32.HWND) !Printed {
+    pub fn of(hwnd: win32.HWND) !Printed {
         const client = try clientRect(hwnd);
         if (client.right <= 0 or client.bottom <= 0) return error.TestUnexpectedResult;
         const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
@@ -40985,13 +40985,13 @@ const Printed = struct {
         return box;
     }
 
-    fn deinit(self: *const Printed) void {
+    pub fn deinit(self: *const Printed) void {
         if (self.old) |o| _ = win32.SelectObject(self.dc, o);
         _ = win32.DeleteObject(self.bitmap);
         _ = win32.DeleteDC(self.dc);
     }
 
-    fn at(self: *const Printed, x: i32, y: i32) win32.COLORREF {
+    pub fn at(self: *const Printed, x: i32, y: i32) win32.COLORREF {
         return win32.GetPixel(self.dc, x, y);
     }
 

@@ -717,16 +717,7 @@ test "win32: a scroll bar's theme says what colour its track is, the one the con
 /// For tests: the colour the control `hwnd` draws its track in, three
 /// quarters down.
 fn testTrackDrawn(hwnd: win32.HWND) !win32.COLORREF {
-    var client: RECT = undefined;
-    if (!win32.GetClientRect(hwnd, &client).toBool()) return error.TestUnexpectedResult;
-    const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
-    defer _ = win32.ReleaseDC(null, screen);
-    const mem = win32.CreateCompatibleDC(screen) orelse return error.TestUnexpectedResult;
-    defer _ = win32.DeleteDC(mem);
-    const bitmap = win32.CreateCompatibleBitmap(screen, client.right, client.bottom) orelse return error.TestUnexpectedResult;
-    defer _ = win32.DeleteObject(bitmap);
-    const old = win32.SelectObject(mem, bitmap) orelse return error.TestUnexpectedResult;
-    defer _ = win32.SelectObject(mem, old);
-    _ = win32.SendMessageW(hwnd, win32.WM_PRINTCLIENT, @intFromPtr(mem), win32.PRF_CLIENT);
-    return win32.GetPixel(mem, @divTrunc(client.right, 2), @divTrunc(client.bottom * 3, 4));
+    const printed: @import("App.zig").Printed = try .of(hwnd);
+    defer printed.deinit();
+    return printed.at(@divTrunc(printed.width, 2), @divTrunc(printed.height * 3, 4));
 }
