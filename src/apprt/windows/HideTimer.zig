@@ -47,7 +47,7 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         /// The overlay shows: it hides `ms` from now, in place of the
         /// time an earlier showing gave it. False if the timer cannot be
         /// started, which would leave the overlay shown: its owner hides
-        /// it.
+        /// it. The one of an earlier showing is stopped then.
         pub fn start(self: *Self, surface: *Surface, ms: u32) bool {
             if (!set(surface, ms)) {
                 self.stop(surface);

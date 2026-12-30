@@ -40462,6 +40462,8 @@ test "win32: a notice shows low over its terminal for three seconds, a new one i
     AppNotice.show(b, .reloaded);
     try std.testing.expect(!shown(hwnd));
     try std.testing.expect(b.overlays.app_notice.text == null);
+    try std.testing.expect(!b.overlays.app_notice.timer.running());
+    try std.testing.expect(!win32.KillTimer(b.hwnd, AppNotice.timer_id).toBool());
     AppNotice.Timer.test_fails = false;
     AppNotice.show(b, .reloaded);
     try expectNotice(window, b, "Reloaded the configuration");
@@ -40866,11 +40868,15 @@ test "win32: a resize overlay whose timer cannot be started hides, as it would n
     const o = &a.overlays.resize_overlay;
     var buf: [64]u8 = undefined;
 
-    // Shown, then a change whose timer cannot be started.
+    // Shown, then a change whose timer cannot be started: nor is the
+    // first one's left.
     testResize(window, 800, 500);
     try expectResizeAt(window, a, .center, try CoreResize.text(window, a, &buf));
+    try std.testing.expect(o.timer.running());
     ResizeOverlay.Timer.test_fails = true;
     testResize(window, 820, 500);
+    try std.testing.expect(!o.timer.running());
+    try std.testing.expect(!win32.KillTimer(a.hwnd, ResizeOverlay.timer_id).toBool());
     try std.testing.expect(!shown(o.hwnd.?));
     try std.testing.expect(o.text == null);
     try std.testing.expectEqualStrings("", try windowText(o.hwnd.?, &buf));
@@ -45000,10 +45006,13 @@ test "win32: a floating scroll bar is whole while the pointer is at it, and goes
     }
 
     // Its timer lost: it goes, as nothing would take it away.
+    try std.testing.expect(bar.timer.running());
     FloatingBar.Timer.test_fails = true;
     TestFloat.point(a.hwnd, 10, 40, 0);
     TestFloat.after(a, 200);
     try TestFloat.expectLook(a, .hidden);
+    try std.testing.expect(!bar.timer.running());
+    try std.testing.expect(!win32.KillTimer(a.hwnd, FloatingBar.timer_id).toBool());
 }
 
 test "win32: a floating scroll bar's thumb that comes under a resting pointer stays a thumb" {
