@@ -747,18 +747,10 @@ pub const Toasts = struct {
         const content = try String.init(xml);
         defer content.deinit();
 
-        const document = document: {
-            const class = try String.init(std.unicode.utf8ToUtf16LeStringLiteral("Windows.Data.Xml.Dom.XmlDocument"));
-            defer class.deinit();
-            var out: ?*anyopaque = null;
-            try win32.checkHr(win32.RoActivateInstance(class.handle, &out), error.ToastFailed, "toast: RoActivateInstance(XmlDocument)");
-            break :document @as(*com.IInspectable, @ptrCast(@alignCast(out orelse return error.ToastFailed)));
-        };
-        defer release(document);
-        const io = try query(document, IXmlDocumentIO);
+        const io = try win32.activate(IXmlDocumentIO, "Windows.Data.Xml.Dom.XmlDocument", error.ToastFailed, "toast");
         defer release(io);
         try win32.checkHr(io.vtable.LoadXml(io, content.handle), error.ToastFailed, "toast: LoadXml");
-        const xml_document = try query(document, IXmlDocument);
+        const xml_document = try query(io, IXmlDocument);
         defer release(xml_document);
 
         var notification: ?*IToastNotification = null;

@@ -1335,7 +1335,7 @@ pub fn activate(comptime T: type, comptime class: []const u8, comptime fail: any
     defer _ = WindowsDeleteString(name);
 
     var out: ?*anyopaque = null;
-    try checkHr(RoActivateInstance(name, &out), fail, what ++ ": RoActivateInstance");
+    try checkHr(RoActivateInstance(name, &out), fail, what ++ ": RoActivateInstance(" ++ class ++ ")");
     const object: *com.IUnknown = @ptrCast(@alignCast(out orelse return fail));
     defer com.release(object);
 
