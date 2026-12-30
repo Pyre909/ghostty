@@ -18,9 +18,9 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         const Self = @This();
 
         /// When the overlay hides, in `now`'s milliseconds: the time it
-        /// was given after it last showed (`start`); 0 while the timer
+        /// was given after it last showed (`start`); null while the timer
         /// does not run.
-        hides_at: u64 = 0,
+        hides_at: ?u64 = null,
 
         /// For tests: the time the overlay is driven with (`now`), in
         /// place of GetTickCount64's.
@@ -60,11 +60,13 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         /// Stop the timer, if it runs.
         pub fn stop(self: *Self, surface: *Surface) void {
             if (self.running()) _ = win32.KillTimer(surface.hwnd, id);
-            self.hides_at = 0;
+            self.hides_at = null;
         }
 
+        /// Whether the timer runs: it was started, and has neither been
+        /// stopped nor fired for the overlay to hide.
         pub fn running(self: *const Self) bool {
-            return self.hides_at != 0;
+            return self.hides_at != null;
         }
 
         /// The timer fired on `surface`: whether the overlay is to hide
@@ -75,13 +77,12 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         /// the overlay hides now.
         pub fn fired(self: *Self, surface: *Surface, showing: bool) bool {
             const t = now();
-            if (showing and t < self.hides_at) {
-                const rest = @min(self.hides_at - t, std.math.maxInt(u32));
+            if (showing) if (self.hides_at) |at| if (t < at) {
+                const rest = @min(at - t, std.math.maxInt(u32));
                 if (set(surface, @intCast(rest))) return false;
                 log.warn("cannot start an overlay's timer again id={} err={}", .{ id, win32.GetLastError() });
-            }
-            _ = win32.KillTimer(surface.hwnd, id);
-            self.hides_at = 0;
+            };
+            self.stop(surface);
             return true;
         }
     };

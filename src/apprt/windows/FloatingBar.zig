@@ -315,7 +315,7 @@ fn arm(surface: *Surface) void {
     const self = &surface.overlays.floating_bar;
     const now = Timer.now();
     const ms = self.clock.next(now) orelse return self.timer.stop(surface);
-    if (self.timer.running() and self.timer.hides_at <= now +| ms) return;
+    if (self.timer.hides_at) |at| if (at <= now +| ms) return;
     if (self.timer.start(surface, ms)) return;
     // It would stay as it is for good.
     log.warn("cannot start the scroll bar's timer err={}", .{win32.GetLastError()});
