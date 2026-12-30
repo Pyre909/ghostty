@@ -143,6 +143,7 @@ drepper
 dungdm93
 dzhlobo
 edsarmiento
+eikehein
 ekaterinepapava
 ekusiadadus
 elias8
@@ -189,10 +190,12 @@ heaths
 heddxh heddxh
 heitoraugustoln
 helium777
+hermanmalik
 -highimpact-dev Disrespectful AI user
 hlcfan
 howdeploy
 hqnna
+hu13
 huge
 hulet
 i999rri
@@ -266,7 +269,9 @@ lotheac
 louisunlimited
 luisnquin
 lynicis
+m-cro
 mac0ne
+mackness
 maddythewisp
 magnussp
 mahnokropotkinvich
@@ -418,6 +423,7 @@ tdgroot
 tdslot
 teddytennant
 thapakrish
+thauma109
 thirstycrow
 -thomas-trijindev No human in the loop
 thomasfedb
@@ -435,6 +441,7 @@ tsacha
 tuananh
 turbolent
 tweedbeetle
+uchout
 uhojin
 unphased
 unsaltedscholar

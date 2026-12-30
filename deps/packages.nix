@@ -101,10 +101,10 @@
       url = "https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1-docking.tar.gz";
       hash = "sha256-+/inTKzb/8y8sEYEuVIU/6o9GtT706WvkADn/TLOfrE=";
     };
-    "N-V-__8AAC0RCQAM8v1K05VqPRxyISHQqDYTdNm6xO3zP5mu" = fetchzip {
+    "N-V-__8AAKCYCQCtv4pd3fbQeBTXLiXtbw4WWZXRZDHsNdon" = fetchzip {
       name = "iterm2_themes";
-      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261214-150734-5783bad.tgz";
-      hash = "sha256-QAnQ+tRg9xilGX8OQl/lYoaqufJriMmirGBOB9igR8A=";
+      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261221-150527-81b7607.tgz";
+      hash = "sha256-kI0oKt2W3PwhG6mUdpZebsBJIkrh3O/0Hd1w8npmPvc=";
     };
     "N-V-__8AAIs9BgCF_swp81fS2tAWIJytW8NCUa6EbSOygPE3" = fetchzip {
       name = "iterm2_themes_windows";
