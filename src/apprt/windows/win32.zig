@@ -1435,6 +1435,29 @@ pub extern "user32" fn SetKeyboardState(key_state: *const [256]BYTE) callconv(.w
 /// For tests: wait without pumping messages.
 /// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep
 pub extern "kernel32" fn Sleep(ms: DWORD) callconv(.winapi) void;
+/// For tests: a manifest's assemblies for what the thread makes while the
+/// context is on, in a process without that manifest.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-actctxw
+pub const ACTCTXW = extern struct {
+    cbSize: DWORD = @sizeOf(ACTCTXW),
+    dwFlags: DWORD = 0,
+    lpSource: ?LPCWSTR = null,
+    wProcessorArchitecture: u16 = 0,
+    wLangId: u16 = 0,
+    lpAssemblyDirectory: ?LPCWSTR = null,
+    lpResourceName: ?LPCWSTR = null,
+    lpApplicationName: ?LPCWSTR = null,
+    hModule: ?HMODULE = null,
+};
+/// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createactctxw
+/// INVALID_HANDLE_VALUE when it fails.
+pub extern "kernel32" fn CreateActCtxW(ctx: *const ACTCTXW) callconv(.winapi) HANDLE;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-releaseactctx
+pub extern "kernel32" fn ReleaseActCtx(ctx: HANDLE) callconv(.winapi) void;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-activateactctx
+pub extern "kernel32" fn ActivateActCtx(ctx: HANDLE, cookie: *usize) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-deactivateactctx
+pub extern "kernel32" fn DeactivateActCtx(flags: DWORD, cookie: usize) callconv(.winapi) BOOL;
 pub extern "user32" fn MapVirtualKeyW(code: UINT, map_type: UINT) callconv(.winapi) UINT;
 pub extern "user32" fn GetKeyboardLayout(thread_id: DWORD) callconv(.winapi) ?HKL;
 /// The layouts the session has loaded: up to `count` of them in `list`.
@@ -2136,8 +2159,8 @@ pub extern "uxtheme" fn CloseThemeData(theme: HTHEME) callconv(.winapi) HRESULT;
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-getthemecolor
 pub extern "uxtheme" fn GetThemeColor(theme: HTHEME, part: c_int, state: c_int, prop: c_int, color: *COLORREF) callconv(.winapi) HRESULT;
 /// A vertical scroll bar's track below its thumb, with no pointer on it
-/// (vssym32.h).
-pub const SBP_LOWERTRACKVERT: c_int = 7;
+/// (vsstyle.h).
+pub const SBP_LOWERTRACKVERT: c_int = 6;
 pub const SCRBS_NORMAL: c_int = 1;
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-drawthemebackground
 pub extern "uxtheme" fn DrawThemeBackground(theme: HTHEME, hdc: HDC, part: c_int, state: c_int, rect: *const RECT, clip: ?*const RECT) callconv(.winapi) HRESULT;

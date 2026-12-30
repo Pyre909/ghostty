@@ -667,14 +667,64 @@ test "win32: a whole floating scroll bar is its thumb half a second after the po
     try testing.expectEqual(Look.hidden, c.look);
 }
 
-test "win32: a scroll bar's theme says what colour its track is" {
-    const hwnd = win32.CreateWindowExW(0, L("SCROLLBAR"), null, win32.SBS_VERT, 0, 0, 20, 200, null, null, null, null) orelse
+test "win32: a scroll bar's theme says what colour its track is, the one the control draws it in" {
+    // A control is drawn in its theme only where a manifest asks for
+    // version 6 of the common controls, as the app's does and the test
+    // runner's does not: without it the track is a pattern, light in the
+    // dark theme too.
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "v6.manifest", .data =
+        \\<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly>
+        \\<assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+        \\ processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+        \\</dependentAssembly></dependency></assembly>
+    });
+    const path = try tmp.dir.realPathFileAlloc(testing.io, "v6.manifest", alloc);
+    defer alloc.free(path);
+    const wide = try std.unicode.wtf8ToWtf16LeAllocZ(alloc, path);
+    defer alloc.free(wide);
+    const context = win32.CreateActCtxW(&.{ .lpSource = wide.ptr });
+    try testing.expect(context != win32.INVALID_HANDLE_VALUE);
+    defer win32.ReleaseActCtx(context);
+    var cookie: usize = 0;
+    try testing.expect(win32.ActivateActCtx(context, &cookie).toBool());
+    defer _ = win32.DeactivateActCtx(0, cookie);
+
+    // A child, as the app's is: one without a parent draws nothing in the
+    // dark theme once another test gave a terminal's own bar its rows.
+    const parent = win32.CreateWindowExW(0, L("STATIC"), null, 0, 0, 0, 200, 300, null, null, null, null) orelse
         return error.TestUnexpectedResult;
-    defer _ = win32.DestroyWindow(hwnd);
+    defer _ = win32.DestroyWindow(parent);
+    const hwnd = win32.CreateWindowExW(0, L("SCROLLBAR"), null, win32.WS_CHILD | win32.SBS_VERT, 0, 0, 20, 200, parent, null, null, null) orelse
+        return error.TestUnexpectedResult;
+    // The thumb at the top, a small one: the track under it.
+    const info: win32.SCROLLINFO = .{ .fMask = win32.SIF_ALL, .nMin = 0, .nMax = 999, .nPage = 50, .nPos = 0 };
+    _ = win32.SetScrollInfo(hwnd, win32.SB_CTL, &info, .FALSE);
     // Without a theme, as on a desktop with none, there is none to ask.
     const light = trackColor(hwnd) orelse return error.SkipZigTest;
     try testing.expect(SystemColors.isLight(light));
+    try testing.expectEqual(light, try testTrackDrawn(hwnd));
     try testing.expect(win32.SetWindowTheme(hwnd, L("DarkMode_Explorer"), null) >= 0);
     const dark = trackColor(hwnd) orelse return error.TestUnexpectedResult;
     try testing.expect(!SystemColors.isLight(dark));
+    try testing.expectEqual(dark, try testTrackDrawn(hwnd));
+}
+
+/// For tests: the colour the control `hwnd` draws its track in, three
+/// quarters down.
+fn testTrackDrawn(hwnd: win32.HWND) !win32.COLORREF {
+    var client: RECT = undefined;
+    if (!win32.GetClientRect(hwnd, &client).toBool()) return error.TestUnexpectedResult;
+    const screen = win32.GetDC(null) orelse return error.TestUnexpectedResult;
+    defer _ = win32.ReleaseDC(null, screen);
+    const mem = win32.CreateCompatibleDC(screen) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteDC(mem);
+    const bitmap = win32.CreateCompatibleBitmap(screen, client.right, client.bottom) orelse return error.TestUnexpectedResult;
+    defer _ = win32.DeleteObject(bitmap);
+    const old = win32.SelectObject(mem, bitmap) orelse return error.TestUnexpectedResult;
+    defer _ = win32.SelectObject(mem, old);
+    _ = win32.SendMessageW(hwnd, win32.WM_PRINTCLIENT, @intFromPtr(mem), win32.PRF_CLIENT);
+    return win32.GetPixel(mem, @divTrunc(client.right, 2), @divTrunc(client.bottom * 3, 4));
 }
