@@ -307,9 +307,7 @@ const Units = struct {
         var tm: win32.TEXTMETRICW = std.mem.zeroes(win32.TEXTMETRICW);
         _ = win32.GetTextMetricsW(dc, &tm);
         const letters = L("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
-        var r: win32.RECT = std.mem.zeroes(win32.RECT);
-        _ = win32.DrawTextW(dc, letters, letters.len, &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
-        self.x = @max(@divTrunc(@divTrunc(r.right, 26) + 1, 2), 1);
+        self.x = @max(@divTrunc(@divTrunc(win32.lineWidth(dc, letters), 26) + 1, 2), 1);
         self.y = @max(tm.tmHeight, 1);
         return self;
     }

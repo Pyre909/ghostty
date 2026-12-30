@@ -1628,7 +1628,7 @@ fn draw(
         if (tab.shortcut.len > 0) if (wideFromUtf8(alloc, tab.shortcut)) |s| {
             defer alloc.free(s);
             Chrome.oneLine(s);
-            const wide = textWidth(hdc, s);
+            const wide = win32.lineWidth(hdc, s);
             // Not where it would leave the label less than half the row.
             if (wide <= @divTrunc(text.right - text.left, 2)) {
                 if (!hovered) canvas.text(s, text, faces.shortcut, SystemColors.on(row, colors.dim));
@@ -1639,7 +1639,7 @@ fn draw(
         if (wideFromUtf8(alloc, tab.title)) |s| {
             defer alloc.free(s);
             Chrome.oneLine(s);
-            canvas.text(s, labelPlace(title, text, textWidth(hdc, s)), faces.label, SystemColors.on(row, colors.text));
+            canvas.text(s, labelPlace(title, text, win32.lineWidth(hdc, s)), faces.label, SystemColors.on(row, colors.text));
         } else |_| {}
     }
 
@@ -1660,13 +1660,6 @@ fn draw(
 /// How far the "+" reaches from the middle of its card.
 fn plusReach(l: Layout) i32 {
     return @divTrunc(l.card_width, 12);
-}
-
-/// How wide `str`, a single line, is in `hdc`'s font.
-fn textWidth(hdc: win32.HDC, str: []const u16) i32 {
-    var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
-    _ = win32.DrawTextW(hdc, str.ptr, @intCast(str.len), &r, win32.DT_SINGLELINE | win32.DT_NOPREFIX | win32.DT_CALCRECT);
-    return r.right - r.left;
 }
 
 /// For tests: whether the pixel at `at` may differ between the overview

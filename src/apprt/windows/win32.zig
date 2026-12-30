@@ -2133,6 +2133,13 @@ pub const ODS_FOCUS: UINT = 0x0010;
 pub const ODS_NOFOCUSRECT: UINT = 0x0200;
 /// DrawTextW measures the text into the rect and draws nothing.
 pub const DT_CALCRECT: UINT = 0x0400;
+/// How wide `text` is in `hdc`'s font, on one line, as DrawTextW draws it.
+pub fn lineWidth(hdc: HDC, text: []const u16) i32 {
+    if (text.len == 0) return 0;
+    var r: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    _ = DrawTextW(hdc, text.ptr, @intCast(text.len), &r, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+    return r.right - r.left;
+}
 /// DrawTextW breaks lines between words to fit the rect's width.
 pub const DT_WORDBREAK: UINT = 0x0010;
 pub const DT_EXPANDTABS: UINT = 0x0040;
