@@ -1043,8 +1043,8 @@ pub const App = struct {
 
     /// End the wait `waitForHandoff` armed, for a console that came or
     /// one that did not in time; `run` then quits if no window is open.
-    /// OLE, which `startUp` left for the console's window to show first,
-    /// starts now.
+    /// OLE, and the documented answer for the scroll bars, which `startUp`
+    /// left for the console's window to show first, start now.
     fn endHandoffWait(self: *App) void {
         if (!self.awaiting_handoff) return;
         _ = win32.KillTimer(self.msg_hwnd, handoff_wait_timer_id);
@@ -1188,9 +1188,9 @@ pub const App = struct {
         /// (`requestDecorations`).
         decorations: *CoreSurface,
 
-        /// Give every window the decorations the configuration now asks
-        /// for (`configChange`), and every terminal the scroll bar it asks
-        /// for (`ScrollBar.restyle`), and lay each window out again, since
+        /// Give every window the decorations, and every terminal the
+        /// scroll bar (`ScrollBar.restyle`), that the configuration and
+        /// Windows' settings now ask for, and lay each window out again, as
         /// `window-show-tab-bar` may have changed; and a shown quick
         /// terminal the place its position, size and screen now give it
         /// (`Window.placeQuickAgain`), which resizes its terminals, so not

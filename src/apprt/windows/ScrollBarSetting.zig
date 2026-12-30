@@ -153,8 +153,8 @@ const IUISettings5 = extern struct {
 };
 
 /// TypedEventHandler<UISettings, UISettingsAutoHideScrollBarsChangedEventArgs>,
-/// which Windows calls on a thread of its own (measured). It posts
-/// `message` to `hwnd`, for the UI thread to ask again (`ask`). Agile and
+/// which Windows may call on any thread. It posts `message` to `hwnd`,
+/// for the UI thread to ask again (`ask`). Agile and
 /// counted as a toast's handler is (`toast.Activated`), and from the
 /// process's own allocator for the same reason: nothing says when Windows
 /// lets it go.
