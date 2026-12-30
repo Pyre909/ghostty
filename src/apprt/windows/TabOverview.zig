@@ -465,6 +465,10 @@ pub const Overview = struct {
     pressed: Hit = .none,
     pressed_tab: u64 = 0,
     middle: ?u64 = null,
+    /// Where the pointer was last over the window, null once it left: the
+    /// highlight follows the cards as they move under a pointer that does
+    /// not (`rehover`).
+    pointer: ?win32.POINT = null,
     /// Whether the window has asked for the WM_MOUSELEAVE that ends
     /// `hover`.
     tracking_leave: bool = false,
@@ -915,6 +919,12 @@ fn hitOf(window: *Window, lparam: win32.LPARAM) Hit {
     return l.hit(win32.xLparam(lparam), win32.yLparam(lparam));
 }
 
+/// Highlight what is under the pointer now, if it is over the window.
+fn rehover(window: *Window) void {
+    const at = window.overview.pointer orelse return;
+    setHover(window, if (layoutOf(window)) |l| l.hit(at.x, at.y) else .none);
+}
+
 fn setHover(window: *Window, hit: Hit) void {
     const o = &window.overview;
     if (std.meta.eql(o.hover, hit)) return;
@@ -1031,7 +1041,12 @@ pub fn wndProc(
         win32.WM_ERASEBKGND => return 1,
 
         win32.WM_PAINT => {
-            if (current) sync(window);
+            if (current) {
+                sync(window);
+                // Whatever moves the cards draws them again: the wheel, a
+                // key, the query, a tab that comes or goes, a resize.
+                rehover(window);
+            }
             paint(window, hwnd);
             if (current) askNext(window);
             return 0;
@@ -1090,13 +1105,14 @@ pub fn wndProc(
             // Against the cards as last read, with no `sync`: every
             // change to them draws the overview again, and the highlight
             // names no tab.
-            const hit: Hit = if (layoutOf(window)) |l| l.hit(win32.xLparam(lparam), win32.yLparam(lparam)) else .none;
-            setHover(window, hit);
+            o.pointer = .{ .x = win32.xLparam(lparam), .y = win32.yLparam(lparam) };
+            rehover(window);
             return 0;
         },
 
         win32.WM_MOUSELEAVE => {
             o.tracking_leave = false;
+            o.pointer = null;
             setHover(window, .none);
             return 0;
         },

@@ -37777,6 +37777,87 @@ test "win32: the tab overview's wheel scrolls its rows, a fraction of a notch at
     app.requests.clearRetainingCapacity();
 }
 
+test "win32: what is under a pointer that rests on the tab overview is highlighted as the cards move under it" {
+    // The wheel moves the cards and not the pointer, and Windows says
+    // nothing of the card that is under it then: the next paint finds it,
+    // so the highlight is on the card a click would show.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_set_focus = &FocusSeen.seen;
+    defer Window.test_set_focus = null;
+    FocusSeen.last = null;
+
+    const t = try TestOverview.init(&app);
+    const window = t.window;
+    const o = &window.overview;
+    // One column, so three rows and the "+"'s, more than show.
+    const m: TabOverview.Metrics = .init(Window.dpiOf(&app, window.hwnd));
+    testResize(window, 2 * m.pad + m.card_min + 8 * m.gap, 2 * m.card_min);
+    window.relayout();
+    try toggleOverview(&app, t.panes[0]);
+    const hwnd = o.hwnd.?;
+    const paint = struct {
+        fn f(h: win32.HWND) void {
+            _ = win32.SendMessageW(h, win32.WM_PAINT, 0, 0);
+        }
+    }.f;
+
+    // On the first card's close glyph.
+    const box = TabOverview.layoutOf(window).?.closeRect(0);
+    const at: win32.POINT = .{ .x = @divTrunc(box.left + box.right, 2), .y = @divTrunc(box.top + box.bottom, 2) };
+    _ = win32.SendMessageW(hwnd, win32.WM_MOUSEMOVE, 0, testMid(box));
+    try std.testing.expectEqual(TabOverview.Hit{ .close = 0 }, o.hover);
+
+    // Down by thirds of a card: always what is there.
+    var last: TabOverview.Hit = o.hover;
+    var changes: usize = 0;
+    for (0..12) |_| {
+        _ = win32.SendMessageW(hwnd, win32.WM_MOUSEWHEEL, testWheel(-120), 0);
+        paint(hwnd);
+        const hit = TabOverview.layoutOf(window).?.hit(at.x, at.y);
+        try std.testing.expectEqual(hit, o.hover);
+        if (!std.meta.eql(hit, last)) changes += 1;
+        last = hit;
+    }
+    try std.testing.expect(changes >= 2);
+    try std.testing.expect(o.hover != .close or o.hover.close != 0);
+
+    // A key that moves the selection back to the first card scrolls too.
+    overviewKey(window, win32.VK_HOME);
+    overviewKey(window, win32.VK_UP);
+    overviewKey(window, win32.VK_UP);
+    paint(hwnd);
+    try std.testing.expectEqual(TabOverview.layoutOf(window).?.hit(at.x, at.y), o.hover);
+
+    // A tab that closes takes its card away: at the end of the list, the
+    // card before it comes down to the pointer.
+    for (0..12) |_| _ = win32.SendMessageW(hwnd, win32.WM_MOUSEWHEEL, testWheel(-120), 0);
+    paint(hwnd);
+    const l = TabOverview.layoutOf(window).?;
+    try std.testing.expectEqual(l.max_scroll, l.scroll);
+    const low: win32.POINT = .{ .x = @divTrunc(l.cardRect(2).left + l.cardRect(2).right, 2), .y = l.cardRect(2).bottom - 1 };
+    _ = win32.SendMessageW(hwnd, win32.WM_MOUSEMOVE, 0, testPoint(low.x, low.y));
+    try std.testing.expectEqual(TabOverview.Hit{ .card = 2 }, o.hover);
+    try std.testing.expect(t.panes[2].destroy());
+    paint(hwnd);
+    try std.testing.expectEqual(TabOverview.Hit{ .card = 1 }, o.hover);
+
+    // Once the pointer has left, nothing is under it wherever they go.
+    _ = win32.SendMessageW(hwnd, win32.WM_MOUSELEAVE, 0, 0);
+    try std.testing.expectEqual(TabOverview.Hit.none, o.hover);
+    for ([_]i16{ -120, 120 }) |turn| {
+        _ = win32.SendMessageW(hwnd, win32.WM_MOUSEWHEEL, testWheel(turn), 0);
+        paint(hwnd);
+        try std.testing.expectEqual(TabOverview.Hit.none, o.hover);
+    }
+}
+
 test "win32: toggle_command_palette opens the command palette over its window, and closes it" {
     // GTK's toggle: the palette opens over the window, at the top centre
     // of the area under the tab bar, above every terminal, its field with
