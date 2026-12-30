@@ -45015,6 +45015,43 @@ test "win32: a floating scroll bar is whole while the pointer is at it, and goes
     try std.testing.expect(!win32.KillTimer(a.hwnd, FloatingBar.timer_id).toBool());
 }
 
+test "win32: a pointer on a floating scroll bar's strip brings its thumb's timer forward" {
+    // The thumb shows for two seconds. A pointer that comes to the strip
+    // meanwhile makes the bar whole 0.4 seconds from then all the same,
+    // so the timer that runs is started again, to fire sooner.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestFloat.start(&app);
+    defer TestFloat.stop();
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    const client = try clientRect(a.hwnd);
+    const timer = &a.overlays.floating_bar.timer;
+
+    try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
+    try TestFloat.expectLook(a, .thumb);
+    try std.testing.expectEqual(3000, timer.hides_at);
+    FloatingBar.Timer.test_now = 1100;
+    TestFloat.point(a.hwnd, client.right - ScrollBar.barWidth(a), 40, 0);
+    try TestFloat.expectLook(a, .thumb);
+    try std.testing.expectEqual(1500, timer.hides_at);
+    // Windows' timer too, long before the two seconds are over.
+    try std.testing.expect(timerFires(a, FloatingBar.timer_id, 1000));
+    TestFloat.after(a, 400);
+    try TestFloat.expectLook(a, .whole);
+}
+
 test "win32: a floating scroll bar's thumb that comes under a resting pointer stays a thumb" {
     // Output and the wheel move the thumb under a pointer that was left at
     // the terminal's right edge: only a move of the pointer's makes the bar
