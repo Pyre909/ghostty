@@ -45418,10 +45418,12 @@ test "win32: a floating scroll bar's theme goes by its terminal's background, li
     window.tab().tree = try .init(alloc, a);
     window.tab().focused = a;
     window.relayout();
+    // Without a theme, as on a desktop with none, there is none to ask.
+    const theme = win32.OpenThemeData(a.hwnd, L("SCROLLBAR")) orelse return error.SkipZigTest;
+    _ = win32.CloseThemeData(theme);
     try std.testing.expect(try testRows(&app, a, 1000, 950, 50));
     try std.testing.expect(try testRows(&app, a, 1000, 900, 50));
-    // Without a theme, as on a desktop with none, there is none to ask.
-    if (FloatingBar.cannot_float) return error.SkipZigTest;
+    try std.testing.expect(!FloatingBar.cannot_float);
     const bar = &a.overlays.floating_bar;
     for ([_]struct { terminal.color.RGB, bool }{
         .{ .{ .r = 0xFA, .g = 0xFA, .b = 0xFA }, false },

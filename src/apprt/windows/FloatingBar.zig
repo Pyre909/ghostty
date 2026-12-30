@@ -703,7 +703,9 @@ test "win32: a scroll bar's theme says what colour its track is, the one the con
     const info: win32.SCROLLINFO = .{ .fMask = win32.SIF_ALL, .nMin = 0, .nMax = 999, .nPage = 50, .nPos = 0 };
     _ = win32.SetScrollInfo(hwnd, win32.SB_CTL, &info, .FALSE);
     // Without a theme, as on a desktop with none, there is none to ask.
-    const light = trackColor(hwnd) orelse return error.SkipZigTest;
+    const theme = win32.OpenThemeData(hwnd, L("SCROLLBAR")) orelse return error.SkipZigTest;
+    _ = win32.CloseThemeData(theme);
+    const light = trackColor(hwnd) orelse return error.TestUnexpectedResult;
     try testing.expect(SystemColors.isLight(light));
     try testing.expectEqual(light, try testTrackDrawn(hwnd));
     try testing.expect(win32.SetWindowTheme(hwnd, L("DarkMode_Explorer"), null) >= 0);
