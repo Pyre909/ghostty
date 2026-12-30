@@ -567,17 +567,24 @@ pub fn undo(self: *Undo, app: *App) bool {
     return true;
 }
 
-/// Make the terminals of `t`, parked by an entry, live again, told the
-/// scale `rescale` their window took on meanwhile, if any, and given the
-/// scroll bar the others have by now (`App.redecorate` passes them by).
+/// Make the terminals of `t`, parked by an entry, live again, given what
+/// the others were meanwhile (`resync`).
 fn wake(t: *Window.Tab, rescale: ?u16) void {
     var it = t.tree.iterator();
     while (it.next()) |leaf| {
         leaf.view.parked = false;
         leaf.view.closing = false;
-        if (rescale) |scale| leaf.view.scaleChanged(scale);
-        ScrollBar.restyle(leaf.view);
+        resync(leaf.view, rescale);
     }
+}
+
+/// Give `surface`, which comes back from an entry, what the terminals in
+/// windows were given meanwhile: the scale `rescale` its window took on, if
+/// any, and the scroll bar the others have by now (`App.redecorate` passes
+/// it by).
+fn resync(surface: *Surface, rescale: ?u16) void {
+    if (rescale) |scale| surface.scaleChanged(scale);
+    ScrollBar.restyle(surface);
 }
 
 /// What `restore` did with an entry.
@@ -624,8 +631,7 @@ fn restore(self: *Undo, app: *App, entry: *Entry) Restored {
             }
             // The tab has the tree from here on.
             window.setTree(pane.tab, pane.tree);
-            if (rescale) |scale| surface.scaleChanged(scale);
-            ScrollBar.restyle(surface);
+            resync(surface, rescale);
             if (pane.tab == window.tab()) {
                 window.showPane(surface);
             } else {
