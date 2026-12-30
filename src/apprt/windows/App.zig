@@ -36415,7 +36415,8 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
     var boxes: usize = 0;
     var signs: usize = 0;
     var pluses: usize = 0;
-    var corners: usize = 0;
+    // The corners seen without a contrast theme's outline, and with one.
+    var corners: [2]usize = @splat(0);
     const Case = struct { hover: TabOverview.Hit = .none, pressed: TabOverview.Hit = .none, dark: bool = true, selected: usize = 0, scroll: i32 = 0, width: i32 = 1000, height: i32 = 700, contrast: ?usize = null };
     defer SystemColors.forget();
     defer SystemColors.test_contrast = null;
@@ -36571,13 +36572,12 @@ test "win32: the tab overview's layer and GDI draw the same overview" {
                 try std.testing.expectEqual(colors.ground, layer.at(first.left, y));
                 if (colors.outline == null) try std.testing.expect(gdi.at(first.left, y) != colors.ground);
             }
-            corners += 1;
+            corners[@intFromBool(colors.outline != null)] += 1;
         }
     }
     try std.testing.expectEqual(2, scrolled);
     try std.testing.expect(under > 0 and marks > 0 and boxes > 0 and signs > 0 and pluses > 0);
-    // With and without an outline.
-    try std.testing.expect(corners > 2);
+    try std.testing.expect(corners[0] > 0 and corners[1] > 0);
 }
 
 test "win32: a tab overview card has its shortcut at rest and its close glyph under the pointer, the label where it was" {
