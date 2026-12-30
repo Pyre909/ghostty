@@ -82,7 +82,11 @@ pub fn start(self: *Setting, hwnd: HWND, message: win32.UINT) bool {
 /// Let go of what `start` took, before COM is uninitialized.
 pub fn stop(self: *Setting) void {
     const settings = self.settings orelse return;
-    if (self.token) |token| _ = settings.vtable.remove_AutoHideScrollBarsChanged(settings, token);
+    if (self.token) |token| win32.checkHr(
+        settings.vtable.remove_AutoHideScrollBarsChanged(settings, token),
+        error.UISettingsFailed,
+        "scroll bars: remove_AutoHideScrollBarsChanged",
+    ) catch {};
     com.release(settings);
     self.token = null;
     self.settings = null;
