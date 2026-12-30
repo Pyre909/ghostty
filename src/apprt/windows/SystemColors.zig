@@ -262,19 +262,7 @@ const IUISettings3 = extern struct {
 };
 
 fn ask() error{UISettingsFailed}!Accent {
-    const class = std.unicode.utf8ToUtf16LeStringLiteral("Windows.UI.ViewManagement.UISettings");
-    var name: win32.HSTRING = null;
-    try win32.checkHr(win32.WindowsCreateString(class.ptr, @intCast(class.len), &name), error.UISettingsFailed, "accent: WindowsCreateString");
-    defer _ = win32.WindowsDeleteString(name);
-
-    var out: ?*anyopaque = null;
-    try win32.checkHr(win32.RoActivateInstance(name, &out), error.UISettingsFailed, "accent: RoActivateInstance");
-    const object: *com.IUnknown = @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
-    defer com.release(object);
-
-    out = null;
-    try win32.checkHr(object.vtable.QueryInterface(object, &IUISettings3.IID, &out), error.UISettingsFailed, "accent: QueryInterface");
-    const settings: *IUISettings3 = @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
+    const settings = try win32.activate(IUISettings3, "Windows.UI.ViewManagement.UISettings", error.UISettingsFailed, "accent");
     defer com.release(settings);
 
     return .{

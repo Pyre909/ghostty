@@ -1325,6 +1325,25 @@ pub extern "api-ms-win-core-winrt-l1-1-0" fn RoActivateInstance(
     instance: *?*anyopaque,
 ) callconv(.winapi) HRESULT;
 
+/// A new object of the Windows Runtime class `class`, by its interface `T`
+/// (`T.IID`); the caller releases it. What fails is logged as `what`'s,
+/// and given as `fail` (`checkHr`).
+pub fn activate(comptime T: type, comptime class: []const u8, comptime fail: anytype, comptime what: []const u8) @TypeOf(fail)!*T {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral(class);
+    var name: HSTRING = null;
+    try checkHr(WindowsCreateString(wide.ptr, @intCast(wide.len), &name), fail, what ++ ": WindowsCreateString");
+    defer _ = WindowsDeleteString(name);
+
+    var out: ?*anyopaque = null;
+    try checkHr(RoActivateInstance(name, &out), fail, what ++ ": RoActivateInstance");
+    const object: *com.IUnknown = @ptrCast(@alignCast(out orelse return fail));
+    defer com.release(object);
+
+    out = null;
+    try checkHr(object.vtable.QueryInterface(object, &T.IID, &out), fail, what ++ ": QueryInterface");
+    return @ptrCast(@alignCast(out orelse return fail));
+}
+
 // IMM32. Both forms are in client coordinates of the context's window.
 pub const HIMC = *opaque {};
 pub const COMPOSITIONFORM = extern struct { dwStyle: DWORD, ptCurrentPos: POINT, rcArea: RECT };

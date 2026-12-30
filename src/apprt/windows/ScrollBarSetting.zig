@@ -117,18 +117,7 @@ pub fn ask(self: *Setting) bool {
 const Error = error{UISettingsFailed};
 
 fn make() Error!*IUISettings5 {
-    const class = std.unicode.utf8ToUtf16LeStringLiteral("Windows.UI.ViewManagement.UISettings");
-    var name: win32.HSTRING = null;
-    try win32.checkHr(win32.WindowsCreateString(class.ptr, @intCast(class.len), &name), error.UISettingsFailed, "scroll bars: WindowsCreateString");
-    defer _ = win32.WindowsDeleteString(name);
-    var out: ?*anyopaque = null;
-    try win32.checkHr(win32.RoActivateInstance(name, &out), error.UISettingsFailed, "scroll bars: RoActivateInstance");
-    const object: *com.IInspectable = @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
-    defer com.release(object);
-    const u = com.unknown(object);
-    out = null;
-    try win32.checkHr(u.vtable.QueryInterface(u, &IUISettings5.IID, &out), error.UISettingsFailed, "scroll bars: QueryInterface");
-    return @ptrCast(@alignCast(out orelse return error.UISettingsFailed));
+    return win32.activate(IUISettings5, "Windows.UI.ViewManagement.UISettings", error.UISettingsFailed, "scroll bars");
 }
 
 fn watch(settings: *IUISettings5, hwnd: HWND, message: win32.UINT) Error!EventToken {
