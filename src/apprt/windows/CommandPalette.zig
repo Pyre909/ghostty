@@ -2539,7 +2539,7 @@ test "win32: the command palette's colours follow its terminal's background" {
 }
 
 /// The largest of the channels' differences between `a` and `b`.
-fn distance(a: win32.COLORREF, b: win32.COLORREF) u32 {
+pub fn distance(a: win32.COLORREF, b: win32.COLORREF) u32 {
     var most: u32 = 0;
     for (0..3) |i| {
         const shift: u5 = @intCast(8 * i);

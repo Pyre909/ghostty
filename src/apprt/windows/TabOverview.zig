@@ -31,6 +31,7 @@ const Chrome = @import("Chrome.zig");
 const CommandPalette = @import("CommandPalette.zig");
 const SearchBar = @import("SearchBar.zig");
 const Hint = @import("Hint.zig");
+const FrameColors = @import("FrameColors.zig");
 const SystemColors = @import("SystemColors.zig");
 const Transparency = @import("Transparency.zig");
 const Mica = @import("Mica.zig");
@@ -1687,6 +1688,64 @@ pub fn testSmooth(l: Layout, at: win32.POINT) bool {
         return contains(.{ .left = r.left + inset, .top = r.top, .right = r.right - inset, .bottom = r.bottom }, at.x, at.y);
     }
     return false;
+}
+
+test "win32: the tab overview's parts stand out from what they lie on, whatever the window's colours" {
+    const testing = std.testing;
+    var window: Window = undefined;
+    const Frame = struct { dark: bool, colors: ?FrameColors = null };
+    for ([_]Frame{
+        .{ .dark = true },
+        .{ .dark = false },
+        .{ .dark = true, .colors = .{ .background = .{ .r = 0x14, .g = 0x34, .b = 0x2b }, .foreground = .{ .r = 0xe8, .g = 0xf1, .b = 0xec } } },
+        .{ .dark = false, .colors = .{ .background = .{ .r = 0xfd, .g = 0xf6, .b = 0xe3 }, .foreground = .{ .r = 0x47, .g = 0x5b, .b = 0x62 } } },
+    }) |frame| {
+        errdefer std.debug.print("{any}\n", .{frame});
+        window.dark_frame = frame.dark;
+        window.frame_colors = frame.colors;
+        const c: Colors = .of(&window);
+        try testing.expect(c.outline == null);
+        // Light in a light frame, dark in a dark one.
+        for ([_]win32.COLORREF{ c.ground, c.row, c.row_over, c.box, c.plus, c.plus_over, c.plus_down }) |color| {
+            errdefer std.debug.print("{x:0>6}\n", .{color});
+            try testing.expectEqual(!frame.dark, SystemColors.isLight(color));
+        }
+        // The field and the EDIT in it, which the search bar's colours
+        // paint, are one.
+        try testing.expectEqual(SearchBar.Colors.ofFrame(&window).field, c.field);
+        for ([_][2]win32.COLORREF{
+            .{ c.ground, c.row },
+            .{ c.ground, c.row_over },
+            .{ c.ground, c.field },
+            .{ c.ground, c.plus },
+            .{ c.row, c.row_over },
+            .{ c.row_over, c.box },
+            .{ c.plus, c.plus_over },
+            .{ c.plus, c.plus_down },
+            .{ c.plus_over, c.plus_down },
+        }) |two| {
+            errdefer std.debug.print("{x:0>6} and {x:0>6}\n", .{ two[0], two[1] });
+            try testing.expect(CommandPalette.distance(two[0], two[1]) >= 8);
+        }
+    }
+
+    // Under a contrast theme the cards are told from their ground by their
+    // outline, and what is under the pointer by the theme's own colour for
+    // it.
+    window.frame_colors = null;
+    defer {
+        SystemColors.test_contrast = null;
+        SystemColors.forget();
+    }
+    for (SystemColors.test_contrasts) |theme| {
+        SystemColors.test_contrast = theme;
+        SystemColors.forget();
+        const c: Colors = .of(&window);
+        try testing.expectEqual(theme.window, c.ground);
+        try testing.expectEqual(theme.text, c.outline);
+        for ([_]win32.COLORREF{ c.row, c.field, c.plus }) |color| try testing.expectEqual(theme.window, color);
+        for ([_]win32.COLORREF{ c.row_over, c.plus_over }) |color| try testing.expectEqual(theme.highlight, color);
+    }
 }
 
 test "win32: the tab overview's card has its tab's colour mark at its inset, the bar's size, and its label after" {
