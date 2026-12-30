@@ -18328,6 +18328,59 @@ test "win32: what undo brings back is told the scale its window took on meanwhil
     try std.testing.expectEqual(96, Scales.last);
 }
 
+test "win32: what undo brings back has the scroll bar the others were given meanwhile" {
+    // Windows' setting turned on or off while a terminal, a tab or a
+    // window is kept for undo passes it by, as it is in no window's tabs.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    TestFloat.start(&app);
+    defer TestFloat.stop();
+    defer ScrollBarSetting.test_hide = null;
+
+    const t = try TestUndo.init(&app);
+    const window = t.window;
+    const c = try testTab(&app, window);
+    const d = try testUndoOther(&app, t);
+    for ([_]*Surface{ t.a, t.b, c, d }) |pane| try std.testing.expect(!testHasBar(pane));
+
+    // A split, a tab and a window, each closed under the one setting and
+    // back under the other.
+    for ([_]enum { split, tab, window }{ .split, .tab, .window }, [_]bool{ false, true, false }) |what, hide| {
+        errdefer std.debug.print("{t}\n", .{what});
+        switch (what) {
+            .split => TestUndo.close(t.b),
+            .tab => {
+                try std.testing.expect(window.closeTabs(window.tabIndex(window.tabOf(t.a).?).?, .this));
+                testPump();
+            },
+            .window => {
+                _ = Window.wndProc(window.hwnd, win32.WM_CLOSE, 0, 0);
+                testPump();
+            },
+        }
+        try std.testing.expect(t.b.parked);
+        ScrollBarSetting.test_hide = hide;
+        _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_SCROLLBARS, 0, 0);
+        app.createRequested();
+        try std.testing.expectEqual(!hide, testHasBar(d));
+        try std.testing.expectEqual(hide, testHasBar(t.b));
+
+        try std.testing.expect(try app.performAction(.app, .undo, {}));
+        app.createRequested();
+        for ([_]*Surface{ t.a, t.b, c, d }) |pane| {
+            try std.testing.expect(!pane.parked);
+            try std.testing.expectEqual(!hide, testHasBar(pane));
+        }
+    }
+}
+
 test "win32: what undo brought back is not closed again once its window is gone" {
     const alloc = std.testing.allocator;
     var core_app: CoreApp = undefined;

@@ -34,6 +34,7 @@ const configpkg = @import("../../config.zig");
 const input = @import("../../input.zig");
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig").App;
+const ScrollBar = @import("ScrollBar.zig");
 const Surface = @import("Surface.zig").Surface;
 const Window = @import("Window.zig");
 const win32 = @import("win32.zig");
@@ -567,13 +568,15 @@ pub fn undo(self: *Undo, app: *App) bool {
 }
 
 /// Make the terminals of `t`, parked by an entry, live again, told the
-/// scale `rescale` their window took on meanwhile, if any.
+/// scale `rescale` their window took on meanwhile, if any, and given the
+/// scroll bar the others have by now (`App.redecorate` passes them by).
 fn wake(t: *Window.Tab, rescale: ?u16) void {
     var it = t.tree.iterator();
     while (it.next()) |leaf| {
         leaf.view.parked = false;
         leaf.view.closing = false;
         if (rescale) |scale| leaf.view.scaleChanged(scale);
+        ScrollBar.restyle(leaf.view);
     }
 }
 
@@ -622,6 +625,7 @@ fn restore(self: *Undo, app: *App, entry: *Entry) Restored {
             // The tab has the tree from here on.
             window.setTree(pane.tab, pane.tree);
             if (rescale) |scale| surface.scaleChanged(scale);
+            ScrollBar.restyle(surface);
             if (pane.tab == window.tab()) {
                 window.showPane(surface);
             } else {
