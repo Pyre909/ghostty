@@ -7071,8 +7071,9 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.hinstance = @ptrCast(std.os.windows.peb().ImageBaseAddress);
     app.get_dpi_for_window = null;
     app.is_window_arranged = null;
-    // As Windows' setting is unless it is changed, whatever it is here.
-    app.scroll_bars = .{};
+    // The bar at the side, whatever Windows' setting is here. A floating
+    // one needs more of its surroundings (`TestFloat`).
+    app.scroll_bars = .{ .hide = false };
     // The real ones, as `init` resolves them: no test stands in for them.
     app.bar_metric = ScrollBar.Metric.real;
     app.taskbar_created = 0;
@@ -7515,8 +7516,6 @@ test "win32: a window's terminal fills it, and both are freed once" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -7986,8 +7985,6 @@ test "win32: resize_split goes as far as a terminal's least, and back from where
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -8040,8 +8037,6 @@ test "win32: resize_split of a split under a held one starts where its line show
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -8328,8 +8323,6 @@ test "win32: a new window shows at window-position-x and window-position-y" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -21659,8 +21652,6 @@ test "win32: resize_window waits for run and resizes the window of a lone termin
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -21752,8 +21743,6 @@ test "win32: reset_window_size waits for run and gives the window a new one's si
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -27660,8 +27649,6 @@ test "win32: window-theme = ghostty gives the caption the configured colours" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -37750,8 +37737,6 @@ test "win32: toggle_command_palette opens the command palette over its window, a
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43406,8 +43391,6 @@ test "win32: scrollbar gives a terminal's bar the core's rows, and skips an upda
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43471,8 +43454,6 @@ test "win32: while its thumb is dragged the bar keeps its place, and takes the c
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43554,8 +43535,6 @@ test "win32: a press on the thumb that does not move it asks for no row at its r
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43621,8 +43600,6 @@ test "win32: a drag of the thumb back to its end follows the output, however far
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43723,8 +43700,6 @@ test "win32: every step to the bar's last row asks past the core's last, which t
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43823,8 +43798,6 @@ test "win32: a drag through a cleared scrollback ends with the bar where the cor
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43871,8 +43844,6 @@ test "win32: the bar's requests scroll the terminal to their row, once each" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -43969,8 +43940,6 @@ test "win32: scrollbar = never makes terminals without a bar, and its action is 
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     app.config.scrollbar = .never;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
@@ -44012,8 +43981,6 @@ test "win32: a new configuration's scrollbar gives the terminals their bar, or t
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44070,8 +44037,6 @@ test "win32: beside a divider a terminal's scroll bar keeps its pixels" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44140,8 +44105,6 @@ test "win32: a terminal's least width counts its scroll bar beside the cell" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44404,8 +44367,6 @@ test "win32: a press on the scroll bar runs its loop counted, and a teardown pos
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44504,8 +44465,6 @@ test "win32: a terminal's overlays, its search bar and the command palette stay 
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44590,8 +44549,6 @@ test "win32: a terminal's scroll bar takes its frame's dark or light theme" {
     core_app.alloc = alloc;
     var app: App = undefined;
     try testApp(&app, &core_app);
-    // Windows' "Always show scrollbars" is on: the bar at the side.
-    app.scroll_bars.hide = false;
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
@@ -44625,9 +44582,10 @@ test "win32: a terminal's scroll bar takes its frame's dark or light theme" {
     }
 }
 
-/// For tests: a floating scroll bar's surroundings (FloatingBar.zig): its
-/// time, the pointer's place and what is under it, the layering the test
-/// runner has none of, and a track's colour for each theme.
+/// For tests: a floating scroll bar's surroundings (FloatingBar.zig):
+/// Windows' setting that asks for one, its time, the pointer's place and
+/// what is under it, the layering the test runner has none of, and a
+/// track's colour for each theme.
 const TestFloat = struct {
     const dark_track: win32.COLORREF = 0x171717;
     const light_track: win32.COLORREF = 0xF0F0F0;
@@ -44637,7 +44595,8 @@ const TestFloat = struct {
     /// No theme says its track's colour.
     var no_theme = false;
 
-    fn start() void {
+    fn start(app: *App) void {
+        app.scroll_bars.hide = true;
         TestClear.start(0);
         under = null;
         no_theme = false;
@@ -44724,7 +44683,7 @@ test "win32: a floating scroll bar shows its thumb as the viewport moves, over t
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
 
     const window = try testFrame(&app);
@@ -44807,7 +44766,7 @@ test "win32: a floating scroll bar is whole while the pointer is at it, and goes
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
 
     const window = try testFrame(&app);
@@ -44914,7 +44873,7 @@ test "win32: what is done on a floating scroll bar moves its terminal's viewport
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
     SearchBar.test_perform = &PaletteSeen.seen;
     defer SearchBar.test_perform = null;
@@ -45006,7 +44965,7 @@ test "win32: a floating scroll bar's held thumb stays under the pointer as outpu
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
     SearchBar.test_perform = &FloatDrag.perform;
     defer SearchBar.test_perform = null;
@@ -45110,7 +45069,7 @@ test "win32: Windows' setting, a contrast theme or no layering puts the scroll b
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
     _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
     defer ScrollBarSetting.test_hide = null;
 
@@ -45200,7 +45159,7 @@ test "win32: a floating scroll bar's theme goes by its terminal's background, li
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
 
     const window = try testFrame(&app);
@@ -45242,7 +45201,7 @@ test "win32: a floating scroll bar goes with its terminal, hidden, moved to anot
     try registerClasses(app.hinstance);
     defer unregisterClasses(app.hinstance);
     defer testCleanup(&app);
-    TestFloat.start();
+    TestFloat.start(&app);
     defer TestFloat.stop();
 
     const window = try testFrame(&app);
