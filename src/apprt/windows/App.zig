@@ -18328,6 +18328,47 @@ test "win32: what undo brings back is told the scale its window took on meanwhil
     try std.testing.expectEqual(96, Scales.last);
 }
 
+test "win32: what undo brings back has its scroll bar in the theme the others were given meanwhile" {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+
+    const t = try TestUndo.init(&app);
+    const window = t.window;
+    const c = try testTab(&app, window);
+    const d = try testUndoOther(&app, t);
+    // `b` is closed alone, with its tab, and with its window, each time
+    // before the theme goes one way and before it goes the other.
+    for ([_]enum { split, tab, window }{ .split, .tab, .window }) |what| for ([_]bool{ true, false }) |dark| {
+        _ = app.setWindowTheme(if (dark) .light else .dark);
+        for ([_]*Surface{ t.a, t.b, c, d }) |pane| try std.testing.expectEqual(!dark, pane.scroll_bar.dark);
+        switch (what) {
+            .split => TestUndo.close(t.b),
+            .tab => {
+                try std.testing.expect(window.closeTabs(window.tabIndex(window.tabOf(t.a).?).?, .this));
+                testPump();
+            },
+            .window => {
+                _ = Window.wndProc(window.hwnd, win32.WM_CLOSE, 0, 0);
+                testPump();
+            },
+        }
+        try std.testing.expect(t.b.parked);
+        _ = app.setWindowTheme(if (dark) .dark else .light);
+        try std.testing.expectEqual(!dark, t.b.scroll_bar.dark);
+        try std.testing.expect(try app.performAction(.app, .undo, {}));
+        app.createRequested();
+        try std.testing.expect(!t.b.parked);
+        for ([_]*Surface{ t.a, t.b, c, d }) |pane| try std.testing.expectEqual(dark, pane.scroll_bar.dark);
+    };
+}
+
 test "win32: what undo brings back has the scroll bar the others were given meanwhile" {
     // Windows' setting turned on or off while a terminal, a tab or a
     // window is kept for undo passes it by, as it is in no window's tabs.

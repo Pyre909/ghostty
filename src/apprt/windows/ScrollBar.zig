@@ -534,7 +534,9 @@ pub fn loop(
 
 /// Give `surface`'s window the bar it is to have (`kindOf`), or take the
 /// one it has away, and give a new one at its side the core's rows and its
-/// theme; a floating one gets both as it shows. The client area changes by
+/// theme; a floating one gets both as it shows. One that stays is given its
+/// theme too: that of a terminal `undo` brings back may have changed while
+/// no window had it (`Window.applyTheme`). The client area changes by
 /// the width of the bar at the side, which reaches the core as WM_SIZE, so
 /// this runs from `App.run` (`App.Request.redecorate`), never inside the
 /// action or a core frame, as the frames' decorations change
@@ -543,7 +545,7 @@ pub fn restyle(surface: *Surface) void {
     const s = &surface.scroll_bar;
     const want = kindOf(surface.app);
     const had = s.kind;
-    if (want == had) return;
+    if (want == had) return applyTheme(surface);
     if (had == .floating) FloatingBar.drop(surface);
     s.kind = want;
     s.set = null;
