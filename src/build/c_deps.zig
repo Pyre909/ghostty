@@ -23,6 +23,7 @@ const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "mfmediaengine.h" },
     .{ .path = "shobjidl.h" },
     .{ .path = "commctrl.h" },
+    .{ .path = "vsstyle.h" },
     .{ .path = "inputpaneinterop.h" },
 };
 

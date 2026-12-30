@@ -2836,6 +2836,15 @@ pub fn L(comptime s: []const u8) win32.LPCWSTR {
     return std.unicode.utf8ToUtf16LeStringLiteral(s);
 }
 
+test "win32: the visual style's parts and states are the Windows headers'" {
+    // The translated headers exist only in a MinGW Windows test build.
+    if (comptime !@import("builtin").target.isMinGW()) return error.SkipZigTest;
+    const c = @import("windows-com-h");
+    inline for (.{ "BP_CHECKBOX", "CBS_UNCHECKEDNORMAL", "SBP_LOWERTRACKVERT", "SCRBS_NORMAL" }) |name| {
+        try std.testing.expectEqual(@field(c, name), @field(@This(), name));
+    }
+}
+
 test "win32: wheel deltas are the signed high word" {
     // One notch toward the user is -120 (0xFF88), here with MK_CONTROL in
     // the low word.
