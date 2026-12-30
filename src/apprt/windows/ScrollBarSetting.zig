@@ -235,7 +235,7 @@ test "win32: the scroll bar setting's interface has the slots Windows gives it" 
 
 test "win32: the scroll bar setting is read as Settings leaves it, and is to hide when never set" {
     var path_buf: [96]u8 = undefined;
-    const path = try std.fmt.bufPrint(&path_buf, "Software\\GhosttyTest\\{d}\\scroll-bars", .{std.os.windows.GetCurrentProcessId()});
+    const path = try std.fmt.bufPrint(&path_buf, "Software\\GhosttyTest\\{d}\\scroll-bars", .{windows.GetCurrentProcessId()});
     var path_w: [96]u16 = undefined;
     const n = try std.unicode.utf8ToUtf16Le(&path_w, path);
     path_w[n] = 0;
