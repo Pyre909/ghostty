@@ -18,7 +18,8 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         const Self = @This();
 
         /// When the overlay hides, in `now`'s milliseconds: the time it
-        /// was given after it last showed (`start`).
+        /// was given after it last showed (`start`); 0 while the timer
+        /// does not run.
         hides_at: u64 = 0,
 
         /// For tests: the time the overlay is driven with (`now`), in
@@ -48,9 +49,22 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
         /// started, which would leave the overlay shown: its owner hides
         /// it.
         pub fn start(self: *Self, surface: *Surface, ms: u32) bool {
-            if (!set(surface, ms)) return false;
+            if (!set(surface, ms)) {
+                self.stop(surface);
+                return false;
+            }
             self.hides_at = now() +| ms;
             return true;
+        }
+
+        /// Stop the timer, if it runs.
+        pub fn stop(self: *Self, surface: *Surface) void {
+            if (self.running()) _ = win32.KillTimer(surface.hwnd, id);
+            self.hides_at = 0;
+        }
+
+        pub fn running(self: *const Self) bool {
+            return self.hides_at != 0;
         }
 
         /// The timer fired on `surface`: whether the overlay is to hide
@@ -67,6 +81,7 @@ pub fn HideTimer(comptime id: win32.UINT_PTR) type {
                 log.warn("cannot start an overlay's timer again id={} err={}", .{ id, win32.GetLastError() });
             }
             _ = win32.KillTimer(surface.hwnd, id);
+            self.hides_at = 0;
             return true;
         }
     };

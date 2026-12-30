@@ -72,8 +72,7 @@ clock: Clock = .{},
 /// How its window shows now (`place`), which follows the clock's.
 shown: Look = .hidden,
 
-/// Fires when the look may change next; `hides_at` is 0 while none runs
-/// (`arm`).
+/// Fires when the look may change next (`arm`).
 timer: Timer = .{},
 
 /// Where the pointer last was on the bar or its strip, on the screen, so
@@ -272,7 +271,6 @@ pub fn released(surface: *Surface) void {
 pub fn fired(surface: *Surface) void {
     const self = &surface.overlays.floating_bar;
     if (!self.timer.fired(surface, true)) return;
-    self.timer.hides_at = 0;
     if (surface.scroll_bar.in_loop == null) {
         const now = Timer.now();
         // Only what a move began: a pointer that rests on the strip makes
@@ -316,16 +314,11 @@ fn follow(surface: *Surface) void {
 fn arm(surface: *Surface) void {
     const self = &surface.overlays.floating_bar;
     const now = Timer.now();
-    const ms = self.clock.next(now) orelse {
-        if (self.timer.hides_at != 0) _ = win32.KillTimer(surface.hwnd, timer_id);
-        self.timer.hides_at = 0;
-        return;
-    };
-    if (self.timer.hides_at != 0 and self.timer.hides_at <= now +| ms) return;
+    const ms = self.clock.next(now) orelse return self.timer.stop(surface);
+    if (self.timer.running() and self.timer.hides_at <= now +| ms) return;
     if (self.timer.start(surface, ms)) return;
     // It would stay as it is for good.
     log.warn("cannot start the scroll bar's timer err={}", .{win32.GetLastError()});
-    self.timer.hides_at = 0;
     if (self.clock.look == .hidden and self.shown == .hidden) return;
     self.clock = .{};
     if (self.shown != .hidden) Overlays.place(surface);
@@ -469,8 +462,7 @@ pub fn drop(surface: *Surface) void {
     self.hide();
     // Its WM_DESTROY forgets it.
     if (self.hwnd) |hwnd| _ = win32.DestroyWindow(hwnd);
-    if (self.timer.hides_at != 0) _ = win32.KillTimer(surface.hwnd, timer_id);
-    self.timer.hides_at = 0;
+    self.timer.stop(surface);
 }
 
 /// Give `surface`'s control the theme of its terminal's background, light

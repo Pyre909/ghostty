@@ -44763,7 +44763,7 @@ const TestFloat = struct {
     /// `ms` later, `surface`'s timer fires, if it runs.
     fn after(surface: *Surface, ms: u64) void {
         FloatingBar.Timer.test_now.? += ms;
-        if (surface.overlays.floating_bar.timer.hides_at == 0) return;
+        if (!surface.overlays.floating_bar.timer.running()) return;
         _ = win32.SendMessageW(surface.hwnd, win32.WM_TIMER, FloatingBar.timer_id, 0);
     }
 
@@ -44860,11 +44860,14 @@ test "win32: a floating scroll bar shows its thumb as the viewport moves, over t
     TestFloat.after(a, 1500);
     try std.testing.expect(try testRows(&app, a, 1000, 880, 50));
     try TestFloat.expectRows(a, 999, 50, 880);
+    // Still as the first move set it: set again once it fires, not at
+    // every row.
+    try std.testing.expectEqual(3000, a.overlays.floating_bar.timer.hides_at);
     TestFloat.after(a, 1999);
     try TestFloat.expectLook(a, .thumb);
     TestFloat.after(a, 1);
     try TestFloat.expectLook(a, .hidden);
-    try std.testing.expectEqual(0, a.overlays.floating_bar.timer.hides_at);
+    try std.testing.expect(!a.overlays.floating_bar.timer.running());
 
     // Output while it is scrolled up moves no viewport.
     try std.testing.expect(try testRows(&app, a, 1100, 880, 50));
@@ -44922,8 +44925,9 @@ test "win32: a floating scroll bar is whole while the pointer is at it, and goes
 
     // Beside the strip, and on it with a button down.
     TestFloat.point(a.hwnd, client.right - wide - 1, 40, 0);
+    try std.testing.expect(!bar.timer.running());
     TestFloat.point(a.hwnd, client.right - 3, 40, win32.MK_LBUTTON);
-    try std.testing.expectEqual(0, bar.timer.hides_at);
+    try std.testing.expect(!bar.timer.running());
 
     FloatingBar.test_looks = 0;
     TestFloat.point(a.hwnd, client.right - wide, 40, 0);
