@@ -54,6 +54,7 @@ const ReadOnly = @import("ReadOnly.zig");
 const Dib = @import("Dib.zig");
 const ChildExited = @import("ChildExited.zig");
 const BellBorder = @import("BellBorder.zig");
+const Boost = @import("Boost.zig");
 const ProgressBar = @import("ProgressBar.zig");
 const RendererHealth = @import("RendererHealth.zig");
 const UnfocusedSplit = @import("UnfocusedSplit.zig");
@@ -186,6 +187,10 @@ pub const App = struct {
     /// on. Null means no window is known to be snapped
     /// (`Window.isRestored`).
     is_window_arranged: ?win32.IsWindowArrangedFn,
+
+    /// SetAdditionalForegroundBoostProcesses, or null before Windows 11
+    /// 22H2 (`Boost`).
+    set_boost_processes: ?win32.SetAdditionalForegroundBoostProcessesFn,
 
     /// Whether Windows' scroll bars hide while they are not used, which is
     /// the kind the terminals' are (`ScrollBar.kindOf`).
@@ -1400,12 +1405,21 @@ pub const App = struct {
         }
         logEffectiveDpiAwareness();
 
-        // By name, as the one entry point here newer than the oldest
-        // Windows the program loads on (`win32.IsWindowArrangedFn`).
+        // By name, as the two entry points here newer than the oldest
+        // Windows the program loads on (`win32.IsWindowArrangedFn`,
+        // `win32.SetAdditionalForegroundBoostProcessesFn`).
         // GetModuleHandleW rather than LoadLibraryW because user32 is
         // already in this binary's import table.
+        const user32 = win32.GetModuleHandleW(L("user32.dll"));
+        const set_boost_processes: ?win32.SetAdditionalForegroundBoostProcessesFn = boost: {
+            const p = win32.GetProcAddress(user32 orelse break :boost null, "SetAdditionalForegroundBoostProcesses") orelse {
+                log.info("SetAdditionalForegroundBoostProcesses missing (before Windows 11 22H2), consoles get no foreground boost", .{});
+                break :boost null;
+            };
+            break :boost @ptrCast(@alignCast(p));
+        };
         const is_window_arranged: ?win32.IsWindowArrangedFn = arranged: {
-            const m = win32.GetModuleHandleW(L("user32.dll")) orelse break :arranged null;
+            const m = user32 orelse break :arranged null;
             const p = win32.GetProcAddress(m, "IsWindowArranged") orelse {
                 log.info("IsWindowArranged missing (pre-1903 Windows), snapped windows are not told apart", .{});
                 break :arranged null;
@@ -1480,6 +1494,7 @@ pub const App = struct {
             .hinstance = hinstance,
             .get_dpi_for_window = &win32.GetDpiForWindow,
             .is_window_arranged = is_window_arranged,
+            .set_boost_processes = set_boost_processes,
             .scroll_bars = .init(),
             .bar_metric = ScrollBar.Metric.real,
             .taskbar_created = taskbar_created,
@@ -7071,6 +7086,7 @@ pub fn testApp(app: *App, core_app: *CoreApp) !void {
     app.hinstance = @ptrCast(std.os.windows.peb().ImageBaseAddress);
     app.get_dpi_for_window = null;
     app.is_window_arranged = null;
+    app.set_boost_processes = null;
     // The bar at the side, whatever Windows' setting is here. A floating
     // one needs more of its surroundings (`TestFloat`).
     app.scroll_bars = .{ .hide = false };
@@ -7355,6 +7371,7 @@ fn testPane(app: *App, window: *Window) !*Surface {
     surface.scroll_bar = .{};
     surface.preedit = .none;
     surface.shell = null;
+    surface.processes = null;
     surface.drop_target = null;
     surface.dropped = .empty;
     surface.inspector = null;
@@ -30474,6 +30491,212 @@ test "win32: the bell border shows around a ringing terminal, under its other ov
     // It goes with its terminal.
     try std.testing.expect(a.destroy());
     try std.testing.expect(!win32.IsWindow(hwnd).toBool());
+}
+
+/// For tests: stands in for SetAdditionalForegroundBoostProcesses
+/// (`App.set_boost_processes`) and keeps what each window names.
+const TestBoost = struct {
+    const Named = struct { hwnd: win32.HWND, len: usize, list: [Boost.max]win32.HANDLE };
+
+    var windows: [4]Named = undefined;
+    var windows_len: usize = 0;
+    var calls: usize = 0;
+    /// Whether a call was one Windows refuses, or two windows named one
+    /// process at the same time.
+    var wrong: bool = false;
+
+    fn start(app: *App) void {
+        windows_len = 0;
+        calls = 0;
+        wrong = false;
+        app.set_boost_processes = &set;
+    }
+
+    fn set(hwnd: win32.HWND, count: win32.DWORD, processes: ?[*]const win32.HANDLE) callconv(.winapi) win32.BOOL {
+        calls += 1;
+        if (count > Boost.max or (processes == null) != (count == 0)) {
+            wrong = true;
+            return .FALSE;
+        }
+        const named = of(hwnd) orelse named: {
+            windows[windows_len] = .{ .hwnd = hwnd, .len = 0, .list = undefined };
+            windows_len += 1;
+            break :named &windows[windows_len - 1];
+        };
+        named.len = count;
+        if (processes) |list| @memcpy(named.list[0..count], list[0..count]);
+        for (windows[0..windows_len]) |other| {
+            if (other.hwnd == hwnd) continue;
+            for (named.list[0..count]) |h| {
+                if (std.mem.indexOfScalar(win32.HANDLE, other.list[0..other.len], h) != null) wrong = true;
+            }
+        }
+        return .TRUE;
+    }
+
+    fn of(hwnd: win32.HWND) ?*Named {
+        for (windows[0..windows_len]) |*w| if (w.hwnd == hwnd) return w;
+        return null;
+    }
+
+    /// `pane`'s program has started: the core gives it two processes.
+    fn started(pane: *Surface) !void {
+        const current = std.os.windows.GetCurrentProcess();
+        pane.consoleProcesses(.{
+            .program = try internal_os.windows.duplicateHandle(current),
+            .host = try internal_os.windows.duplicateHandle(current),
+        });
+    }
+
+    /// `window` names the processes of `panes` and no others.
+    fn expect(window: *const Window, panes: []const *const Surface) !void {
+        const named = of(window.hwnd) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(2 * panes.len, named.len);
+        for (panes) |pane| for ([_]?win32.HANDLE{ pane.processes.?.program, pane.processes.?.host }) |h| {
+            try std.testing.expect(std.mem.indexOfScalar(win32.HANDLE, named.list[0..named.len], h.?) != null);
+        };
+        try std.testing.expect(!wrong);
+    }
+};
+
+test "win32: a window names the processes of its shown tab's terminals for the foreground boost" {
+    // Boost.zig: as terminals start, tabs change, splits come, zoom and
+    // go, and tabs move between windows; two windows never name one
+    // process at the same time.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestBoost.start(&app);
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    // None before its program has started.
+    try TestBoost.expect(window, &.{});
+    try TestBoost.started(a);
+    try TestBoost.expect(window, &.{a});
+
+    // One that starts in a hidden tab waits until the tab shows.
+    const b = try testTab(&app, window);
+    try TestBoost.started(b);
+    try TestBoost.expect(window, &.{a});
+    window.selectTab(1);
+    try TestBoost.expect(window, &.{b});
+
+    // A split, also under a zoomed terminal, until it closes.
+    const Panes = struct {
+        fn create(w: *Window, _: Surface.Options) anyerror!*Surface {
+            return testPane(w.app, w);
+        }
+    };
+    Window.test_create_pane = &Panes.create;
+    defer Window.test_create_pane = null;
+    b.core_surface.size.cell = .{ .width = 1, .height = 1 };
+    const c = try window.split(b, .down, .{});
+    window.showPane(c);
+    try TestBoost.started(c);
+    try TestBoost.expect(window, &.{ b, c });
+
+    // A resize and a divider's drag place the same ones: no other call.
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    defer _ = win32.ReleaseCapture();
+    const before = TestBoost.calls;
+    const was = try paneRect(window, b);
+    testResize(window, 500, 360);
+    const upper = try paneRect(window, b);
+    try std.testing.expect(upper.right > was.right and upper.bottom > was.bottom);
+    const x = @divTrunc(upper.left + upper.right, 2);
+    try testPressDivider(window, x, upper.bottom);
+    testFrameMouse(window, win32.WM_MOUSEMOVE, x, upper.bottom + 40);
+    testFrameMouse(window, win32.WM_LBUTTONUP, x, upper.bottom + 40);
+    try std.testing.expectEqual(upper.bottom + 40, (try paneRect(window, b)).bottom);
+    try std.testing.expectEqual(before, TestBoost.calls);
+
+    window.toggleZoom(c);
+    try TestBoost.expect(window, &.{ b, c });
+    window.toggleZoom(c);
+    try std.testing.expect(c.destroy());
+    try TestBoost.expect(window, &.{b});
+
+    // The tab moved to a window of its own, and back, which leaves that
+    // window with an empty tab.
+    const to = try testFrame(&app);
+    try std.testing.expect(try window.moveTabTo(1, to) == .whole);
+    try TestBoost.expect(to, &.{b});
+    try TestBoost.expect(window, &.{a});
+    try std.testing.expect(try to.moveTabInto(0, window, 1) == .whole);
+    try TestBoost.expect(to, &.{});
+    try TestBoost.expect(window, &.{b});
+
+    // Before Windows 11 22H2 there is nothing to call.
+    const calls = TestBoost.calls;
+    app.set_boost_processes = null;
+    window.selectTab(0);
+    try std.testing.expectEqual(calls, TestBoost.calls);
+}
+
+test "win32: a window names no more processes than Windows takes" {
+    // Boost.zig: 17 terminals in one tab have 34.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+    TestBoost.start(&app);
+
+    const window = try testFrame(&app);
+    testResize(window, 1600, 1200);
+    var panes: [17]*Surface = undefined;
+    for (&panes) |*pane| {
+        pane.* = try testPane(&app, window);
+        try TestBoost.started(pane.*);
+    }
+    window.tab().tree = try testRow(alloc, &panes);
+    window.tab().focused = panes[0];
+    window.relayout();
+    try std.testing.expectEqual(Boost.max, TestBoost.of(window.hwnd).?.len);
+    try std.testing.expect(!TestBoost.wrong);
+}
+
+test "win32: a terminal's processes are closed with it" {
+    const alloc = std.testing.allocator;
+    const k32 = internal_os.windows.exp.kernel32;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    const a = try testPane(&app, window);
+    window.tab().tree = try testRow(alloc, &.{ a, try testPane(&app, window) });
+    window.tab().focused = a;
+    // Pipes in their place, whose read ends show the close.
+    var ends: [2][2]win32.HANDLE = undefined;
+    for (&ends) |*e| try std.testing.expect(k32.CreatePipe(&e[0], &e[1], null, 0) != internal_os.windows.FALSE);
+    defer for (ends) |e| {
+        _ = k32.CloseHandle(e[0]);
+    };
+    a.consoleProcesses(.{ .program = ends[0][1], .host = ends[1][1] });
+    for (ends) |e| try std.testing.expect(k32.PeekNamedPipe(e[0], null, 0, null, null, null) != internal_os.windows.FALSE);
+    try std.testing.expect(a.destroy());
+    for (ends) |e| {
+        try std.testing.expect(k32.PeekNamedPipe(e[0], null, 0, null, null, null) == internal_os.windows.FALSE);
+        try std.testing.expectEqual(win32.Win32Error.BROKEN_PIPE, win32.GetLastError());
+    }
 }
 
 test "win32: a ringing terminal puts a bell on its window's taskbar button" {

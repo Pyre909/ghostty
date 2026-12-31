@@ -30,6 +30,7 @@ const AppNotice = @import("AppNotice.zig");
 const BellBorder = @import("BellBorder.zig");
 const ProgressBar = @import("ProgressBar.zig");
 const BellBadge = @import("BellBadge.zig");
+const Boost = @import("Boost.zig");
 const Dividers = @import("Dividers.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const input_pane = @import("input_pane.zig");
@@ -76,8 +77,10 @@ const drop = @import("drop.zig");
 const DropTarget = @import("DropTarget.zig");
 const Shell = @import("../../termio/shell_integration.zig").Shell;
 const termio = @import("../../termio.zig");
+const ptypkg = @import("../../pty.zig");
 const notice = @import("dialog.zig").notice;
 
+const assert = std.debug.assert;
 const log = std.log.scoped(.win32);
 
 /// The WM_TIMER that removes a progress report no newer one followed
@@ -302,6 +305,10 @@ pub const Surface = struct {
     /// Ghostty does not know. What a drop of files pastes is quoted for it
     /// (`dropFiles`).
     shell: ?Shell,
+
+    /// The processes behind the terminal's output, once its program has
+    /// started, which its window names to Windows (`Boost`).
+    processes: ?ptypkg.Processes,
 
     /// The window's OLE drop target (`DropTarget`), which takes the files
     /// and the text dragged onto the terminal; null where it could not be
@@ -1012,6 +1019,7 @@ pub const Surface = struct {
             .drop_target = null,
             .dropped = .empty,
             .inspector = null,
+            .processes = null,
             .handoff = if (opts.overrides) |o| o.handoff else null,
         };
         // The slot is the caller's beyond `create`.
@@ -1251,6 +1259,8 @@ pub const Surface = struct {
         self.notifications.deinit(self.app.core_app.alloc);
         self.search_bar.deinit(self.app.core_app.alloc);
         self.overlays.deinit(self.app.core_app.alloc);
+        if (self.processes) |v| v.deinit();
+        self.processes = null;
     }
 
     /// Stop the core surface and destroy its window. The last terminal in a
@@ -2274,6 +2284,14 @@ pub const Surface = struct {
     /// (`Window.setFrame`).
     pub fn consoleOwner(self: *const Surface) win32.HWND {
         return self.window.hwnd;
+    }
+
+    /// The core started the terminal's program, which it does once: its
+    /// processes are this terminal's from here.
+    pub fn consoleProcesses(self: *Surface, processes: ptypkg.Processes) void {
+        assert(self.processes == null);
+        self.processes = processes;
+        Boost.sync(self.window);
     }
 
     /// The environment the child process starts from. The caller takes

@@ -428,7 +428,7 @@ fn follow(window: *Window, d: Drag, client: win32.POINT) void {
     const pos = if (found.across) client.x - split.left else client.y - split.top;
     const ratio = dragRatio(&t.tree, d.handle, split, divider, pos - d.grab) orelse return;
     t.tree.resizeInPlace(d.handle, ratio);
-    window.relayout();
+    window.refit();
 }
 
 /// What `follow` asks `Window.layout` for: where the split at `handle`

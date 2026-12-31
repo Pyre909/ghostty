@@ -53,6 +53,7 @@ const MenuMode = @import("MenuMode.zig");
 const MessageDialog = @import("MessageDialog.zig");
 const TabOverview = @import("TabOverview.zig");
 const BellBadge = @import("BellBadge.zig");
+const Boost = @import("Boost.zig");
 const About = @import("About.zig");
 const SplitTree = @import("../../datastruct/main.zig").SplitTree;
 const wideFromUtf8 = @import("clipboard.zig").wideFromUtf8;
@@ -2604,7 +2605,7 @@ fn handleMessage(
 
             // Each terminal gets its WM_SIZE synchronously, which resizes
             // its core.
-            self.relayout();
+            self.refit();
             if (self.minimized) {
                 self.minimized = false;
                 self.onScreen();
@@ -4027,6 +4028,16 @@ pub fn leavePane(self: *Window, t: *Tab, handle: Tree.Node.Handle, tree: Tree) T
 /// (`App.Request.redecorate`); `showQuick` lays them out. Any other
 /// window is laid out hidden before it first shows.
 pub fn relayout(self: *Window) void {
+    // Laid out or not: a window whose only tab went to another one is
+    // left empty, and must not name its processes as it is destroyed.
+    Boost.sync(self);
+    self.refit();
+}
+
+/// `relayout` where the shown tab's terminals are the ones they were, and
+/// only their places change: for each step of a resize or of a divider's
+/// drag.
+pub fn refit(self: *Window) void {
     if (self.tab().tree.isEmpty() or win32.IsIconic(self.hwnd).toBool()) return;
     if (self.quick and !win32.IsWindowVisible(self.hwnd).toBool()) return;
     self.placeBar();

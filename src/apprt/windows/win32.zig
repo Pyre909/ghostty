@@ -613,6 +613,15 @@ pub const GetSystemMetricsForDpiFn = *const fn (index: c_int, dpi: UINT) callcon
 /// is arranged, as a snapped one is.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindowarranged
 pub const IsWindowArrangedFn = *const fn (hwnd: HWND) callconv(.winapi) BOOL;
+/// From Windows 11 22H2, so looked up by name too (`App.init`). The
+/// processes that get the priority of the program in front while a window
+/// is, in place of those given for it before; null for none.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setadditionalforegroundboostprocesses
+pub const SetAdditionalForegroundBoostProcessesFn = *const fn (
+    hwnd: HWND,
+    count: DWORD,
+    processes: ?[*]const HANDLE,
+) callconv(.winapi) BOOL;
 
 pub const GetLastError = internal_os.windows.GetLastError;
 /// GetLastError's answer: `.SUCCESS`, or the error a failing call left.
