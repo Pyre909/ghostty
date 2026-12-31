@@ -637,7 +637,9 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
             );
 
             // The Windows console host has a screen of its own to clear.
-            // Under the lock, as a resize tells it.
+            // Under the lock, so that processOutput adds nothing between
+            // the two clears. It orders nothing in the host: see
+            // `WindowsPty.clearConsole`.
             self.backend.clearConsole();
 
             return;
@@ -794,10 +796,9 @@ test "a reset the console host does not see keeps win32-input-mode" {
 /// Whether clearScreen erases the whole screen, the prompt included, and
 /// sends the shell a form feed to redraw it: only at a prompt the shell can
 /// redraw. A shell that marks its prompt with `redraw=0` says it cannot
-/// (cmd.exe through Ghostty's integration, and PowerShell with no
-/// PSReadLine), and the form feed would leave its screen blank; there, as
-/// away from a prompt, the rows above the cursor are erased and the prompt
-/// row is kept.
+/// (see the shell integration scripts), and the form feed would leave its
+/// screen blank; there, as away from a prompt, the rows above the cursor
+/// are erased and the prompt row is kept.
 fn clearErasesPrompt(t: *terminalpkg.Terminal) bool {
     return t.cursorIsAtPrompt() and t.flags.shell_redraws_prompt != .false;
 }

@@ -944,12 +944,16 @@ const WindowsPty = struct {
     }
 
     /// Clear the console host's screen but for the cursor's row, which
-    /// goes to the top, as the terminal just did with its own
-    /// (`Termio.clearScreen`). The host keeps a screen of its own and
-    /// places what its programs write by it: left as it was, the next
-    /// line would land at the cursor's old row. It writes nothing back.
-    /// kernel32 has no function for this, so with its host that is what
-    /// happens.
+    /// goes to the top, for `Termio.clearScreen`. The host keeps a screen
+    /// of its own and places what its programs write by it: left as it
+    /// was, the next line would land at the cursor's old row. kernel32
+    /// has no function for this, so with its host that is what happens.
+    ///
+    /// The host clears around its own cursor when its signal thread reads
+    /// the message, and does not answer. Output on its way meanwhile, in
+    /// either direction of the clear, leaves the two screens apart by its
+    /// rows until the host next draws all of its screen.
+    /// Ref: https://github.com/microsoft/terminal/blob/d61c5f920adbc27ae2ee41bd02dd4d5f846818ed/src/host/PtySignalInputThread.cpp
     pub fn clearConsole(self: *Pty) void {
         const result = switch (self.console) {
             .conpty => |c| (c.functions.clear orelse return)(c.pseudo_console, windows.TRUE),
