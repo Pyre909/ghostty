@@ -1,6 +1,7 @@
 const GhosttyResources = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const Config = @import("Config.zig");
 const RunStep = std.Build.Step.Run;
@@ -40,7 +41,6 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     // Terminfo
     terminfo: {
         const os_tag = cfg.target.result.os.tag;
-        const host_tag = b.graph.host.result.os.tag;
         const terminfo_share_dir = if (os_tag == .freebsd)
             "site-terminfo"
         else
@@ -66,7 +66,7 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 
         // Windows doesn't have the binaries below. A build for Windows made
         // on another system does.
-        if (os_tag == .windows and host_tag == .windows) break :terminfo;
+        if (os_tag == .windows and builtin.target.os.tag == .windows) break :terminfo;
 
         // Convert to termcap source format if thats helpful to people and
         // install it. The resulting value here is the termcap source in case
@@ -103,7 +103,7 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
             // letter, in hex. That is what tic makes on macOS, where file
             // names ignore case too; elsewhere it uses the letter.
             if (os_tag == .windows) {
-                const entry = path.path(b, if (host_tag == .macos)
+                const entry = path.path(b, if (comptime builtin.target.os.tag == .macos)
                     "78/xterm-ghostty"
                 else
                     "x/xterm-ghostty");
@@ -139,7 +139,7 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 
     // Themes
     if (cfg.emit_themes) {
-        if (b.lazyDependency(themesPackage(b, cfg), .{})) |upstream| {
+        if (b.lazyDependency(themesPackage(cfg), .{})) |upstream| {
             const install_step = b.addInstallDirectory(.{
                 .source_dir = upstream.path(""),
                 .install_dir = .{ .custom = "share" },
@@ -468,8 +468,8 @@ fn addLinuxAppResources(
 /// iterm2_themes_windows once Zig can fetch such names on Windows or the
 /// themes stop using them; until then, upstream's theme updates refresh
 /// only iterm2_themes, and Windows keeps that last release.
-fn themesPackage(b: *std.Build, cfg: *const Config) []const u8 {
-    const windows = b.graph.host.result.os.tag == .windows or
+fn themesPackage(cfg: *const Config) []const u8 {
+    const windows = builtin.target.os.tag == .windows or
         cfg.target.result.os.tag == .windows;
     return if (windows) "iterm2_themes_windows" else "iterm2_themes";
 }
