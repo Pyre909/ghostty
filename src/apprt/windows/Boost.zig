@@ -5,20 +5,23 @@
 //! everything else that runs. So a window names those of its shown tab,
 //! and Windows gives them its place: beside 16 busy threads on 8
 //! processors a console host then answered its program in 40 ms in place
-//! of 71 ms, as in Windows Terminal, which does this too. Alone it makes
-//! no difference.
+//! of 71 ms. Alone it makes no difference.
 //!
-//! What the program starts is not named, as in Windows Terminal. One that
-//! ended may stay in the list: Windows takes the others.
+//! Windows Terminal names the same two of each terminal, and while its
+//! window is not active those of all its tabs; here they are always the
+//! shown tab's. What the program starts is not named, there or here. One
+//! that ended may stay in the list: Windows takes the others.
 //!
 //! Ref: https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setadditionalforegroundboostprocesses
+//! Ref: https://github.com/microsoft/terminal/blob/v1.25.3551.0/src/cascadia/TerminalApp/TerminalPage.cpp#L5119-L5226
 
 const win32 = @import("win32.zig");
 const Window = @import("Window.zig");
 
 const log = @import("std").log.scoped(.win32);
 
-/// The most processes a window can name.
+/// The most processes a window can name: Windows refuses 33 with
+/// ERROR_INVALID_PARAMETER, and Windows Terminal stops at 32 too.
 pub const max = 32;
 
 /// Name the processes of the window's shown tab, those of the first panes
