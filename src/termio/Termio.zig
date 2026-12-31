@@ -636,6 +636,10 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
                 .{ .all = true },
             );
 
+            // The Windows console host has a screen of its own to clear.
+            // Under the lock, as a resize tells it.
+            self.backend.clearConsole();
+
             return;
         }
 

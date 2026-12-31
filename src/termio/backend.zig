@@ -73,6 +73,12 @@ pub const Backend = union(Kind) {
         }
     }
 
+    pub fn clearConsole(self: *Backend) void {
+        switch (self.*) {
+            .exec => |*exec| exec.clearConsole(),
+        }
+    }
+
     pub fn queueWrite(
         self: *Backend,
         alloc: Allocator,

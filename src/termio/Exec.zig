@@ -633,6 +633,13 @@ pub fn resize(
     return try self.subprocess.resize(grid_size, screen_size);
 }
 
+/// The terminal erased its screen but for the cursor's row: see
+/// `WindowsPty.clearConsole`. Other systems have no console host.
+pub fn clearConsole(self: *Exec) void {
+    if (comptime builtin.target.os.tag != .windows) return;
+    if (self.subprocess.pty) |*pty| pty.clearConsole();
+}
+
 fn processExitCommon(td: *termio.Termio.ThreadData, exit_code: u32) void {
     assert(td.backend == .exec);
     const execdata = &td.backend.exec;
@@ -3618,6 +3625,37 @@ test "Exec: stopping a terminal closes its console before ending its command" {
     var code: windows.DWORD = 0;
     try testing.expect(k32.GetExitCodeProcess(command, &code) != windows.FALSE);
     try testing.expectEqual(@backingInt(std.os.windows.NTSTATUS.CONTROL_C_EXIT), code);
+}
+
+test "Exec: a command's console host is told what the terminal is" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const Package = ptypkg.TestPackage;
+    Package.start();
+    defer Package.stop();
+
+    var backend: termio.Backend = .{ .exec = try .init(alloc, .{
+        .command = .{ .direct = &.{ "C:\\Windows\\System32\\cmd.exe", "/d", "/k", "echo", "n24-ready" } },
+        .env = .init(alloc),
+        .shell_integration = .none,
+        .resources_dir = null,
+        .term = "xterm-ghostty",
+        .rt_pre_exec_info = .{},
+        .rt_post_fork_info = .{},
+    }) };
+    defer backend.deinit();
+    // Nothing to tell before there is a console.
+    backend.clearConsole();
+    try testing.expectEqual(0, Package.clears);
+
+    const sub = &backend.exec.subprocess;
+    try sub.resize(.{ .columns = 80, .rows = 24 }, .{ .width = 800, .height = 480 });
+    const fds = try sub.start(alloc);
+    try testWaitOutput(fds.read, "n24-ready");
+    backend.clearConsole();
+    try testing.expectEqual(1, Package.clears);
+    sub.stop(.close_console);
 }
 
 test "Exec: a windowed command gets no console grace" {

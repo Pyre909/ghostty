@@ -359,7 +359,14 @@ const WindowsPty = struct {
         create: *const @TypeOf(windows.exp.kernel32.CreatePseudoConsole) = &windows.exp.kernel32.CreatePseudoConsole,
         resize: *const @TypeOf(windows.exp.kernel32.ResizePseudoConsole) = &windows.exp.kernel32.ResizePseudoConsole,
         close: *const @TypeOf(windows.exp.kernel32.ClosePseudoConsole) = &windows.exp.kernel32.ClosePseudoConsole,
+        /// What the package does beyond kernel32: null with kernel32's
+        /// functions, and with a conpty.dll that lacks it.
+        clear: ?*const Clear = null,
         source: Source,
+
+        /// ConptyClearPseudoConsole: clear the host's screen, but for the
+        /// cursor's row, which goes to the top, if the second is TRUE.
+        const Clear = fn (windows.HPCON, windows.BOOL) callconv(.winapi) windows.HRESULT;
 
         /// Where the functions came from: the package, or kernel32 and
         /// why.
@@ -377,7 +384,7 @@ const WindowsPty = struct {
             no_open_console,
             /// conpty.dll did not load.
             load_failed,
-            /// conpty.dll lacks one of the three functions.
+            /// conpty.dll lacks one of the three functions kernel32 has.
             no_export,
             /// The package's create failed, so kernel32's made the
             /// pseudoconsole: its DLL starts OpenConsole.exe itself, which
@@ -413,6 +420,11 @@ const WindowsPty = struct {
             }
         }
 
+        /// What `init` gives in a test that sets it: the package's files
+        /// are not beside the test program.
+        var test_init: if (builtin.is_test) ?*const fn () ConPty else void =
+            if (builtin.is_test) null else {};
+
         /// The functions for a pty opened now, from the executable's
         /// folder, not this module's: a program that embeds libghostty
         /// gets the package only with both files beside its own
@@ -421,6 +433,7 @@ const WindowsPty = struct {
         /// count, which nothing lowers, so the pseudoconsoles made with it
         /// can always be closed through it.
         fn init() ConPty {
+            if (builtin.is_test) if (test_init) |f| return f();
             const alloc = global.alloc();
             const dir = std.process.executableDirPathAlloc(global.io(), alloc) catch |err| {
                 note(.no_dll, .warn, "conpty: using the system's, the executable's folder is unknown err={}", .{err});
@@ -497,6 +510,7 @@ const WindowsPty = struct {
                 };
                 @field(conpty, f[0]) = @ptrCast(@alignCast(proc));
             }
+            conpty.clear = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyClearPseudoConsole")));
             note(.package, .info, "conpty: using {s}", .{dll});
             return conpty;
         }
@@ -573,10 +587,15 @@ const WindowsPty = struct {
             result == hresult(.BROKEN_PIPE);
     }
 
-    /// The signal pipe's resize message, a private protocol between
-    /// ConPTY and its console host: a u16 code, then the width and height
-    /// in characters (PtySignal::ResizeWindow and ResizeWindowData).
+    /// The signal pipe's messages, a private protocol between ConPTY and
+    /// its console host: a u16 code, then the message's own data.
     /// Ref: https://github.com/microsoft/terminal/blob/d61c5f920adbc27ae2ee41bd02dd4d5f846818ed/src/host/PtySignalInputThread.hpp#L39-L51
+    ///
+    /// Clear the screen (PtySignal::ClearBuffer): a u16, not 0 to keep
+    /// the cursor's row (ClearBufferData).
+    const signal_clear: u16 = 2;
+    /// Resize (PtySignal::ResizeWindow): the width and height in
+    /// characters (ResizeWindowData).
     const signal_resize: u16 = 8;
 
     pub const OpenError = error{Unexpected};
@@ -898,6 +917,22 @@ const WindowsPty = struct {
         self.size = size;
     }
 
+    /// Clear the console host's screen but for the cursor's row, which
+    /// goes to the top, as the terminal just did with its own
+    /// (`Termio.clearScreen`). The host keeps a screen of its own and
+    /// places what its programs write by it: left as it was, the next
+    /// line would land at the cursor's old row. It writes nothing back.
+    /// kernel32 has no function for this, so with its host that is what
+    /// happens.
+    pub fn clearConsole(self: *Pty) void {
+        const result = switch (self.console) {
+            .conpty => |c| (c.functions.clear orelse return)(c.pseudo_console, windows.TRUE),
+            .handoff => |h| h.send(&.{ signal_clear, 1 }),
+            .ended => return,
+        };
+        if (!told(result)) log.warn("conpty: the host's screen not cleared err=0x{x}", .{@as(u32, @bitCast(result))});
+    }
+
     /// Get information about the process(es) attached to the PTY. Returns
     /// `null` if there was an error getting the information or the information
     /// is not available on a particular platform.
@@ -951,6 +986,7 @@ test "WindowsPty: ConPTY package only with conpty.dll and OpenConsole.exe" {
             try testing.expect(conpty.create == &windows.exp.kernel32.CreatePseudoConsole);
             try testing.expect(conpty.resize == &windows.exp.kernel32.ResizePseudoConsole);
             try testing.expect(conpty.close == &windows.exp.kernel32.ClosePseudoConsole);
+            try testing.expect(conpty.clear == null);
         }
     }.f;
 
@@ -1055,12 +1091,12 @@ test "WindowsPty: the console host is logged once while it stays the same" {
     try testing.expect(!ConPty.quiet(.package));
 }
 
-/// The resize message waiting on a handoff's signal pipe. Peeks before
-/// it reads, so that a message that was not sent fails the test rather
-/// than hanging it.
-fn testSignalMessage(read: windows.HANDLE) ![3]u16 {
+/// The message of `len` words waiting on a handoff's signal pipe. Peeks
+/// before it reads, so that a message that was not sent fails the test
+/// rather than hanging it.
+fn testSignalMessage(comptime len: usize, read: windows.HANDLE) ![len]u16 {
     const k32 = windows.exp.kernel32;
-    var message: [3]u16 = undefined;
+    var message: [len]u16 = undefined;
     var avail: windows.DWORD = 0;
     try std.testing.expect(k32.PeekNamedPipe(read, null, 0, null, &avail, null) != windows.FALSE);
     try std.testing.expect(avail >= @sizeOf(@TypeOf(message)));
@@ -1151,6 +1187,57 @@ test "WindowsPty: a console whose host has ended takes a new size" {
     try testing.expectEqual(winsize{}, try pty.getSize());
 }
 
+/// Stand-ins for the package's functions beyond kernel32's, which record
+/// their calls: a test runs without the package.
+pub const TestPackage = struct {
+    pub var clears: usize = 0;
+    var result: windows.HRESULT = windows.S_OK;
+
+    /// Have every open from here to `stop` find these beside kernel32's
+    /// functions, with nothing recorded yet.
+    pub fn start() void {
+        clears = 0;
+        result = windows.S_OK;
+        WindowsPty.ConPty.test_init = &init;
+    }
+
+    pub fn stop() void {
+        WindowsPty.ConPty.test_init = null;
+    }
+
+    fn init() WindowsPty.ConPty {
+        return .{ .source = .no_dll, .clear = &clear };
+    }
+
+    fn clear(_: windows.HPCON, keep: windows.BOOL) callconv(.winapi) windows.HRESULT {
+        if (keep != windows.FALSE) clears += 1;
+        return result;
+    }
+};
+
+test "WindowsPty: a pseudoconsole is cleared through the package" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var pty = try Pty.open(.{}, .{});
+    defer pty.deinit();
+    TestPackage.clears = 0;
+    TestPackage.result = windows.S_OK;
+
+    // kernel32 has no such function.
+    pty.console.conpty.functions.clear = null;
+    pty.clearConsole();
+    pty.console.conpty.functions.clear = &TestPackage.clear;
+    pty.clearConsole();
+    try testing.expectEqual(1, TestPackage.clears);
+    // A failure is a warning, and none once the console has ended.
+    TestPackage.result = WindowsPty.hresult(.INVALID_PARAMETER);
+    pty.clearConsole();
+    try testing.expectEqual(2, TestPackage.clears);
+    pty.endConsole();
+    pty.clearConsole();
+    try testing.expectEqual(2, TestPackage.clears);
+}
+
 test "WindowsPty: a handed-off console resizes and ends through its handles" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
@@ -1177,10 +1264,13 @@ test "WindowsPty: a handed-off console resizes and ends through its handles" {
     const size: winsize = .{ .ws_row = 31, .ws_col = 101, .ws_xpixel = 0, .ws_ypixel = 0 };
     try pty.setSize(size);
     try testing.expectEqual(size, try pty.getSize());
-    try testing.expectEqual([3]u16{ 8, 101, 31 }, try testSignalMessage(ends[0][0]));
+    try testing.expectEqual([3]u16{ 8, 101, 31 }, try testSignalMessage(3, ends[0][0]));
     // A size past a console's range is sent as the largest it has.
     try pty.setSize(.{ .ws_row = 40000, .ws_col = 32768, .ws_xpixel = 0, .ws_ypixel = 0 });
-    try testing.expectEqual([3]u16{ 8, 32767, 32767 }, try testSignalMessage(ends[0][0]));
+    try testing.expectEqual([3]u16{ 8, 32767, 32767 }, try testSignalMessage(3, ends[0][0]));
+    // A clear that keeps the cursor's row is the host's clear message.
+    pty.clearConsole();
+    try testing.expectEqual([2]u16{ 2, 1 }, try testSignalMessage(2, ends[0][0]));
     // With our size sent, the reference is released, as Windows
     // Terminal releases it: the console may end with its last program.
     try testPipeClosed(ends[1][0]);
