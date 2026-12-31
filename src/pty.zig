@@ -608,7 +608,10 @@ const WindowsPty = struct {
     /// Ref: https://github.com/microsoft/terminal/blob/d61c5f920adbc27ae2ee41bd02dd4d5f846818ed/src/host/PtySignalInputThread.hpp#L39-L51
     ///
     /// Clear the screen (PtySignal::ClearBuffer): a u16, not 0 to keep
-    /// the cursor's row (ClearBufferData).
+    /// the cursor's row (ClearBufferData). The hosts of Windows Terminal
+    /// 1.22 before 1.22.12111 and 1.23 before 1.23.12102 read no data
+    /// after the code. A word a host does not know as a code ends the
+    /// console, with all that runs in it.
     const signal_clear: u16 = 2;
     /// Give the console's window an owner (PtySignal::SetParent): the
     /// owner's handle as a u64 (SetParentData).
@@ -950,7 +953,11 @@ const WindowsPty = struct {
     pub fn clearConsole(self: *Pty) void {
         const result = switch (self.console) {
             .conpty => |c| (c.functions.clear orelse return)(c.pseudo_console, windows.TRUE),
-            .handoff => |h| h.send(&.{ signal_clear, 1 }),
+            // A handed-off console's host is of the version Windows
+            // Terminal has, which says nothing of it here. So the data is
+            // the code again: "keep the row" to a host that reads it, and
+            // one that does not clears twice.
+            .handoff => |h| h.send(&.{ signal_clear, signal_clear }),
             .ended => return,
         };
         if (!told(result)) log.warn("conpty: the host's screen not cleared err=0x{x}", .{@as(u32, @bitCast(result))});
@@ -1430,7 +1437,8 @@ test "WindowsPty: a handed-off console resizes and ends through its handles" {
     try testing.expectEqual([3]u16{ 8, 32767, 32767 }, try testSignalMessage(3, ends[0][0]));
     // A clear that keeps the cursor's row is the host's clear message.
     pty.clearConsole();
-    try testing.expectEqual([2]u16{ 2, 1 }, try testSignalMessage(2, ends[0][0]));
+    // Both words are its code, for the hosts that read no data after it.
+    try testing.expectEqual([2]u16{ 2, 2 }, try testSignalMessage(2, ends[0][0]));
     // An owner is the host's message for one, its handle low word first.
     pty.setOwner(@ptrFromInt(0x0003_0002_0001_0008));
     try testing.expectEqual([5]u16{ 3, 8, 1, 2, 3 }, try testSignalMessage(5, ends[0][0]));
