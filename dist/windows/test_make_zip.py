@@ -1031,7 +1031,10 @@ class TestTree(unittest.TestCase):
         def terminfo(t: Path) -> None:
             (t / "share/terminfo/ghostty.terminfo").unlink()
 
-        def compiled(t: Path) -> None:
+        def compiled_67(t: Path) -> None:
+            (t / "share/terminfo/67/ghostty").unlink()
+
+        def compiled_78(t: Path) -> None:
             f = t / "share/terminfo/78/xterm-ghostty"
             f.rename(f.with_name("ghostty"))
 
@@ -1078,7 +1081,8 @@ class TestTree(unittest.TestCase):
             (cut_manifest, "bin/ghostty.exe's manifest is not dist/windows/ghostty"),
             (empty, "share/ghostty/themes is missing or empty"),
             (terminfo, "share/terminfo/ghostty.terminfo is missing"),
-            (compiled, "share/terminfo/78/xterm-ghostty is missing"),
+            (compiled_67, "share/terminfo/67/ghostty is missing"),
+            (compiled_78, "share/terminfo/78/xterm-ghostty is missing"),
             (man, "share/man/man1 is not expected"),
             (doc, "share/ghostty/doc is not expected"),
             (stray_share, "share/README is not expected"),
