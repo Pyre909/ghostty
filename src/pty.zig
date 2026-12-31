@@ -646,6 +646,7 @@ const WindowsPty = struct {
     /// 1.22 before 1.22.12111 and 1.23 before 1.23.12102 read no data
     /// after the code. A word a host does not know as a code ends the
     /// console, with all that runs in it.
+    /// Ref: https://github.com/microsoft/terminal/commit/fc0a06c3b6cae2ede1326eef202a800244365ebd
     const signal_clear: u16 = 2;
     /// Give the console's window an owner (PtySignal::SetParent): the
     /// owner's handle as a u64 (SetParentData).
