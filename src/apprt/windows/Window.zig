@@ -1095,7 +1095,7 @@ fn moveInto(t: *Tab, into: win32.HWND, from: ?win32.HWND) bool {
 /// owner of its console's window (`Surface.consoleOwner`); whether it is.
 fn setFrame(surface: *Surface, into: win32.HWND) bool {
     if (!setParent(surface.hwnd, into)) return false;
-    if (surface.core_state == .live) surface.core_surface.ownerCallback(into);
+    if (surface.liveCore()) |core| core.ownerCallback(into);
     return true;
 }
 
