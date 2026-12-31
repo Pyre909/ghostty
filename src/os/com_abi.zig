@@ -29,8 +29,9 @@
 //! checked by name and index only.
 //!
 //! For a struct the check requires the same size and alignment, and the
-//! same fields in order: the same names, offsets and sizes, and types of the
-//! same shape. Where the header has an anonymous union, each member the Zig
+//! same fields: the same names, offsets and sizes, and types of the same
+//! shape. A field whose name the header lacks is compared with the one in
+//! its place. Where the header has an anonymous union, each member the Zig
 //! side declares in its place must be one of the union's.
 //!
 //! A plain function is compared as a typed slot is, its first parameter
@@ -119,7 +120,10 @@ pub fn entriesOf(comptime M: type, comptime skip: []const []const u8) []const En
 }
 
 /// As `expectMatch`, for the interfaces and structs of `M` (`entriesOf`),
-/// with the lines that `known` lists, as `expectDecls` takes them.
+/// with the lines that `known` lists, as `expectDecls` takes them. A struct
+/// of std's that `M` gives a second name is checked too, as `M`'s users hand
+/// it to Windows all the same. (Not so an enum of std's: std names the
+/// values in its own way.)
 pub fn expectStructs(comptime M: type, comptime known: []const []const u8) void {
     comptime {
         const found = notKnown(mismatches(@import("windows-com-h"), entriesOf(M, &.{})), known);
@@ -470,13 +474,15 @@ fn checkStruct(comptime c: type, comptime Z: type, comptime c_name: []const u8) 
         "{d} fields, the header has {d}",
         .{ zi.field_names.len, ci.field_names.len },
     ));
-    inline for (0..@min(zi.field_names.len, ci.field_names.len)) |i| {
-        const zn = zi.field_names[i];
-        const cn = ci.field_names[i];
+    inline for (zi.field_names, 0..) |zn, i| {
+        // By name first, so that a field one side lacks does not leave all
+        // those after it compared with their neighbours.
+        const cn = if (@hasField(C, zn)) zn else if (i < ci.field_names.len) ci.field_names[i] else continue;
         const anonymous = std.mem.startsWith(u8, cn, "unnamed_");
-        if (!std.mem.eql(u8, zn, cn) and !anonymous) {
+        if (!std.mem.eql(u8, zn, cn) and !anonymous)
             out = out ++ lineFor(Z, c_name, "field " ++ zn ++ " stands where the header has " ++ cn);
-        } else if (@offsetOf(Z, zn) != @offsetOf(C, cn) or
+        // Under another name it is still the header's field.
+        if (@offsetOf(Z, zn) != @offsetOf(C, cn) or
             @sizeOf(@FieldType(Z, zn)) != @sizeOf(@FieldType(C, cn)))
         {
             out = out ++ lineFor(Z, c_name, std.fmt.comptimePrint(
@@ -1040,7 +1046,7 @@ test "com abi: each seeded struct defect is caught" {
     const Reordered = extern struct { Height: u32, Width: u32, Flags: u8 };
     const Wider = extern struct { Width: u32, Height: u64, Flags: u8 };
     const Shorter = extern struct { Width: u32, Height: u32 };
-    try expectCaught(&.{.{ .zig = Reordered, .c = "THING_DESC" }}, "field Height stands where the header has Width");
+    try expectCaught(&.{.{ .zig = Reordered, .c = "THING_DESC" }}, "field Height at 0 size 4, the header's at 4 size 4");
     try expectCaught(&.{.{ .zig = Wider, .c = "THING_DESC" }}, "field Height at 8 size 8, the header's at 4 size 4");
     try expectCaught(&.{.{ .zig = Shorter, .c = "THING_DESC" }}, "2 fields, the header has 3");
     const NoHeight = extern struct { Width: u32, Flags: u8 };
@@ -1056,7 +1062,20 @@ test "com abi: each seeded struct defect is caught" {
     try expectCaught(&.{.{ .zig = WrongMember, .c = "VIEW" }}, "field u.c is not a member of the header's anonymous union");
     const WrongMemberType = extern struct { Kind: u32, u: extern union { a: f32, b: f32 } };
     try expectCaught(&.{.{ .zig = WrongMemberType, .c = "VIEW" }}, "field u.a is f32, the header's is u32");
-    try expectCaught(&.{.{ .zig = NoHeight, .c = "THING_DESC" }}, "field Flags stands where the header has Height");
+    try expectCaught(&.{.{ .zig = NoHeight, .c = "THING_DESC" }}, "field Flags at 4 size 1, the header's at 8 size 1");
+    // A name of ours excuses neither the field's size nor its type.
+    const Renamed = extern struct { Width: u32, Tall: u16, Flags: u8 };
+    try expectCaught(&.{.{ .zig = Renamed, .c = "THING_DESC" }}, "field Tall stands where the header has Height");
+    try expectCaught(&.{.{ .zig = Renamed, .c = "THING_DESC" }}, "field Tall at 4 size 2, the header's at 4 size 4");
+    const RenamedFloat = extern struct { Width: u32, Tall: f32, Flags: u8 };
+    try expectCaught(&.{.{ .zig = RenamedFloat, .c = "THING_DESC" }}, "field Tall is f32, the header's is u32");
+    // One field left out is one line, not one for each that follows.
+    const NoWidth = extern struct { Height: u32 align(8), Flags: u8 };
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        comptime mismatches(FakeHeaders, &.{.{ .zig = NoWidth, .c = "THING_DESC" }}),
+        "stands where",
+    ) == null);
 }
 
 test "com abi: faithful plain declarations have no mismatches" {

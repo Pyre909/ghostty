@@ -178,11 +178,8 @@ test "win32: the shared plain structs match the Windows headers" {
         "INFORMATION (FILE_DISPOSITION_INFORMATION): field DeleteFile stands where the header has DoDeleteFile",
         "EX (FILE_DISPOSITION_INFORMATION_EX): the header has no FILE_DISPOSITION_INFORMATION_EX",
         "ATTRIBUTES (OBJECT_ATTRIBUTES): 6 fields, the header has 8",
-        "ATTRIBUTES (OBJECT_ATTRIBUTES): field RootDirectory stands where the header has pad1",
-        "ATTRIBUTES (OBJECT_ATTRIBUTES): field ObjectName stands where the header has RootDirectory",
-        "ATTRIBUTES (OBJECT_ATTRIBUTES): field Attributes stands where the header has ObjectName",
-        "ATTRIBUTES (OBJECT_ATTRIBUTES): field SecurityDescriptor stands where the header has Attributes",
-        "ATTRIBUTES (OBJECT_ATTRIBUTES): field SecurityQualityOfService stands where the header has pad2",
+        // UNICODE_STRING by std's name, checked above as itself.
+        "ATTRIBUTES (OBJECT_ATTRIBUTES): field ObjectName is *STRING(u16), the header's is *UNICODE_STRING",
     });
 }
 
