@@ -119,7 +119,9 @@ pub fn open(surface: *Surface, target: Target) bool {
         log.info("a title prompt is open in this window already", .{});
         return false;
     }
-    if (surface.closing or window.closing) return false;
+    // Nor for a window its console's program hid, which would come back
+    // held disabled by a prompt not on the screen.
+    if (surface.closing or window.closing or window.console_hidden) return false;
 
     const tab: ?*Tab = switch (target) {
         .surface, .window => null,

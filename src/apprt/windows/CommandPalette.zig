@@ -1022,14 +1022,15 @@ pub fn toggle(surface: *Surface) void {
 
 /// Open `surface`'s window's palette, with every entry listed and the
 /// first selected, and give its field the keyboard focus; whether it
-/// opened. Not for a closing terminal or window, nor over a title prompt,
-/// which holds the frame disabled; nor where it does not fit (`place`).
+/// opened. Not for a closing terminal or window, nor for one its console's
+/// program hid (`Window.hideForConsole`), nor over a title prompt, which
+/// holds the frame disabled; nor where it does not fit (`place`).
 pub fn open(surface: *Surface) bool {
     const window = surface.window;
     const app = window.app;
     const p = &window.palette;
     if (p.hwnd != null) return true;
-    if (surface.closing or window.closing) return false;
+    if (surface.closing or window.closing or window.console_hidden) return false;
     if (window.title_prompt.hwnd != null) {
         log.info("no command palette over a title prompt", .{});
         return false;

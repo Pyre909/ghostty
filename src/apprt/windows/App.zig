@@ -47326,6 +47326,75 @@ fn testConsoleWindowHidden() !void {
     core_app.surfaces.clearRetainingCapacity();
 }
 
+test "win32: what is open over a window closes as its console's program hides it, and none opens until it shows" {
+    try testOnOwnDesktop(testConsoleWindowOver, .{});
+}
+
+fn testConsoleWindowOver() !void {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    try TestConsole.register(app.hinstance);
+    defer TestConsole.unregister(app.hinstance);
+    defer testCleanup(&app);
+
+    // As large as the palette's own test makes its window, for the palette
+    // to fit at any DPI.
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    testResize(window, 1000, 700);
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const console: TestConsole = try .open(app.hinstance, window.hwnd, TestConsole.class_name);
+    const watch = try TestConsole.watch(pane);
+    try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+
+    const Over = enum {
+        palette,
+        overview,
+        title_prompt,
+
+        fn hwnd(over: @This(), of: *const Window) ?win32.HWND {
+            return switch (over) {
+                .palette => of.palette.hwnd,
+                .overview => of.overview.hwnd,
+                .title_prompt => of.title_prompt.hwnd,
+            };
+        }
+        /// As a keybind asks for it, carried out as `run` does.
+        fn ask(over: @This(), from: *Surface) !void {
+            const target: apprt.Target = .{ .surface = &from.core_surface };
+            try std.testing.expect(switch (over) {
+                .palette => try from.app.performAction(target, .toggle_command_palette, {}),
+                .overview => try from.app.performAction(target, .toggle_tab_overview, {}),
+                .title_prompt => try from.app.performAction(target, .prompt_title, .surface),
+            });
+            from.app.createRequested();
+        }
+    };
+    for ([_]Over{ .palette, .overview, .title_prompt }) |over| {
+        errdefer std.debug.print("over the window: {t}\n", .{over});
+        try over.ask(pane);
+        const open = over.hwnd(window) orelse return error.TestNotOpened;
+        try console.show(watch, window, win32.SW_HIDE);
+        try std.testing.expectEqual(null, over.hwnd(window));
+        try std.testing.expect(!win32.IsWindow(open).toBool());
+
+        try over.ask(pane);
+        try std.testing.expectEqual(null, over.hwnd(window));
+        try std.testing.expect(!shown(window.hwnd));
+        try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+        try std.testing.expectEqual(null, over.hwnd(window));
+        try std.testing.expect(win32.IsWindowEnabled(window.hwnd).toBool());
+    }
+}
+
 test "win32: a clipboard request that would ask is refused while its console's program has the window hidden" {
     try testOnOwnDesktop(testConsoleWindowClipboard, .{});
 }

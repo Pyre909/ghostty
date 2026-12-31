@@ -584,15 +584,16 @@ pub fn toggle(surface: *Surface) void {
 
 /// Open `surface`'s window's overview, the shown tab's card selected, and
 /// give its field the keyboard focus; whether it opened. Not for a closing
-/// terminal or window, nor over a title prompt, which holds the frame
-/// disabled; nor where it does not fit (`place`). The window's command
-/// palette closes: the two are never open together.
+/// terminal or window, nor for one its console's program hid
+/// (`Window.hideForConsole`), nor over a title prompt, which holds the
+/// frame disabled; nor where it does not fit (`place`). The window's
+/// command palette closes: the two are never open together.
 pub fn open(surface: *Surface) bool {
     const window = surface.window;
     const app = window.app;
     const o = &window.overview;
     if (o.hwnd != null) return true;
-    if (surface.closing or window.closing) return false;
+    if (surface.closing or window.closing or window.console_hidden) return false;
     if (window.title_prompt.hwnd != null) {
         log.info("no tab overview over a title prompt", .{});
         return false;
