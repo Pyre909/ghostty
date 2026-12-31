@@ -3552,8 +3552,9 @@ test "Exec: stopping a handed-off console ends its program by closing it" {
     const k32 = windows.exp.kernel32;
 
     // The program reads the server pipe until it closes, as a real one
-    // lives until its console's host does; the signal pipe shows the size
-    // start sends, after which the reference is released.
+    // lives until its console's host does; the signal pipe shows the
+    // owner and the size start sends, after which the reference is
+    // released.
     var signal: [2]windows.HANDLE = undefined;
     var reference: [2]windows.HANDLE = undefined;
     var server: [2]windows.HANDLE = undefined;
@@ -3584,6 +3585,7 @@ test "Exec: stopping a handed-off console ends its program by closing it" {
         .rt_pre_exec_info = .{},
         .rt_post_fork_info = .{},
         .handoff = .{ .pty = opened.pty, .client = pi.hProcess },
+        .owner = @ptrFromInt(0x0003_0002_0001_0008),
     });
     defer sub.deinit();
     try sub.resize(.{ .columns = 90, .rows = 25 }, .{ .width = 900, .height = 500 });
@@ -3591,10 +3593,15 @@ test "Exec: stopping a handed-off console ends its program by closing it" {
     try testing.expectEqual(sub.pty.?.out_pipe, fds.read);
     try testing.expectEqual(sub.pty.?.in_pipe, fds.write);
 
-    var message: [3]u16 = undefined;
+    // Each message is one write. The peek first, so that one that was not
+    // sent fails the test rather than hanging it.
     var got: windows.DWORD = 0;
-    try testing.expect(k32.ReadFile(signal[0], &message, @sizeOf(@TypeOf(message)), &got, null) != windows.FALSE);
-    try testing.expectEqual([3]u16{ 8, 90, 25 }, message);
+    var avail: windows.DWORD = 0;
+    var words: [8]u16 = undefined;
+    try testing.expect(k32.PeekNamedPipe(signal[0], null, 0, null, &avail, null) != windows.FALSE);
+    try testing.expectEqual(@sizeOf(@TypeOf(words)), avail);
+    try testing.expect(k32.ReadFile(signal[0], &words, @sizeOf(@TypeOf(words)), &got, null) != windows.FALSE);
+    try testing.expectEqual([8]u16{ 3, 8, 1, 2, 3, 8, 90, 25 }, words);
     var byte: [1]u8 = undefined;
     try testing.expect(k32.ReadFile(reference[0], &byte, 1, &got, null) == windows.FALSE);
     try testing.expectEqual(std.os.windows.Win32Error.BROKEN_PIPE, windows.GetLastError());
