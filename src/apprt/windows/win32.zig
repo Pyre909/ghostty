@@ -952,7 +952,8 @@ pub const SHELLEXECUTEINFOW = extern struct {
     lpClass: ?LPCWSTR = null,
     hkeyClass: ?HKEY = null,
     dwHotKey: DWORD = 0,
-    hIconOrMonitor: ?HANDLE = null,
+    /// Or hMonitor: a union in the headers, and not used here.
+    hIcon: ?HANDLE = null,
     hProcess: ?HANDLE = null,
 };
 pub const SEE_MASK_CLASSNAME: DWORD = 0x00000001;
@@ -1163,15 +1164,17 @@ pub const DWMWA_TEXT_COLOR: DWORD = 36;
 pub const DWMWA_COLOR_DEFAULT: COLORREF = 0xFFFFFFFF;
 /// DWM_WINDOW_CORNER_PREFERENCE: rounded, as a top-level window's.
 pub const DWMWCP_ROUND: DWORD = 2;
-/// DWM_BLURBEHIND's `flags`: `enable` and `region` apply.
+/// DWM_BLURBEHIND's `dwFlags`: `fEnable` and `hRgnBlur` apply.
 pub const DWM_BB_ENABLE: DWORD = 0x1;
 pub const DWM_BB_BLURREGION: DWORD = 0x2;
+/// dwmapi.h declares it between pshpack1.h and poppack.h, so it is packed:
+/// each field at byte alignment.
 /// https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ns-dwmapi-dwm_blurbehind
 pub const DWM_BLURBEHIND = extern struct {
-    flags: DWORD,
-    enable: BOOL,
-    region: ?HRGN,
-    transition_on_maximized: BOOL,
+    dwFlags: DWORD align(1),
+    fEnable: BOOL align(1),
+    hRgnBlur: ?HRGN align(1),
+    fTransitionOnMaximized: BOOL align(1),
 };
 /// https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmenableblurbehindwindow
 pub extern "dwmapi" fn DwmEnableBlurBehindWindow(hwnd: HWND, blur: *const DWM_BLURBEHIND) callconv(.winapi) HRESULT;
@@ -2223,7 +2226,7 @@ pub extern "uxtheme" fn BeginBufferedPaint(
     target: HDC,
     rect: *const RECT,
     format: c_int,
-    params: ?*const anyopaque,
+    params: ?*const BP_PAINTPARAMS,
     hdc: *?HDC,
 ) callconv(.winapi) ?HPAINTBUFFER;
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-bufferedpaintsetalpha

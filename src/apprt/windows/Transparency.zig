@@ -158,20 +158,20 @@ fn blurBehind(frame: win32.HWND, on: bool) bool {
 fn askBlurBehind(frame: win32.HWND, on: bool) win32.HRESULT {
     if (builtin.is_test) if (test_blur_behind) |answer| return if (answer(frame, on)) win32.S_OK else win32.E_FAIL;
     if (!on) return win32.DwmEnableBlurBehindWindow(frame, &.{
-        .flags = win32.DWM_BB_ENABLE,
-        .enable = .FALSE,
-        .region = null,
-        .transition_on_maximized = .FALSE,
+        .dwFlags = win32.DWM_BB_ENABLE,
+        .fEnable = .FALSE,
+        .hRgnBlur = null,
+        .fTransitionOnMaximized = .FALSE,
     });
     const empty = win32.CreateRectRgn(0, 0, -1, -1) orelse return win32.E_OUTOFMEMORY;
     // DWM keeps none of it: blur-behind was measured working with the
     // region deleted at once.
     defer _ = win32.DeleteObject(empty);
     return win32.DwmEnableBlurBehindWindow(frame, &.{
-        .flags = win32.DWM_BB_ENABLE | win32.DWM_BB_BLURREGION,
-        .enable = .TRUE,
-        .region = empty,
-        .transition_on_maximized = .FALSE,
+        .dwFlags = win32.DWM_BB_ENABLE | win32.DWM_BB_BLURREGION,
+        .fEnable = .TRUE,
+        .hRgnBlur = empty,
+        .fTransitionOnMaximized = .FALSE,
     });
 }
 

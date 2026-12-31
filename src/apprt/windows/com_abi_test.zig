@@ -69,11 +69,11 @@ test "win32: plain declarations match the Windows headers" {
         "EnumFontFamiliesExW: parameter 1 is *const LOGFONTW, the header's is *LOGFONTW",
         "CreateIconIndirect: parameter 0 is *const ICONINFO, the header's is *ICONINFO",
         "CreateNamedPipeW: parameter 7 is *const SECURITY_ATTRIBUTES, the header's is *SECURITY_ATTRIBUTES",
+        "BeginBufferedPaint: parameter 3 is *const BP_PAINTPARAMS, the header's is *BP_PAINTPARAMS",
         "WinHttpOpenRequest: parameter 5 is *const *const u16, the header's is **const u16",
         // The same, and only ever null here.
         "CreateDesktopW: parameter 2 is *const void, the header's is *devicemodeW",
         "CreateDesktopW: parameter 5 is *const void, the header's is *SECURITY_ATTRIBUTES",
-        "BeginBufferedPaint: parameter 3 is *const void, the header's is *BP_PAINTPARAMS",
         // Promises less than Windows does, which is safe.
         "CreateProcessW: parameter 0 is *u16, the header's is *const u16",
         "CreateProcessW: parameter 7 is *u16, the header's is *const u16",
@@ -99,16 +99,8 @@ test "win32: plain structs match the Windows headers" {
         // The start of WTSINFOEXW, as far as we read it; win32.zig checks its
         // offsets itself.
         "WTSINFOEXW_HEAD (WTSINFOEXW_HEAD): the header has no WTSINFOEXW_HEAD",
-        // Nine numbers in a row, and a union member we name for all of it.
+        // Nine numbers in a row.
         "BITMAPV5HEADER (BITMAPV5HEADER): field bV5Endpoints is [9]i32, the header's is ICEXYZTRIPLE",
-        "SHELLEXECUTEINFOW (SHELLEXECUTEINFOW): field hIconOrMonitor is not a member of the header's anonymous union",
-        // Names of ours. The header packs the struct, so its end is not
-        // padded; every field stands where the header has it.
-        "DWM_BLURBEHIND (DWM_BLURBEHIND): size 24 align 8, the header's size 20 align 1",
-        "DWM_BLURBEHIND (DWM_BLURBEHIND): field flags stands where the header has dwFlags",
-        "DWM_BLURBEHIND (DWM_BLURBEHIND): field enable stands where the header has fEnable",
-        "DWM_BLURBEHIND (DWM_BLURBEHIND): field region stands where the header has hRgnBlur",
-        "DWM_BLURBEHIND (DWM_BLURBEHIND): field transition_on_maximized stands where the header has fTransitionOnMaximized",
         // A tooltip's text is only read when the tool is added.
         "TOOLINFOW (TOOLINFOW): field lpszText is *const u16, the header's is *u16",
         // std's, whose names for the unions are the ones of plain C.
