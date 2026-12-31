@@ -34,6 +34,27 @@ pub const OpenOptions = struct {
 /// Nothing elsewhere.
 pub const Owner = if (builtin.target.os.tag == .windows) windows.HWND else void;
 
+/// The processes a terminal's output waits for on Windows, which has them
+/// both between a program and us: the program started in the console, and
+/// the console's host. Each is a handle of the holder's own, or null where
+/// there is none to be had. The apprt gives them its window's priority.
+/// Nothing elsewhere: a pty is in the kernel.
+pub const Processes = if (builtin.target.os.tag == .windows) struct {
+    program: ?windows.HANDLE,
+    host: ?windows.HANDLE,
+
+    /// The access the handles have: what
+    /// SetAdditionalForegroundBoostProcesses needs, and to ask which
+    /// process one is.
+    const access = windows.PROCESS_SET_INFORMATION |
+        windows.PROCESS_QUERY_LIMITED_INFORMATION;
+
+    pub fn deinit(self: Processes) void {
+        if (self.program) |h| _ = windows.exp.kernel32.CloseHandle(h);
+        if (self.host) |h| _ = windows.exp.kernel32.CloseHandle(h);
+    }
+} else void;
+
 pub const Pty = switch (builtin.target.os.tag) {
     .windows => WindowsPty,
     .ios => NullPty,
@@ -372,6 +393,7 @@ const WindowsPty = struct {
         clear: ?*const Clear = null,
         reparent: ?*const Reparent = null,
         release: ?*const Release = null,
+        host: ?*const Host = null,
         source: Source,
 
         /// ConptyClearPseudoConsole: clear the host's screen, but for the
@@ -381,6 +403,9 @@ const WindowsPty = struct {
         const Reparent = fn (windows.HPCON, windows.HWND) callconv(.winapi) windows.HRESULT;
         /// ConptyReleasePseudoConsole: the console ends with its last program.
         const Release = fn (windows.HPCON) callconv(.winapi) windows.HRESULT;
+        /// ConptyDuplicateHostProcessHandle: a handle to the host, with
+        /// the access given.
+        const Host = fn (windows.HPCON, windows.DWORD, *windows.HANDLE) callconv(.winapi) windows.HRESULT;
 
         /// Where the functions came from: the package, or kernel32 and
         /// why.
@@ -527,6 +552,7 @@ const WindowsPty = struct {
             conpty.clear = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyClearPseudoConsole")));
             conpty.reparent = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyReparentPseudoConsole")));
             conpty.release = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyReleasePseudoConsole")));
+            conpty.host = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyDuplicateHostProcessHandle")));
             note(.package, .info, "conpty: using {s}", .{dll});
             return conpty;
         }
@@ -751,6 +777,24 @@ const WindowsPty = struct {
         return switch (self.console) {
             .handoff => |h| h.server,
             .conpty, .ended => null,
+        };
+    }
+
+    /// `program`, which was started in this console, and the console's
+    /// host. A pseudoconsole's host is had only through the package.
+    pub fn processes(self: *const Pty, program: windows.HANDLE) Processes {
+        return .{
+            .program = windows.duplicateHandleFor(program, Processes.access),
+            .host = switch (self.console) {
+                .conpty => |c| host: {
+                    const duplicate = c.functions.host orelse break :host null;
+                    var h: windows.HANDLE = undefined;
+                    if (duplicate(c.pseudo_console, Processes.access, &h) != windows.S_OK) break :host null;
+                    break :host h;
+                },
+                .handoff => |h| windows.duplicateHandleFor(h.server, Processes.access),
+                .ended => null,
+            },
         };
     }
 
@@ -1294,6 +1338,8 @@ pub const TestPackage = struct {
     pub var clears: usize = 0;
     pub var owner: ?windows.HWND = null;
     pub var releases: usize = 0;
+    /// What stands for the host, or none.
+    var host_process: ?windows.HANDLE = null;
     var result: windows.HRESULT = windows.S_OK;
 
     /// Have every open from here to `stop` find these beside kernel32's
@@ -1302,6 +1348,7 @@ pub const TestPackage = struct {
         clears = 0;
         owner = null;
         releases = 0;
+        host_process = std.os.windows.GetCurrentProcess();
         result = windows.S_OK;
         WindowsPty.ConPty.test_init = &init;
     }
@@ -1311,7 +1358,7 @@ pub const TestPackage = struct {
     }
 
     fn init() WindowsPty.ConPty {
-        return .{ .source = .no_dll, .clear = &clear, .reparent = &reparent, .release = &release };
+        return .{ .source = .no_dll, .clear = &clear, .reparent = &reparent, .release = &release, .host = &host };
     }
 
     fn clear(_: windows.HPCON, keep: windows.BOOL) callconv(.winapi) windows.HRESULT {
@@ -1322,6 +1369,13 @@ pub const TestPackage = struct {
     fn release(_: windows.HPCON) callconv(.winapi) windows.HRESULT {
         releases += 1;
         return result;
+    }
+
+    /// As the package's: E_INVALIDARG without a host, and nothing given.
+    fn host(_: windows.HPCON, access: windows.DWORD, h: *windows.HANDLE) callconv(.winapi) windows.HRESULT {
+        const process = host_process orelse return WindowsPty.hresult(.INVALID_PARAMETER);
+        h.* = windows.duplicateHandleFor(process, access) orelse return WindowsPty.hresult(.ACCESS_DENIED);
+        return windows.S_OK;
     }
 
     fn reparent(_: windows.HPCON, hwnd: windows.HWND) callconv(.winapi) windows.HRESULT {
@@ -1384,6 +1438,81 @@ test "WindowsPty: a pseudoconsole is released through the package" {
     pty.endConsole();
     pty.releaseConsole();
     try testing.expectEqual(2, TestPackage.releases);
+}
+
+test "WindowsPty: a console's processes are its program and its host" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const k32 = struct {
+        extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
+        extern "kernel32" fn GetPriorityClass(windows.HANDLE) callconv(.winapi) windows.DWORD;
+        extern "kernel32" fn SetPriorityClass(windows.HANDLE, windows.DWORD) callconv(.winapi) windows.BOOL;
+    };
+    const current = std.os.windows.GetCurrentProcess();
+    const id = k32.GetProcessId(current);
+    const class = k32.GetPriorityClass(current);
+
+    var pty = try Pty.open(.{}, .{});
+    defer pty.deinit();
+    // kernel32 does not give the host.
+    pty.console.conpty.functions.host = null;
+    {
+        const processes = pty.processes(current);
+        defer processes.deinit();
+        try testing.expectEqual(id, k32.GetProcessId(processes.program.?));
+        // What the boost asks of a handle: to set the process's priority.
+        try testing.expect(k32.SetPriorityClass(processes.program.?, class) != windows.FALSE);
+        try testing.expectEqual(null, processes.host);
+    }
+    // The package does, unless it fails.
+    pty.console.conpty.functions.host = &TestPackage.host;
+    TestPackage.host_process = current;
+    {
+        const processes = pty.processes(current);
+        defer processes.deinit();
+        try testing.expectEqual(id, k32.GetProcessId(processes.host.?));
+        try testing.expect(k32.SetPriorityClass(processes.host.?, class) != windows.FALSE);
+    }
+    TestPackage.host_process = null;
+    {
+        const processes = pty.processes(current);
+        defer processes.deinit();
+        try testing.expectEqual(null, processes.host);
+    }
+    // An ended console has none.
+    TestPackage.host_process = current;
+    pty.endConsole();
+    {
+        const processes = pty.processes(current);
+        defer processes.deinit();
+        try testing.expectEqual(null, processes.host);
+    }
+
+    // Windows hands a console over with its host.
+    var ends: [4][2]windows.HANDLE = undefined;
+    for (&ends) |*e| try testing.expect(windows.exp.kernel32.CreatePipe(&e[0], &e[1], null, 0) != windows.FALSE);
+    defer for (ends) |e| {
+        _ = windows.exp.kernel32.CloseHandle(e[0]);
+    };
+    const opened = try WindowsPty.openHandoff(.{
+        .signal = ends[0][1],
+        .reference = ends[1][1],
+        .server = try windows.duplicateHandle(current),
+    });
+    _ = windows.exp.kernel32.CloseHandle(opened.host_in);
+    _ = windows.exp.kernel32.CloseHandle(opened.host_out);
+    var handed = opened.pty;
+    defer handed.deinit();
+    {
+        const processes = handed.processes(current);
+        defer processes.deinit();
+        try testing.expectEqual(id, k32.GetProcessId(processes.host.?));
+        try testing.expect(k32.SetPriorityClass(processes.host.?, class) != windows.FALSE);
+    }
+
+    // Both are the holder's to close.
+    (Processes{ .program = ends[2][1], .host = ends[3][1] }).deinit();
+    for (ends[2..]) |e| try testPipeClosed(e[0]);
 }
 
 test "WindowsPty: a pseudoconsole is cleared through the package" {

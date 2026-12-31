@@ -384,6 +384,10 @@ pub fn threadEnter(
     // watcher, and threadExit detaches it first.
     if (comptime builtin.target.os.tag == .windows) {
         if (handoff_exit) |h| h.arm(td.loop, td);
+        _ = td.surface_mailbox.push(
+            .{ .processes = self.subprocess.processes() },
+            .{ .forever = {} },
+        );
     }
 
     // Start our process watcher. If we have an xev.Process use it.
@@ -1813,6 +1817,15 @@ const Subprocess = struct {
     /// This sends a signal via the Flatpak API.
     fn killCommandFlatpak(command: *FlatpakHostCommand) !void {
         try command.signal(c.SIGHUP, true);
+    }
+
+    /// See `ptypkg.Processes`. Only on Windows, with the program started.
+    fn processes(self: *const Subprocess) ptypkg.Processes {
+        return self.pty.?.processes(switch (self.process.?) {
+            .fork_exec => |cmd| cmd.pid.?,
+            .handoff => |client| client,
+            .flatpak => unreachable,
+        });
     }
 
     /// Get information about the process(es) running within the subprocess.
@@ -3606,6 +3619,16 @@ test "Exec: stopping a handed-off console ends its program by closing it" {
     try testing.expect(k32.ReadFile(reference[0], &byte, 1, &got, null) == windows.FALSE);
     try testing.expectEqual(std.os.windows.Win32Error.BROKEN_PIPE, windows.GetLastError());
 
+    // The program is the one handed over.
+    {
+        const GetProcessId = struct {
+            extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
+        }.GetProcessId;
+        const processes = sub.processes();
+        defer processes.deinit();
+        try testing.expectEqual(GetProcessId(client), GetProcessId(processes.program.?));
+    }
+
     // Still running until the console closes.
     try testing.expectEqual(@as(windows.DWORD, windows.WAIT_TIMEOUT), k32.WaitForSingleObject(client, 0));
     sub.stop(.close_console);
@@ -3682,6 +3705,16 @@ test "Exec: a command's console host is told what the terminal is" {
     // It heard of its window as it opened.
     try testing.expectEqual(a, Package.owner);
     try testWaitOutput(fds.read, "n24-ready");
+    // Its program and its host, for the apprt.
+    {
+        const k32 = struct {
+            extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
+        };
+        const processes = sub.processes();
+        defer processes.deinit();
+        try testing.expectEqual(k32.GetProcessId(sub.process.?.fork_exec.pid.?), k32.GetProcessId(processes.program.?));
+        try testing.expectEqual(k32.GetProcessId(std.os.windows.GetCurrentProcess()), k32.GetProcessId(processes.host.?));
+    }
     backend.setOwner(b);
     try testing.expectEqual(b, Package.owner);
     backend.clearConsole();

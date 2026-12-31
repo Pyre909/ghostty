@@ -9,6 +9,7 @@ const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
 const Config = @import("../config.zig").Config;
 const MessageData = @import("../datastruct/main.zig").MessageData;
+const Processes = @import("../pty.zig").Processes;
 
 /// The message types that can be sent to a single surface.
 pub const Message = union(enum) {
@@ -103,6 +104,10 @@ pub const Message = union(enum) {
     /// command are given in the `ChildExited` struct.
     child_exited: ChildExited,
 
+    /// The processes behind the terminal's output, once its program has
+    /// started (Windows only). The receiver takes ownership of them.
+    processes: Processes,
+
     /// Show a desktop notification.
     desktop_notification: DesktopNotification,
 
@@ -166,6 +171,7 @@ pub const Message = union(enum) {
             .clipboard_write => |v| v.req.deinit(),
             .pwd_change => |v| v.deinit(),
             .set_title => |v| v.deinit(),
+            .processes => |v| if (Processes != void) v.deinit(),
             else => {},
         }
     }

@@ -197,6 +197,8 @@ pub const STD_ERROR_HANDLE: DWORD = 0xFFFFFFF4;
 pub const STD_INPUT_HANDLE: DWORD = 0xFFFFFFF6;
 pub const STD_OUTPUT_HANDLE: DWORD = 0xFFFFFFF5;
 pub const SYNCHRONIZE = 0x00100000;
+pub const PROCESS_SET_INFORMATION = 0x0200;
+pub const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0x00000000;
@@ -815,6 +817,15 @@ pub fn duplicateHandle(handle: HANDLE) error{Unexpected}!HANDLE {
         FALSE,
         DUPLICATE_SAME_ACCESS,
     ) == FALSE) return unexpectedError(GetLastError());
+    return copy;
+}
+
+/// As `duplicateHandle`, but with `access` in place of the handle's own;
+/// null if the object does not grant it.
+pub fn duplicateHandleFor(handle: HANDLE, access: DWORD) ?HANDLE {
+    const current = windows.GetCurrentProcess();
+    var copy: HANDLE = undefined;
+    if (exp.kernel32.DuplicateHandle(current, handle, current, &copy, access, FALSE, 0) == FALSE) return null;
     return copy;
 }
 
