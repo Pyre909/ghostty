@@ -46946,10 +46946,27 @@ const TestConsole = struct {
 
     /// Follow the windows of `pane`'s console, whose host is this process.
     fn watch(pane: *Surface) !*ConsoleWindow {
-        const self = ConsoleWindow.watch(pane.app.core_app.alloc, pane.app, std.os.windows.GetCurrentProcess()) orelse
+        return watchHost(pane, std.os.windows.GetCurrentProcess());
+    }
+
+    fn watchHost(pane: *Surface, host: win32.HANDLE) !*ConsoleWindow {
+        const self = ConsoleWindow.watch(pane.app.core_app.alloc, pane.app, host) orelse
             return error.TestUnexpectedResult;
         pane.console_window = self;
         return self;
+    }
+
+    /// That `of` hears nothing, looked for as `awaitEvent` does, for as
+    /// long as an event that comes has ever been seen to take, and more.
+    fn expectQuiet(of: *const ConsoleWindow) !void {
+        const none = win32.WM_APP + 0x3FFF;
+        var msg: win32.MSG = undefined;
+        for (0..10) |_| {
+            _ = win32.PeekMessageW(&msg, null, none, none, win32.PM_NOREMOVE);
+            win32.Sleep(10);
+        }
+        try std.testing.expect(!of.changed);
+        try std.testing.expectEqual(null, of.hwnd);
     }
 
     /// Look at this thread's queue, in which the hook is called, taking
@@ -46974,11 +46991,12 @@ const TestConsole = struct {
         const app = of.app;
         const before = win32.IsWindowVisible(frame.hwnd);
         try std.testing.expect(!of.changed);
+        while (app.testTakeWakeup()) {}
         app.wake_pending.store(.idle, .release);
         _ = win32.ShowWindow(self.hwnd, cmd);
         try awaitEvent(of);
         try std.testing.expectEqual(before, win32.IsWindowVisible(frame.hwnd));
-        try std.testing.expectEqual(.posted, app.wake_pending.load(.acquire));
+        try std.testing.expect(app.testTakeWakeup());
         ConsoleWindow.sync(app);
         try std.testing.expect(!of.changed);
     }
@@ -47040,27 +47058,30 @@ fn testConsoleWindow() !void {
     const console: TestConsole = try .open(app.hinstance, window.hwnd, TestConsole.class_name);
     const watch = try TestConsole.watch(pane);
 
-    // Hidden from the start, as the host makes it, it says nothing.
-    ConsoleWindow.sync(&app);
-    try std.testing.expect(shown(window.hwnd));
-    // Nor does another window of the host's.
+    // Hidden from the start, as the host makes it, it says nothing. Nor
+    // does another window of the host's.
     const other: TestConsole = try .open(app.hinstance, null, L("STATIC"));
     _ = win32.ShowWindow(other.hwnd, win32.SW_SHOWNOACTIVATE);
     _ = win32.ShowWindow(other.hwnd, win32.SW_HIDE);
+    try TestConsole.expectQuiet(watch);
+    try std.testing.expect(win32.DestroyWindow(other.hwnd).toBool());
+    ConsoleWindow.sync(&app);
+    try std.testing.expect(shown(window.hwnd));
 
-    // The host shows it as the program starts: the first event told of,
-    // though the other window's came before.
+    // The host shows it as the program starts.
     try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
     try std.testing.expectEqual(console.hwnd, watch.hwnd.?);
     try std.testing.expect(shown(window.hwnd));
     try std.testing.expect(!window.console_hidden);
-    try std.testing.expect(win32.DestroyWindow(other.hwnd).toBool());
+    try std.testing.expect(!app.quickAlone());
 
-    // The program hides it: off the screen, and its terminal released.
+    // The program hides it: off the screen, and its terminal released. The
+    // quick terminal has no window beside it then.
     Seen.visible = null;
     try console.show(watch, window, win32.SW_HIDE);
     try std.testing.expect(!shown(window.hwnd));
     try std.testing.expect(window.console_hidden);
+    try std.testing.expect(app.quickAlone());
     try std.testing.expectEqual(false, Seen.visible);
     try std.testing.expectEqual(1, Seen.released);
     try std.testing.expect(!Seen.early);
@@ -47216,24 +47237,141 @@ fn testConsoleWindowShared() !void {
     try std.testing.expect(shown(window.hwnd));
     try std.testing.expect(!window.console_hidden);
 
-    // A split beside it.
+    // A split beside it, whichever of the two is the console's.
     const row = try testFrame(&app);
-    const left = try testPane(&app, row);
-    row.tab().tree = try testRow(alloc, &.{ left, try testPane(&app, row) });
-    row.tab().focused = left;
+    const panes = [_]*Surface{ try testPane(&app, row), try testPane(&app, row) };
+    row.tab().tree = try testRow(alloc, &panes);
+    row.tab().focused = panes[0];
     _ = win32.ShowWindow(row.hwnd, win32.SW_SHOWNOACTIVATE);
     row.relayout();
-    pane.console_window = null;
-    left.console_window = watch;
-    try console.show(watch, row, win32.SW_SHOWNOACTIVATE);
-    try console.show(watch, row, win32.SW_HIDE);
-    try std.testing.expect(shown(row.hwnd));
+    var of = pane;
+    for (panes) |next| {
+        next.console_window = of.console_window;
+        of.console_window = null;
+        of = next;
+        try std.testing.expect(!row.ofConsole());
+        try console.show(watch, row, win32.SW_SHOWNOACTIVATE);
+        try console.show(watch, row, win32.SW_HIDE);
+        try std.testing.expect(shown(row.hwnd));
+    }
 
     // A terminal of the user's own, which no console was handed off for.
     const own = try testFrame(&app);
     const shell = try testPane(&app, own);
     own.tab().tree = try .init(alloc, shell);
     try std.testing.expect(!own.ofConsole());
+}
+
+test "win32: each console's window is followed by its own terminal's, until that closes" {
+    try testOnOwnDesktop(testConsoleWindowTwo, .{});
+}
+
+fn testConsoleWindowTwo() !void {
+    const alloc = std.testing.allocator;
+    const k32 = internal_os.windows.exp.kernel32;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    try TestConsole.register(app.hinstance);
+    defer TestConsole.unregister(app.hinstance);
+    defer testCleanup(&app);
+
+    // Another console's host: a process that never runs, so it shows no
+    // window of its own.
+    var line = std.unicode.utf8ToUtf16LeStringLiteral("cmd.exe /d /c exit 0").*;
+    var si: internal_os.windows.STARTUPINFOW = std.mem.zeroes(internal_os.windows.STARTUPINFOW);
+    si.cb = @sizeOf(internal_os.windows.STARTUPINFOW);
+    var pi: internal_os.windows.PROCESS_INFORMATION = undefined;
+    const flags = internal_os.windows.CREATE_NO_WINDOW | internal_os.windows.CREATE_SUSPENDED;
+    try std.testing.expect(k32.CreateProcessW(null, &line, null, null, internal_os.windows.FALSE, flags, null, null, &si, &pi) != internal_os.windows.FALSE);
+    defer {
+        _ = k32.TerminateProcess(pi.hProcess, 0);
+        _ = win32.CloseHandle(pi.hThread);
+        _ = win32.CloseHandle(pi.hProcess);
+    }
+
+    // Its watch is the first of the two.
+    var frames: [2]*Window = undefined;
+    var watches: [2]*ConsoleWindow = undefined;
+    for (&frames, &watches, [_]win32.HANDLE{ pi.hProcess, std.os.windows.GetCurrentProcess() }) |*frame, *watch, host| {
+        const window = try testFrame(&app);
+        const pane = try testPane(&app, window);
+        window.tab().tree = try .init(alloc, pane);
+        window.tab().focused = pane;
+        _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+        window.relayout();
+        frame.* = window;
+        watch.* = try TestConsole.watchHost(pane, host);
+    }
+    const console: TestConsole = try .open(app.hinstance, frames[1].hwnd, TestConsole.class_name);
+    try console.show(watches[1], frames[1], win32.SW_SHOWNOACTIVATE);
+    try console.show(watches[1], frames[1], win32.SW_HIDE);
+    try std.testing.expect(!shown(frames[1].hwnd));
+    try std.testing.expect(shown(frames[0].hwnd));
+    try TestConsole.expectQuiet(watches[0]);
+
+    // One closes, and its watch with it: the other's goes on.
+    try std.testing.expect(win32.DestroyWindow(frames[0].hwnd).toBool());
+    try console.show(watches[1], frames[1], win32.SW_SHOWNOACTIVATE);
+    try std.testing.expect(shown(frames[1].hwnd));
+}
+
+test "win32: what a console's program does to its window while undo keeps it is done once it is back" {
+    try testOnOwnDesktop(testConsoleWindowParked, .{});
+}
+
+fn testConsoleWindowParked() !void {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    try TestConsole.register(app.hinstance);
+    defer TestConsole.unregister(app.hinstance);
+    defer testCleanup(&app);
+    Window.test_foreground = &ForegroundSeen.seen;
+    defer Window.test_foreground = null;
+    try TestUndo.enable(&app);
+
+    // Beside a window of the user's, so that it is kept.
+    var frames: [2]*Window = undefined;
+    for (&frames) |*frame| {
+        const window = try testFrame(&app);
+        const pane = try testPane(&app, window);
+        window.tab().tree = try .init(alloc, pane);
+        window.tab().focused = pane;
+        _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+        window.relayout();
+        frame.* = window;
+    }
+    const window = frames[0];
+    const pane = window.tab().focused.?;
+    const console: TestConsole = try .open(app.hinstance, window.hwnd, TestConsole.class_name);
+    const watch = try TestConsole.watch(pane);
+    try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+
+    // Closed by the user, and kept. Its program hides it then.
+    _ = Window.wndProc(window.hwnd, win32.WM_CLOSE, 0, 0);
+    testPump();
+    try std.testing.expectEqual(1, app.undo.parkedWindows());
+    try std.testing.expect(pane.closing);
+    _ = win32.ShowWindow(console.hwnd, win32.SW_HIDE);
+    try TestConsole.awaitEvent(watch);
+    ConsoleWindow.sync(&app);
+    try std.testing.expect(watch.changed);
+    try std.testing.expect(!window.console_hidden);
+
+    try std.testing.expect(app.undo.undo(&app));
+    try std.testing.expect(shown(window.hwnd));
+    ConsoleWindow.sync(&app);
+    try std.testing.expect(!watch.changed);
+    try std.testing.expect(window.console_hidden);
+    try std.testing.expect(!shown(window.hwnd));
 }
 
 test "win32: a window its console's program hid is no window of the user's until it shows" {
@@ -47307,10 +47445,13 @@ fn testConsoleWindowHidden() !void {
     // there is no window left to take one back from.
     try std.testing.expect(!app.undo.parksWindow(&app, window));
     try std.testing.expect(!app.undo.parksWindow(&app, user));
-    // The quick terminal has no window beside it to be shown from.
-    user.closing = true;
+    // The quick terminal has the user's window beside it, and without that
+    // one, none.
     try std.testing.expect(!app.quickAlone());
-    user.closing = false;
+    const index = std.mem.indexOfScalar(*Window, app.windows.items, user).?;
+    _ = app.windows.orderedRemove(index);
+    try std.testing.expect(app.quickAlone());
+    app.windows.insertAssumeCapacity(index, user);
 
     // Asked about, it shows first.
     Window.test_needs_confirm = true;
@@ -47611,14 +47752,12 @@ fn testConsoleWindowEnd() !void {
     try std.testing.expect(shown(window.hwnd));
     try std.testing.expect(!window.console_hidden);
 
-    // What is no process is not watched: to the hook, no process is all
-    // of them.
-    var ends: [2]win32.HANDLE = undefined;
-    try std.testing.expect(k32.CreatePipe(&ends[0], &ends[1], null, 0) != internal_os.windows.FALSE);
-    defer for (ends) |h| {
-        _ = win32.CloseHandle(h);
-    };
-    try std.testing.expectEqual(null, ConsoleWindow.watch(alloc, &app, ends[1]));
+    // A host whose handle does not say which process it is is not watched:
+    // to the hook, no process is all of them.
+    const host = try internal_os.windows.duplicateHandleFor(std.os.windows.GetCurrentProcess(), win32.SYNCHRONIZE);
+    defer _ = win32.CloseHandle(host);
+    try std.testing.expectEqual(0, k32.GetProcessId(host));
+    try std.testing.expectEqual(null, ConsoleWindow.watch(alloc, &app, host));
 }
 
 test "win32: quitting stops serving consoles handed off, and so does the session's end" {
@@ -47666,6 +47805,14 @@ fn testHandoffQuit() !void {
             try caller.expectClosed();
         }
 
+        // One recorded, whose window the instance quits before it opens, is
+        // closed with it, and its host followed no more.
+        var waiting: handoff.TestCaller = .init(false);
+        waiting.host_process = true;
+        defer waiting.deinit();
+        try waiting.call();
+        try std.testing.expect(app.requests.items[0].handoff.console_window != null);
+
         if (session_end) {
             const f = try testFrame(&app);
             const a = try testPane(&app, f);
@@ -47677,6 +47824,7 @@ fn testHandoffQuit() !void {
         terminated = true;
         app.terminate();
         try std.testing.expectEqual(null, app.handoff_server);
+        try waiting.expectClosed();
         // Refused: the console stays the classic conhost's.
         var caller: handoff.TestCaller = .init(false);
         defer caller.deinit();
@@ -47827,10 +47975,13 @@ fn testHandoffWindow(late: bool) !void {
     {
         TestHandoff.fail = true;
         var caller: handoff.TestCaller = .init(false);
+        caller.host_process = true;
         defer caller.deinit();
         try caller.call();
         try IpcServer.testAwaitPost(app.msg_hwnd, WM_GHOSTTY_HANDOFF);
-        _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_HANDOFF, 0, 0);
+        // Its host is followed no more either: the test's allocator finds
+        // what is left.
+        try std.testing.expect(app.requests.items[0].handoff.console_window != null);
         app.createRequested();
         try std.testing.expectEqual(1, app.windows.items.len);
         try std.testing.expectEqual(null, TestHandoff.taken);
