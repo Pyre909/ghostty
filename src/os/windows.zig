@@ -820,12 +820,23 @@ pub fn duplicateHandle(handle: HANDLE) error{Unexpected}!HANDLE {
     return copy;
 }
 
-/// As `duplicateHandle`, but with `access` in place of the handle's own;
-/// null if the object does not grant it.
-pub fn duplicateHandleFor(handle: HANDLE, access: DWORD) ?HANDLE {
+/// As `duplicateHandle`, but with `access` in place of the handle's own,
+/// which the object may refuse.
+pub fn duplicateHandleFor(handle: HANDLE, access: DWORD) error{ AccessDenied, Unexpected }!HANDLE {
     const current = windows.GetCurrentProcess();
     var copy: HANDLE = undefined;
-    if (exp.kernel32.DuplicateHandle(current, handle, current, &copy, access, FALSE, 0) == FALSE) return null;
+    if (exp.kernel32.DuplicateHandle(
+        current,
+        handle,
+        current,
+        &copy,
+        access,
+        FALSE,
+        0,
+    ) == FALSE) return switch (GetLastError()) {
+        .ACCESS_DENIED => error.AccessDenied,
+        else => |err| unexpectedError(err),
+    };
     return copy;
 }
 

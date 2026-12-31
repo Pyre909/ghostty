@@ -49,6 +49,14 @@ pub const Processes = if (builtin.target.os.tag == .windows) struct {
     const access = windows.PROCESS_SET_INFORMATION |
         windows.PROCESS_QUERY_LIMITED_INFORMATION;
 
+    /// A handle to `process`, the console's `what`.
+    fn duplicate(process: windows.HANDLE, comptime what: []const u8) ?windows.HANDLE {
+        return windows.duplicateHandleFor(process, access) catch |err| {
+            log.warn("conpty: the console's " ++ what ++ " gets no foreground boost err={}", .{err});
+            return null;
+        };
+    }
+
     pub fn deinit(self: Processes) void {
         if (self.program) |h| _ = windows.exp.kernel32.CloseHandle(h);
         if (self.host) |h| _ = windows.exp.kernel32.CloseHandle(h);
@@ -784,15 +792,19 @@ const WindowsPty = struct {
     /// host. A pseudoconsole's host is had only through the package.
     pub fn processes(self: *const Pty, program: windows.HANDLE) Processes {
         return .{
-            .program = windows.duplicateHandleFor(program, Processes.access),
+            .program = Processes.duplicate(program, "program"),
             .host = switch (self.console) {
                 .conpty => |c| host: {
                     const duplicate = c.functions.host orelse break :host null;
                     var h: windows.HANDLE = undefined;
-                    if (duplicate(c.pseudo_console, Processes.access, &h) != windows.S_OK) break :host null;
+                    const result = duplicate(c.pseudo_console, Processes.access, &h);
+                    if (result != windows.S_OK) {
+                        log.warn("conpty: the console's host gets no foreground boost err=0x{x}", .{@as(u32, @bitCast(result))});
+                        break :host null;
+                    }
                     break :host h;
                 },
-                .handoff => |h| windows.duplicateHandleFor(h.server, Processes.access),
+                .handoff => |h| Processes.duplicate(h.server, "host"),
                 .ended => null,
             },
         };
@@ -1374,7 +1386,7 @@ pub const TestPackage = struct {
     /// As the package's: E_INVALIDARG without a host, and nothing given.
     fn host(_: windows.HPCON, access: windows.DWORD, h: *windows.HANDLE) callconv(.winapi) windows.HRESULT {
         const process = host_process orelse return WindowsPty.hresult(.INVALID_PARAMETER);
-        h.* = windows.duplicateHandleFor(process, access) orelse return WindowsPty.hresult(.ACCESS_DENIED);
+        h.* = windows.duplicateHandleFor(process, access) catch return WindowsPty.hresult(.ACCESS_DENIED);
         return windows.S_OK;
     }
 
@@ -1513,6 +1525,62 @@ test "WindowsPty: a console's processes are its program and its host" {
     // Both are the holder's to close.
     (Processes{ .program = ends[2][1], .host = ends[3][1] }).deinit();
     for (ends[2..]) |e| try testPipeClosed(e[0]);
+}
+
+test "WindowsPty: a program that grants no such handle gets no boost" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const k32 = windows.exp.kernel32;
+
+    // Made with an empty access list, which grants nobody anything. The
+    // handle from CreateProcess can do all the same; one with less access,
+    // as a program may be handed over with, gets no more.
+    // https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-acl
+    const acl: extern struct {
+        AclRevision: u8 = 2, // ACL_REVISION
+        Sbz1: u8 = 0,
+        AclSize: u16 = 8,
+        AceCount: u16 = 0,
+        Sbz2: u16 = 0,
+    } align(4) = .{}; // read in DWORDs
+    // https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-security_descriptor
+    var descriptor: extern struct {
+        Revision: u8 = 1, // SECURITY_DESCRIPTOR_REVISION
+        Sbz1: u8 = 0,
+        Control: u16 = 0x0004, // SE_DACL_PRESENT
+        Owner: ?*const anyopaque = null,
+        Group: ?*const anyopaque = null,
+        Sacl: ?*const anyopaque = null,
+        Dacl: ?*const anyopaque,
+    } = .{ .Dacl = &acl };
+    var attributes: windows.SECURITY_ATTRIBUTES = .{
+        .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
+        .lpSecurityDescriptor = &descriptor,
+        .bInheritHandle = windows.FALSE,
+    };
+    var startup: windows.STARTUPINFOW = std.mem.zeroes(windows.STARTUPINFOW);
+    startup.cb = @sizeOf(windows.STARTUPINFOW);
+    var command = std.unicode.utf8ToUtf16LeStringLiteral("cmd.exe").*;
+    var pi: windows.PROCESS_INFORMATION = undefined;
+    // CREATE_SUSPENDED: it never runs.
+    try testing.expect(k32.CreateProcessW(null, &command, &attributes, null, windows.FALSE, 0x00000004, null, null, &startup, &pi) != windows.FALSE);
+    defer _ = k32.CloseHandle(pi.hProcess);
+    defer _ = k32.TerminateProcess(pi.hProcess, 0);
+    _ = k32.CloseHandle(pi.hThread);
+
+    const program = try windows.duplicateHandleFor(pi.hProcess, windows.SYNCHRONIZE);
+    defer _ = k32.CloseHandle(program);
+    try testing.expectError(error.AccessDenied, windows.duplicateHandleFor(program, Processes.access));
+
+    // Its host has one all the same.
+    var pty = try Pty.open(.{}, .{});
+    defer pty.deinit();
+    pty.console.conpty.functions.host = &TestPackage.host;
+    TestPackage.host_process = std.os.windows.GetCurrentProcess();
+    const processes = pty.processes(program);
+    defer processes.deinit();
+    try testing.expectEqual(null, processes.program);
+    try testing.expect(processes.host != null);
 }
 
 test "WindowsPty: a pseudoconsole is cleared through the package" {
