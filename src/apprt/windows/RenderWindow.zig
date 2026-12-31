@@ -93,18 +93,17 @@ pub fn place(hwnd: win32.HWND, width: i32, height: i32) void {
 /// End a WM_PAINT of `hwnd`, a terminal's window or its render window,
 /// with nothing drawn: the renderer draws all of it.
 ///
-/// BeginPaint, not ValidateRect: a tab left while Windows found the app
-/// not responding had its terminal hidden with the update region still
-/// there, and for a hidden window ValidateRect says it did its work and
-/// leaves the region as it is (measured, and RedrawWindow the same).
-/// WM_PAINT then came again at once, forever: the loop never ran dry, so
-/// the core did not tick again, no tab could be switched to, and the close
-/// waited for the core's threads without end.
+/// BeginPaint, not ValidateRect or RedrawWindow: for a hidden window both
+/// say they did their work and leave its update region as it is
+/// (measured), so WM_PAINT would come again at once, forever, and
+/// `App.run`'s message loop would never run dry.
 pub fn endPaint(hwnd: win32.HWND) void {
     var paint: win32.PAINTSTRUCT = undefined;
     if (win32.BeginPaint(hwnd, &paint) != null) {
         _ = win32.EndPaint(hwnd, &paint);
     } else {
+        // No device context to be had: this ends the paint of a window
+        // that is shown.
         _ = win32.ValidateRect(hwnd, null);
     }
 }
