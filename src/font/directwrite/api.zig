@@ -2801,4 +2801,5 @@ test "directwrite api: declarations match the Windows headers" {
     if (comptime !builtin.target.isMinGW()) return error.SkipZigTest;
     const com_abi = @import("../../os/com_abi.zig");
     com_abi.expectMatch(com_abi.entriesOf(@This(), &.{}));
+    com_abi.expectDecls(@This(), &.{});
 }

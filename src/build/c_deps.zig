@@ -9,15 +9,17 @@ pub const CDeps = enum {
     @"windows-com-h",
 };
 
-/// The mingw headers whose COM interfaces and structs the Windows code
-/// declares by hand, which `src/os/com_abi.zig` checks against them. dcomp.h
-/// is missing: it declares its interfaces for C++ only.
+/// The mingw headers whose COM interfaces, functions, structs and constants
+/// the Windows code declares by hand, which `src/os/com_abi.zig` checks
+/// against them. Some are missing: dcomp.h declares its interfaces for C++
+/// only, and shlwapi.h and shlobj.h are not valid C.
 const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "windows.h" },
     .{ .path = "d3d11.h" },
     .{ .path = "d3d11_4.h" },
     .{ .path = "dxgi1_5.h" },
     .{ .path = "d3d11sdklayers.h" },
+    .{ .path = "d3dcompiler.h" },
     .{ .path = "dwrite_3.h" },
     .{ .path = "d2d1_1.h" },
     .{ .path = "mfmediaengine.h" },
@@ -25,6 +27,18 @@ const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "commctrl.h" },
     .{ .path = "vsstyle.h" },
     .{ .path = "inputpaneinterop.h" },
+    .{ .path = "winternl.h" },
+    .{ .path = "winhttp.h" },
+    .{ .path = "dwmapi.h" },
+    .{ .path = "uxtheme.h" },
+    .{ .path = "vssym32.h" },
+    .{ .path = "wtsapi32.h" },
+    .{ .path = "sddl.h" },
+    .{ .path = "aclapi.h" },
+    .{ .path = "processsnapshot.h" },
+    .{ .path = "roapi.h" },
+    .{ .path = "winstring.h" },
+    .{ .path = "dbghelp.h" },
 };
 
 const Key = struct {
