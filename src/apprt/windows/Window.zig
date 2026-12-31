@@ -3350,11 +3350,11 @@ pub var test_create_pane: if (builtin.is_test) ?*const fn (*Window, Surface.Opti
     if (builtin.is_test) null else {};
 
 /// Make `tree` `t`'s tree in place of the one it has, which is freed. A
-/// split, a resize (`resizeSplit`), an equalize or a pane moved in or out
-/// (`adopt`) and a terminal leaving (`removePane`, `keepLeftOut`) put
-/// their new tree here, which ends a drag of a divider in the tab
-/// (`Dividers.tabChanged`): the split it moves may be gone, and its handle
-/// name another. A zoom ends it too (`toggleZoom`).
+/// split, a resize (`resizeSplit`), an equalize (`equalizeTab`), a pane
+/// moved in or out (`adopt`) and a terminal leaving (`removePane`,
+/// `keepLeftOut`) put their new tree here, which ends a drag of a divider
+/// in the tab (`Dividers.tabChanged`): the split it moves may be gone, and
+/// its handle name another. A zoom ends it too (`toggleZoom`).
 pub fn setTree(self: *Window, t: *Tab, tree: Tree) void {
     t.tree.deinit();
     t.tree = tree;
@@ -3575,15 +3575,16 @@ pub fn equalizeTab(self: *Window, t: *Tab) void {
         log.warn("cannot equalize the splits err={}", .{err});
         return;
     };
-    self.adopt(t, tree);
+    // The terminals are the ones they were, as in `resizeSplit`.
+    self.setTree(t, tree);
+    if (t == self.tab()) self.refit();
 }
 
-/// Make `tree` `t`'s tree, and lay its terminals out if `t` is shown: an
-/// equalized copy of `t.tree`, or one with a pane moved in or out
-/// (`App.movePane`). Whatever its ratios, the layout keeps each terminal
-/// its least where the tab has room for them all (`splitArea`), as GTK
-/// keeps them whatever ratio its tree asks for, and the ratios stay for
-/// when it has room again.
+/// Make `tree`, `t.tree` with a pane moved in or out (`App.movePane`),
+/// `t`'s tree, and lay its terminals out if `t` is shown (`relayout`).
+/// Whatever its ratios, the layout keeps each terminal its least where the
+/// tab has room for them all (`splitArea`), as GTK keeps them whatever
+/// ratio its tree asks for, and the ratios stay for when it has room again.
 pub fn adopt(self: *Window, t: *Tab, tree: Tree) void {
     self.setTree(t, tree);
     if (t == self.tab()) self.relayout();
@@ -4040,8 +4041,8 @@ pub fn relayout(self: *Window) void {
 /// (`App.Request.redecorate`); `showQuick` lays them out. Any other
 /// window is laid out hidden before it first shows.
 ///
-/// By itself where the shown tab's terminals are the ones they were, for
-/// each step of a resize of the window or of a split.
+/// By itself where the shown tab's terminals are the ones they were: for
+/// each step of a resize of the window or of a split, and an equalize.
 pub fn refit(self: *Window) void {
     if (self.tab().tree.isEmpty() or win32.IsIconic(self.hwnd).toBool()) return;
     if (self.quick and !win32.IsWindowVisible(self.hwnd).toBool()) return;

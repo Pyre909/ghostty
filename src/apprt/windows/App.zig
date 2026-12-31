@@ -30605,8 +30605,8 @@ test "win32: a window names the processes of its shown tab's terminals for the f
     try TestBoost.started(c);
     try TestBoost.expect(window, &.{ b, c });
 
-    // A resize, a divider's drag and a split resized by a key place the
-    // same ones: no other call.
+    // A resize, a divider's drag, a split resized by a key and an equalize
+    // place the same ones: no other call.
     _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
     defer _ = win32.ReleaseCapture();
     const before = TestBoost.calls;
@@ -30621,6 +30621,9 @@ test "win32: a window names the processes of its shown tab's terminals for the f
     try std.testing.expectEqual(upper.bottom + 40, (try paneRect(window, b)).bottom);
     window.resizeSplit(b, .{ .amount = 20, .direction = .up });
     try std.testing.expect((try paneRect(window, b)).bottom < upper.bottom + 40);
+    try std.testing.expect((try paneRect(window, b)).bottom != upper.bottom);
+    window.equalize(b);
+    try std.testing.expectEqual(upper.bottom, (try paneRect(window, b)).bottom);
     try std.testing.expectEqual(before, TestBoost.calls);
 
     window.toggleZoom(c);
