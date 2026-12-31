@@ -267,12 +267,14 @@ pub fn pushTab(self: *Undo, app: *App, window: *Window, tab: *Window.Tab, index:
 /// and only while another window, not the quick terminal, stays open:
 /// closing the last one quits (`App.setQuitTimer`), which would leave
 /// nothing to take it back from. Not a window that `undo` itself closes
-/// (`Window.unkept`).
+/// (`Window.unkept`), nor one its console's program hid
+/// (`Window.console_hidden`), which no one saw close, and which is no
+/// other window to take one back from.
 pub fn parksWindow(self: *Undo, app: *App, window: *const Window) bool {
     if (!self.enabled or app.terminating) return false;
-    if (window.quick or window.unkept) return false;
+    if (window.quick or window.unkept or window.console_hidden) return false;
     for (app.windows.items) |other| {
-        if (other != window and !other.quick and !other.closing) break;
+        if (other != window and !other.quick and !other.closing and !other.console_hidden) break;
     } else return false;
     self.entries.ensureUnusedCapacity(app.core_app.alloc, 1) catch |err| {
         log.warn("a closed window cannot be kept for undo err={}", .{err});

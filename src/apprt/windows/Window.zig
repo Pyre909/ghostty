@@ -270,6 +270,12 @@ cloaked: bool = false,
 /// as `cloaked` is what they were told of DWM.
 locked: bool = false,
 
+/// The program of a console handed off hid the console's window, and the
+/// frame, which has only that terminal, is hidden with it
+/// (`ConsoleWindow`): off the screen and the taskbar until the program
+/// shows it again, or something brings the window forward (`present`).
+console_hidden: bool = false,
+
 /// The frame's last WM_SIZE said it is minimized: the next that does not
 /// brings it back on screen (`onScreen`).
 minimized: bool = false,
@@ -658,7 +664,7 @@ fn showTab(self: *Window) void {
 /// shows: the one thing a terminal asks of its window
 /// (`Surface.reportOcclusion`), as GTK's asks `windowSuspended`.
 pub fn unseen(self: *const Window) bool {
-    return self.cloaked or self.locked;
+    return self.cloaked or self.locked or self.console_hidden;
 }
 
 /// DWM may have started or stopped showing the frame, or the session
@@ -687,6 +693,11 @@ fn occlusionChanged(self: *Window) void {
     if (cloaked == self.cloaked and locked == self.locked) return;
     self.cloaked = cloaked;
     self.locked = locked;
+    self.reportOcclusion();
+}
+
+/// Tell every terminal whether it can be seen, for a change of `unseen`.
+fn reportOcclusion(self: *Window) void {
     // Every tab's, not the shown one's alone as GTK's (`windowSuspended`):
     // a hidden tab's are told again what they were, which costs nothing
     // (`Surface.occlusionCallback` drops a repeat), and nothing here then
@@ -1948,6 +1959,58 @@ pub fn showForToggle(self: *Window) void {
     _ = win32.ShowWindow(self.hwnd, win32.SW_SHOWNOACTIVATE);
 }
 
+/// Whether the window is only there for a console handed off whose
+/// program runs, so that it follows the console's window
+/// (`ConsoleWindow`): with a tab or a split beside it, or once a program
+/// that ended leaves its terminal for the user to read, it is the user's.
+pub fn ofConsole(self: *const Window) bool {
+    if (self.quick or self.tabs.items.len != 1) return false;
+    var it = self.tab().tree.iterator();
+    const surface = (it.next() orelse return false).view;
+    if (it.next() != null or surface.console_window == null) return false;
+    const core = surface.liveCore() orelse return true;
+    // Once it ended, the terminal closes, or stays for the user to read.
+    return surface.closing or !core.child_exited;
+}
+
+/// The program hid its console's window: hide this one, if it is the
+/// console's alone (`ofConsole`). What it owns closes first, as for the
+/// quick terminal's hide (`hideQuick`). Not while it is minimized, which
+/// hides the console's window too, as Windows hides what a minimized
+/// window owns: the program did nothing.
+pub fn hideForConsole(self: *Window) void {
+    if (self.console_hidden or self.closing or !self.ofConsole()) return;
+    if (!win32.IsWindowVisible(self.hwnd).toBool() or win32.IsIconic(self.hwnd).toBool()) return;
+    CommandPalette.close(self);
+    TabOverview.close(self);
+    TitleDialog.close(self);
+    self.console_hidden = true;
+    // The BOOL is the previous visibility, not success.
+    _ = win32.ShowWindow(self.hwnd, win32.SW_HIDE);
+    self.reportOcclusion();
+    var it = self.tab().tree.iterator();
+    while (it.next()) |entry| entry.view.windowHidden();
+}
+
+/// The program showed its console's window again: show this one, and if
+/// the activation went to the console's, which nobody sees, take it.
+pub fn showForConsole(self: *Window) void {
+    if (!self.console_hidden) return;
+    self.reveal();
+    if (App.inForeground(self)) _ = self.bringToFront();
+}
+
+/// Show the window its console's program hid, if one did, where and as it
+/// was, without the activation.
+pub fn reveal(self: *Window) void {
+    if (!self.console_hidden) return;
+    self.console_hidden = false;
+    // The BOOL is the previous visibility, not success.
+    _ = win32.ShowWindow(self.hwnd, win32.SW_SHOWNA);
+    self.reportOcclusion();
+    self.onScreen();
+}
+
 /// `toggle_quick_terminal` with the quick terminal shown, or autohide
 /// (`quickAutohide`): hide it, with its tabs, splits and programs kept for
 /// the next show, as on GTK and macOS. Its command palette and title
@@ -2964,6 +3027,8 @@ pub fn requestClose(self: *Window) void {
         // closes is in view, and the question is its own
         // (`App.promptOwner`). Cancelled, it stays shown.
         if (self.quick and !self.quickShown()) _ = self.showQuick();
+        // So does a window its console's program hid.
+        self.reveal();
         var question: Question = .{};
         self.asking = true;
         defer self.asking = false;
@@ -5032,9 +5097,11 @@ pub fn restoredRect(rect: [4]i32, saved_dpi: u32, dpi: u32, work: win32.RECT) wi
 /// (`TitleDialog.front`). A quick terminal that is hidden, or on its way
 /// out (`quickShown`), shows first (`showQuick`), as macOS shows its own
 /// for one of its terminals (QuickTerminalController.focusSurface):
-/// SetForegroundWindow would give the keyboard to a window off screen.
+/// SetForegroundWindow would give the keyboard to a window off screen. So
+/// does a window its console's program hid (`reveal`).
 pub fn present(self: *Window) bool {
     if (self.quick and !self.quickShown()) return self.showQuick();
+    self.reveal();
     return self.bringToFront();
 }
 

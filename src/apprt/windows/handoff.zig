@@ -553,6 +553,10 @@ fn queue(entry: Entry) error{ NotServing, OutOfMemory, PostFailed }!void {
         _ = shared.entries.pop();
         return error.PostFailed;
     }
+    // The console is the terminal's from here on, and not yet the UI
+    // thread's to close. Before the host's call returns, after which its
+    // program starts.
+    shared.entries.items[shared.entries.items.len - 1].handoff.pty.showConsole();
 }
 
 /// For tests: the post to the UI thread fails, as with its queue full.
@@ -574,6 +578,9 @@ pub const TestCaller = struct {
     hr: HRESULT = win32.E_FAIL,
     host_in: ?HANDLE = null,
     host_out: ?HANDLE = null,
+    /// Give the class this process as the console's host, as OpenConsole
+    /// gives the host's, in place of a pipe's end, which is no process.
+    host_process: bool = false,
     /// A caller of a program started maximized or not, with what the
     /// console's host sends (`StartupInfo`).
     pub fn init(maximized: bool) TestCaller {
@@ -587,13 +594,22 @@ pub const TestCaller = struct {
         const thread = try std.Thread.spawn(.{}, run, .{self});
         thread.join();
         try std.testing.expectEqual(win32.S_OK, self.hr);
+        // The console's host is told to show its window before the call
+        // returns (`Pty.showConsole`), ahead of anything else.
+        var message: [2]u16 = undefined;
+        var got: windows.DWORD = 0;
+        try std.testing.expect(windows.exp.kernel32.PeekNamedPipe(self.reads[0].?, null, 0, null, &got, null) != windows.FALSE);
+        try std.testing.expectEqual(@sizeOf(@TypeOf(message)), got);
+        try std.testing.expect(windows.exp.kernel32.ReadFile(self.reads[0].?, &message, @sizeOf(@TypeOf(message)), &got, null) != windows.FALSE);
+        try std.testing.expectEqual([2]u16{ 1, 1 }, message);
     }
 
     /// That the class's copies of the console's handles are closed, with
     /// nothing left unread. A peek, not a read: a copy left open fails the
     /// test rather than hanging it.
     pub fn expectClosed(self: *const TestCaller) !void {
-        for (self.reads) |r| {
+        for (self.reads, 0..) |r, i| {
+            if (i == 2 and self.host_process) continue;
             try std.testing.expect(windows.exp.kernel32.PeekNamedPipe(r.?, null, 0, null, null, null) == windows.FALSE);
             try std.testing.expectEqual(std.os.windows.Win32Error.BROKEN_PIPE, windows.GetLastError());
         }
@@ -648,7 +664,8 @@ pub const TestCaller = struct {
         defer _ = win32.CloseHandle(client);
         var in: HANDLE = undefined;
         var out: HANDLE = undefined;
-        self.hr = h.vtable.EstablishPtyHandoff(h, &in, &out, writes[0].?, writes[1].?, writes[2].?, client, &self.info);
+        const server = if (self.host_process) client else writes[2].?;
+        self.hr = h.vtable.EstablishPtyHandoff(h, &in, &out, writes[0].?, writes[1].?, server, client, &self.info);
         if (self.hr < 0) return;
         self.host_in = in;
         self.host_out = out;

@@ -1104,6 +1104,9 @@ pub const DWMWA_CLOAKED: DWORD = 14;
 /// https://learn.microsoft.com/en-us/windows/win32/winauto/event-constants
 pub const EVENT_OBJECT_CLOAKED: DWORD = 0x8017;
 pub const EVENT_OBJECT_UNCLOAKED: DWORD = 0x8018;
+/// A window was shown, or hidden, named as for the two above.
+pub const EVENT_OBJECT_SHOW: DWORD = 0x8002;
+pub const EVENT_OBJECT_HIDE: DWORD = 0x8003;
 pub const OBJID_WINDOW: LONG = 0;
 pub const CHILDID_SELF: LONG = 0;
 /// The callback runs on the thread that set the hook, as it takes
@@ -1416,6 +1419,10 @@ pub extern "user32" fn IsIconic(hwnd: HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn IsZoomed(hwnd: HWND) callconv(.winapi) BOOL;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-iswindow
 pub extern "user32" fn IsWindow(hwnd: HWND) callconv(.winapi) BOOL;
+/// The name's length, or 0 for a window that is gone; one longer than
+/// `max` with its terminator is cut.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclassnamew
+pub extern "user32" fn GetClassNameW(hwnd: HWND, name: [*]u16, max: c_int) callconv(.winapi) c_int;
 /// The handle the property `name` held, or null if the window had none.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-removepropa
 pub extern "user32" fn RemovePropA(hwnd: HWND, name: [*:0]const u8) callconv(.winapi) ?HANDLE;
@@ -2373,6 +2380,8 @@ pub const WriteFile = internal_os.windows.exp.kernel32.WriteFile;
 pub const CancelIoEx = internal_os.windows.exp.kernel32.CancelIoEx;
 pub const WaitForSingleObject = internal_os.windows.exp.kernel32.WaitForSingleObject;
 pub const GetExitCodeProcess = internal_os.windows.exp.kernel32.GetExitCodeProcess;
+/// The exit code of a process that has not ended.
+pub const STILL_ACTIVE: DWORD = 259;
 pub const GetSystemDirectoryW = internal_os.windows.exp.kernel32.GetSystemDirectoryW;
 pub const OVERLAPPED = internal_os.windows.OVERLAPPED;
 pub const SECURITY_ATTRIBUTES = internal_os.windows.SECURITY_ATTRIBUTES;

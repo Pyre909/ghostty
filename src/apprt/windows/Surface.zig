@@ -31,6 +31,7 @@ const BellBorder = @import("BellBorder.zig");
 const ProgressBar = @import("ProgressBar.zig");
 const BellBadge = @import("BellBadge.zig");
 const Boost = @import("Boost.zig");
+const ConsoleWindow = @import("ConsoleWindow.zig");
 const Dividers = @import("Dividers.zig");
 const ContextMenu = @import("ContextMenu.zig");
 const input_pane = @import("input_pane.zig");
@@ -309,6 +310,10 @@ pub const Surface = struct {
     /// The processes behind the terminal's output, once its program has
     /// started, which its window names to Windows (`Boost`).
     processes: ?ptypkg.Processes,
+
+    /// The console's window, where Windows handed the console off: what
+    /// its program does to that one, the terminal's window follows.
+    console_window: ?*ConsoleWindow = null,
 
     /// The window's OLE drop target (`DropTarget`), which takes the files
     /// and the text dragged onto the terminal; null where it could not be
@@ -1261,6 +1266,8 @@ pub const Surface = struct {
         self.overlays.deinit(self.app.core_app.alloc);
         if (self.processes) |v| v.deinit();
         self.processes = null;
+        if (self.console_window) |v| v.unwatch(self.app.core_app.alloc);
+        self.console_window = null;
     }
 
     /// Stop the core surface and destroy its window. The last terminal in a
