@@ -4,6 +4,7 @@ const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
 const termio = @import("../termio.zig");
 const MessageData = @import("../datastruct/main.zig").MessageData;
+const ptypkg = @import("../pty.zig");
 
 /// The messages that can be sent to an IO thread.
 ///
@@ -86,6 +87,9 @@ pub const Message = union(enum) {
 
     /// The surface gained or lost focus.
     focused: bool,
+
+    /// The surface is in another top-level window (Windows only).
+    owner: ptypkg.Owner,
 
     /// Record a Kitty clipboard protocol session grant for a password
     /// so future requests carrying it skip the permission prompt, for

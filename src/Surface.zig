@@ -38,7 +38,8 @@ const App = @import("App.zig");
 const internal_os = @import("os/main.zig");
 const inspectorpkg = @import("inspector/main.zig");
 const SurfaceMouse = @import("surface_mouse.zig");
-const ProcessInfo = @import("pty.zig").ProcessInfo;
+const ptypkg = @import("pty.zig");
+const ProcessInfo = ptypkg.ProcessInfo;
 
 const log = std.log.scoped(.surface);
 
@@ -824,6 +825,11 @@ pub fn init(
             // here, where nothing can fail before Exec.init owns it.
             .handoff = if (comptime @hasDecl(apprt.runtime.Surface, "takeHandoff"))
                 rt_surface.takeHandoff()
+            else
+                null,
+            // The window that owns the console's (src/apprt/windows).
+            .owner = if (comptime @hasDecl(apprt.runtime.Surface, "consoleOwner"))
+                rt_surface.consoleOwner()
             else
                 null,
         });
@@ -3710,6 +3716,12 @@ pub fn occlusionCallback(self: *Surface, visible: bool) !void {
     }, .{ .forever = {} });
 
     try self.queueRender();
+}
+
+/// The surface moved to the top-level window `owner` (Windows only), whose
+/// focus it shares: its console host is told (`ptypkg.Owner`).
+pub fn ownerCallback(self: *Surface, owner: ptypkg.Owner) void {
+    self.queueIo(.{ .owner = owner }, .unlocked);
 }
 
 pub fn focusCallback(self: *Surface, focused: bool) !void {

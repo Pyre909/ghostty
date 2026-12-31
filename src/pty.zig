@@ -24,7 +24,15 @@ pub const OpenOptions = struct {
     /// own (legacy). Only Windows uses it: there a console host keeps its
     /// own screen buffer and cursor, so it must measure text as we do.
     grapheme_cluster: bool = true,
+
+    /// See `Owner`.
+    owner: ?Owner = null,
 };
+
+/// The top-level window a terminal is in, for the console host on Windows:
+/// the owner of the hidden window the host makes for GetConsoleWindow.
+/// Nothing elsewhere.
+pub const Owner = if (builtin.target.os.tag == .windows) windows.HWND else void;
 
 pub const Pty = switch (builtin.target.os.tag) {
     .windows => WindowsPty,
@@ -362,11 +370,14 @@ const WindowsPty = struct {
         /// What the package does beyond kernel32: null with kernel32's
         /// functions, and with a conpty.dll that lacks it.
         clear: ?*const Clear = null,
+        reparent: ?*const Reparent = null,
         source: Source,
 
         /// ConptyClearPseudoConsole: clear the host's screen, but for the
         /// cursor's row, which goes to the top, if the second is TRUE.
         const Clear = fn (windows.HPCON, windows.BOOL) callconv(.winapi) windows.HRESULT;
+        /// ConptyReparentPseudoConsole: the owner of the console's window.
+        const Reparent = fn (windows.HPCON, windows.HWND) callconv(.winapi) windows.HRESULT;
 
         /// Where the functions came from: the package, or kernel32 and
         /// why.
@@ -511,6 +522,7 @@ const WindowsPty = struct {
                 @field(conpty, f[0]) = @ptrCast(@alignCast(proc));
             }
             conpty.clear = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyClearPseudoConsole")));
+            conpty.reparent = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyReparentPseudoConsole")));
             note(.package, .info, "conpty: using {s}", .{dll});
             return conpty;
         }
@@ -594,6 +606,9 @@ const WindowsPty = struct {
     /// Clear the screen (PtySignal::ClearBuffer): a u16, not 0 to keep
     /// the cursor's row (ClearBufferData).
     const signal_clear: u16 = 2;
+    /// Give the console's window an owner (PtySignal::SetParent): the
+    /// owner's handle as a u64 (SetParentData).
+    const signal_owner: u16 = 3;
     /// Resize (PtySignal::ResizeWindow): the width and height in
     /// characters (ResizeWindowData).
     const signal_resize: u16 = 8;
@@ -663,7 +678,7 @@ const WindowsPty = struct {
             return error.Unexpected;
         }
 
-        return .{
+        var pty: Pty = .{
             .out_pipe = pipes.out_pipe,
             .in_pipe = pipes.in_pipe,
             .console = .{ .conpty = .{
@@ -674,6 +689,10 @@ const WindowsPty = struct {
             } },
             .size = size,
         };
+        // Before a program is in the console, so that none finds its
+        // window without one.
+        if (opts.owner) |owner| pty.setOwner(owner);
+        return pty;
     }
 
     /// A pty for a console handed to us, and the host's ends of its pipes
@@ -933,6 +952,25 @@ const WindowsPty = struct {
         if (!told(result)) log.warn("conpty: the host's screen not cleared err=0x{x}", .{@as(u32, @bitCast(result))});
     }
 
+    /// Make `owner` the owner of the console's window, the hidden one
+    /// GetConsoleWindow gives a program. A program shows a message box, a
+    /// file dialog or a sign-in window over it, and with it over ours; and
+    /// when that closes, Windows activates the console's window, whose
+    /// host gives the focus to its owner. With no owner the focus is lost
+    /// and typing goes nowhere until our window is clicked, as with
+    /// kernel32's host, which has no function for this.
+    ///
+    /// Windows takes the owner away when that window is destroyed, so a
+    /// terminal that moves to another says so again.
+    pub fn setOwner(self: *Pty, owner: Owner) void {
+        const result = switch (self.console) {
+            .conpty => |c| (c.functions.reparent orelse return)(c.pseudo_console, owner),
+            .handoff => |h| h.send(&([1]u16{signal_owner} ++ @as([4]u16, @bitCast(@as(u64, @intFromPtr(owner)))))),
+            .ended => return,
+        };
+        if (!told(result)) log.warn("conpty: the console's window has no owner err=0x{x}", .{@as(u32, @bitCast(result))});
+    }
+
     /// Get information about the process(es) attached to the PTY. Returns
     /// `null` if there was an error getting the information or the information
     /// is not available on a particular platform.
@@ -986,7 +1024,7 @@ test "WindowsPty: ConPTY package only with conpty.dll and OpenConsole.exe" {
             try testing.expect(conpty.create == &windows.exp.kernel32.CreatePseudoConsole);
             try testing.expect(conpty.resize == &windows.exp.kernel32.ResizePseudoConsole);
             try testing.expect(conpty.close == &windows.exp.kernel32.ClosePseudoConsole);
-            try testing.expect(conpty.clear == null);
+            try testing.expect(conpty.clear == null and conpty.reparent == null);
         }
     }.f;
 
@@ -1191,12 +1229,14 @@ test "WindowsPty: a console whose host has ended takes a new size" {
 /// their calls: a test runs without the package.
 pub const TestPackage = struct {
     pub var clears: usize = 0;
+    pub var owner: ?windows.HWND = null;
     var result: windows.HRESULT = windows.S_OK;
 
     /// Have every open from here to `stop` find these beside kernel32's
     /// functions, with nothing recorded yet.
     pub fn start() void {
         clears = 0;
+        owner = null;
         result = windows.S_OK;
         WindowsPty.ConPty.test_init = &init;
     }
@@ -1206,14 +1246,53 @@ pub const TestPackage = struct {
     }
 
     fn init() WindowsPty.ConPty {
-        return .{ .source = .no_dll, .clear = &clear };
+        return .{ .source = .no_dll, .clear = &clear, .reparent = &reparent };
     }
 
     fn clear(_: windows.HPCON, keep: windows.BOOL) callconv(.winapi) windows.HRESULT {
         if (keep != windows.FALSE) clears += 1;
         return result;
     }
+
+    fn reparent(_: windows.HPCON, hwnd: windows.HWND) callconv(.winapi) windows.HRESULT {
+        owner = hwnd;
+        return result;
+    }
 };
+
+test "WindowsPty: a pseudoconsole's window gets its owner through the package" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const a: windows.HWND = @ptrFromInt(0x10010);
+    const b: windows.HWND = @ptrFromInt(0x10020);
+    // kernel32 has no such function: opened with an owner all the same.
+    var pty = try Pty.open(.{}, .{ .owner = a });
+    defer pty.deinit();
+    TestPackage.owner = null;
+    TestPackage.result = windows.S_OK;
+
+    pty.console.conpty.functions.reparent = &TestPackage.reparent;
+    pty.setOwner(b);
+    try testing.expectEqual(b, TestPackage.owner);
+    // A failure is a warning, and none once the console has ended.
+    TestPackage.result = WindowsPty.hresult(.INVALID_PARAMETER);
+    pty.setOwner(a);
+    try testing.expectEqual(a, TestPackage.owner);
+    pty.endConsole();
+    pty.setOwner(b);
+    try testing.expectEqual(a, TestPackage.owner);
+
+    // With the package a console has its owner once it is open, and none
+    // when it is opened without.
+    TestPackage.start();
+    defer TestPackage.stop();
+    var none = try Pty.open(.{}, .{});
+    defer none.deinit();
+    try testing.expectEqual(null, TestPackage.owner);
+    var owned = try Pty.open(.{}, .{ .owner = b });
+    defer owned.deinit();
+    try testing.expectEqual(b, TestPackage.owner);
+}
 
 test "WindowsPty: a pseudoconsole is cleared through the package" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
@@ -1271,6 +1350,9 @@ test "WindowsPty: a handed-off console resizes and ends through its handles" {
     // A clear that keeps the cursor's row is the host's clear message.
     pty.clearConsole();
     try testing.expectEqual([2]u16{ 2, 1 }, try testSignalMessage(2, ends[0][0]));
+    // An owner is the host's message for one, its handle low word first.
+    pty.setOwner(@ptrFromInt(0x0003_0002_0001_0008));
+    try testing.expectEqual([5]u16{ 3, 8, 1, 2, 3 }, try testSignalMessage(5, ends[0][0]));
     // With our size sent, the reference is released, as Windows
     // Terminal releases it: the console may end with its last program.
     try testPipeClosed(ends[1][0]);

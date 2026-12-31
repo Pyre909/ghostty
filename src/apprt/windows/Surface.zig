@@ -2268,6 +2268,14 @@ pub const Surface = struct {
         return slot.*;
     }
 
+    /// The frame, for the core to give the console host as the owner of
+    /// its console's window (`termio.Exec.Config.owner`). A terminal that
+    /// changes frames says so with `CoreSurface.ownerCallback`
+    /// (`Window.setFrame`).
+    pub fn consoleOwner(self: *const Surface) win32.HWND {
+        return self.window.hwnd;
+    }
+
     /// The environment the child process starts from. The caller takes
     /// ownership and then mutates it (`CoreSurface.init`). A terminal made
     /// in the quick terminal has `GHOSTTY_QUICK_TERMINAL=1`, as on GTK and

@@ -640,6 +640,13 @@ pub fn clearConsole(self: *Exec) void {
     if (self.subprocess.pty) |*pty| pty.clearConsole();
 }
 
+/// The terminal is in the top-level window `owner` now: see
+/// `WindowsPty.setOwner`. Only Windows' app says so.
+pub fn setOwner(self: *Exec, owner: ptypkg.Owner) void {
+    if (comptime builtin.target.os.tag != .windows) return;
+    if (self.subprocess.pty) |*pty| pty.setOwner(owner);
+}
+
 fn processExitCommon(td: *termio.Termio.ThreadData, exit_code: u32) void {
     assert(td.backend == .exec);
     const execdata = &td.backend.exec;
@@ -974,6 +981,9 @@ pub const Config = struct {
     /// A console Windows handed to us, to show in place of starting
     /// `command`. init takes ownership of it whether or not it succeeds.
     handoff: ?Handoff = null,
+
+    /// The top-level window the terminal starts in (`ptypkg.Owner`).
+    owner: ?ptypkg.Owner = null,
 };
 
 const Subprocess = struct {
@@ -1309,6 +1319,7 @@ const Subprocess = struct {
                     .unicode => true,
                     .legacy => false,
                 },
+                .owner = cfg.owner,
             },
         };
     }
@@ -1538,6 +1549,7 @@ const Subprocess = struct {
         self.handoff = null;
         self.pty = handoff.pty;
         self.process = .{ .handoff = handoff.client };
+        if (self.pty_options.owner) |owner| self.pty.?.setOwner(owner);
         self.resize(self.grid_size, self.screen_size) catch |err| {
             log.warn("handoff: the console keeps its own size err={}", .{err});
         };
@@ -3632,6 +3644,8 @@ test "Exec: a command's console host is told what the terminal is" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const Package = ptypkg.TestPackage;
+    const a: windows.HWND = @ptrFromInt(0x10010);
+    const b: windows.HWND = @ptrFromInt(0x10020);
     Package.start();
     defer Package.stop();
 
@@ -3641,18 +3655,25 @@ test "Exec: a command's console host is told what the terminal is" {
         .shell_integration = .none,
         .resources_dir = null,
         .term = "xterm-ghostty",
+        .owner = a,
         .rt_pre_exec_info = .{},
         .rt_post_fork_info = .{},
     }) };
     defer backend.deinit();
     // Nothing to tell before there is a console.
     backend.clearConsole();
+    backend.setOwner(b);
+    try testing.expectEqual(null, Package.owner);
     try testing.expectEqual(0, Package.clears);
 
     const sub = &backend.exec.subprocess;
     try sub.resize(.{ .columns = 80, .rows = 24 }, .{ .width = 800, .height = 480 });
     const fds = try sub.start(alloc);
+    // It heard of its window as it opened.
+    try testing.expectEqual(a, Package.owner);
     try testWaitOutput(fds.read, "n24-ready");
+    backend.setOwner(b);
+    try testing.expectEqual(b, Package.owner);
     backend.clearConsole();
     try testing.expectEqual(1, Package.clears);
     sub.stop(.close_console);

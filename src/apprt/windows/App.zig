@@ -13908,6 +13908,78 @@ test "win32: a tab that can neither move nor go back is moved after all" {
     try std.testing.expect(app.surfaces.items[0] == a);
 }
 
+test "win32: a terminal in another frame names it as its console's owner" {
+    // Told to its IO thread, which passes it to the console's host
+    // (`WindowsPty.setOwner`), however the terminal gets there: with its
+    // tab or as a pane. y is hidden by x's zoom, so that no layout reaches
+    // a core that has only a mailbox; x has none, and is not asked.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    testResize(window, 800, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    window.relayout();
+    const x = try testTab(&app, window);
+    const y = try testPane(&app, window);
+    const t = window.tabOf(x).?;
+    t.tree.deinit();
+    t.tree = try testRow(alloc, &.{ x, y });
+    t.tree.zoom(t.tree.locate(x).?);
+    window.selectTab(1);
+    try std.testing.expect(!shown(y.hwnd));
+
+    const mailbox = &y.core_surface.io.mailbox;
+    mailbox.* = try .initSPSC(alloc);
+    defer mailbox.deinit(alloc);
+    y.core_surface.readonly = false;
+    const Told = struct {
+        fn next(from: @TypeOf(mailbox)) ?win32.HWND {
+            return (from.spsc.queue.pop(global.io()) orelse return null).owner;
+        }
+    };
+
+    // It starts with the frame it is made in.
+    try std.testing.expectEqual(window.hwnd, y.consoleOwner());
+    try std.testing.expect(try app.performAction(.{ .surface = &x.core_surface }, .move_tab_to_new_window, {}));
+    y.core_state = .live;
+    app.createRequested();
+    y.core_state = .none;
+    const moved = app.windows.items[1];
+    try std.testing.expect(y.window == moved);
+    try std.testing.expectEqual(moved.hwnd, y.consoleOwner());
+    try std.testing.expectEqual(moved.hwnd, Told.next(mailbox));
+    try std.testing.expectEqual(null, Told.next(mailbox));
+
+    y.core_state = .live;
+    try std.testing.expect(Window.reparentPane(y, window));
+    try std.testing.expectEqual(window.hwnd, Told.next(mailbox));
+
+    // One that stays where it is says nothing.
+    const Fail = struct {
+        fn setParent(_: win32.HWND, _: ?win32.HWND) callconv(.winapi) ?win32.HWND {
+            return null;
+        }
+    };
+    Window.test_set_parent = &Fail.setParent;
+    const went = Window.reparentPane(y, moved);
+    Window.test_set_parent = &win32.SetParent;
+    try std.testing.expect(!went);
+    try std.testing.expectEqual(null, Told.next(mailbox));
+
+    try std.testing.expect(Window.reparentPane(y, moved));
+    y.core_state = .none;
+    try std.testing.expectEqual(moved.hwnd, Told.next(mailbox));
+}
+
 test "win32: a terminal that can change frames neither way stays in its old window" {
     // SetParent always fails for b2 and b3 moving to the new frame, and
     // for b, which moved, going back: the move is finished, b alone in the

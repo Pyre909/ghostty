@@ -4,7 +4,8 @@ const posix = std.posix;
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
 const termio = @import("../termio.zig");
-const ProcessInfo = @import("../pty.zig").ProcessInfo;
+const ptypkg = @import("../pty.zig");
+const ProcessInfo = ptypkg.ProcessInfo;
 
 // The preallocation size for the write request pool. This should be big
 // enough to satisfy most write requests. It must be a power of 2.
@@ -76,6 +77,12 @@ pub const Backend = union(Kind) {
     pub fn clearConsole(self: *Backend) void {
         switch (self.*) {
             .exec => |*exec| exec.clearConsole(),
+        }
+    }
+
+    pub fn setOwner(self: *Backend, owner: ptypkg.Owner) void {
+        switch (self.*) {
+            .exec => |*exec| exec.setOwner(owner),
         }
     }
 

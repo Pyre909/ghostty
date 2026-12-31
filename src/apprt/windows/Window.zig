@@ -1081,18 +1081,25 @@ fn moveInto(t: *Tab, into: win32.HWND, from: ?win32.HWND) bool {
     var all = true;
     var it = t.tree.iterator();
     while (it.next()) |entry| {
-        const hwnd = entry.view.hwnd;
-        const parent = win32.GetAncestor(hwnd, win32.GA_PARENT);
+        const parent = win32.GetAncestor(entry.view.hwnd, win32.GA_PARENT);
         if (parent == into) continue;
         if (from) |f| if (parent != f) continue;
-        if (setParent(hwnd, into)) continue;
+        if (setFrame(entry.view, into)) continue;
         log.warn("SetParent failed for a terminal changing frames err={}", .{win32.GetLastError()});
         all = false;
     }
     return all;
 }
 
-/// SetParent, for `moveInto`, outside tests. A test replaces it to make a
+/// Make `surface`'s window a child of the frame `into`, and that frame the
+/// owner of its console's window (`Surface.consoleOwner`); whether it is.
+fn setFrame(surface: *Surface, into: win32.HWND) bool {
+    if (!setParent(surface.hwnd, into)) return false;
+    if (surface.core_state == .live) surface.core_surface.ownerCallback(into);
+    return true;
+}
+
+/// SetParent, for `setFrame`, outside tests. A test replaces it to make a
 /// call fail, which the live windows of one thread are not known to do.
 pub var test_set_parent: if (builtin.is_test) *const SetParentFn else void =
     if (builtin.is_test) &win32.SetParent else {};
@@ -1108,7 +1115,7 @@ fn setParent(child: win32.HWND, parent: win32.HWND) bool {
 /// follow it as it is laid out there (`Overlays.place`). A failure is
 /// logged.
 pub fn reparentPane(surface: *Surface, to: *Window) bool {
-    if (setParent(surface.hwnd, to.hwnd)) return true;
+    if (setFrame(surface, to.hwnd)) return true;
     log.warn("SetParent failed for a terminal moving to another window err={}", .{win32.GetLastError()});
     return false;
 }
