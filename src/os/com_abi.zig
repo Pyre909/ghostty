@@ -245,15 +245,18 @@ fn checkConstant(
         .int, .comptime_int => {},
         else => return label ++ ": the headers' is no whole number\n",
     }
-    if (sameNumber(value, h)) return "";
+    // Only a constant of 32 bits or fewer can equal the header's by its bits
+    // alone: a `usize` of 0xFFFFFFFF is not a header's -1.
+    const T = @TypeOf(value);
+    const narrow = T == comptime_int or @typeInfo(T).int.bits <= 32;
+    if (@as(i128, value) == @as(i128, h) or (narrow and sameBits(value, h))) return "";
     return std.fmt.comptimePrint("{s}: {d}, the header's is {d}\n", .{ label, value, h });
 }
 
-/// Whether two constants are the same number, or the same 32 bits: a macro
-/// gives an HRESULT or a DWORD of all ones as a signed or an unsigned long
-/// as it happens to be written, and either reaches the call as those bits.
-fn sameNumber(comptime a: i128, comptime b: i128) bool {
-    if (a == b) return true;
+/// Whether two constants are the same 32 bits: a macro gives an HRESULT or
+/// a DWORD of all ones as a signed or an unsigned long as it happens to be
+/// written, and either reaches the call as those bits.
+fn sameBits(comptime a: i128, comptime b: i128) bool {
     const min = std.math.minInt(i32);
     const max = std.math.maxInt(u32);
     if (a < min or a > max or b < min or b > max) return false;
@@ -748,6 +751,7 @@ const FakeHeaders = struct {
     pub const THINGPROC = ?*const fn (other: [*c]IOther, code: c_uint) callconv(cc) c_int;
     pub const THING_NONE = @as(c_int, 0);
     pub const THING_ALL = -@as(c_int, 1);
+    pub const THING_WIDE = @as(c_ulonglong, 0x1_0000_0001);
     pub const THING_NAME = "thing";
     pub const KIND_FLAT = @as(c_int, 2);
     pub const KindRound = @as(c_int, 3);
@@ -1134,6 +1138,16 @@ test "com abi: each seeded constant and enum defect is caught" {
         "KIND.FLAT: 5, the header's is 2\n" ++
         "KIND.SQUARE: the headers have none\n" ++
         "SHADE_MODE.DARK: 1, the header's is 4\n");
+    // The header's 32 bits, in a constant that is wider.
+    try expectLines(struct {
+        pub const THING_ALL: u64 = 0xFFFFFFFF;
+    }, "THING_ALL: 4294967295, the header's is -1\n");
+    // More than 32 bits are not the same as the low ones of them.
+    try expectLines(struct {
+        pub const THING_NONE = 0x1_0000_0000;
+        pub const THING_WIDE = 1;
+    }, "THING_NONE: 4294967296, the header's is 0\n" ++
+        "THING_WIDE: 1, the header's is 4294967297\n");
 }
 
 test "com abi: a known difference is exactly one line, and must still be one" {
