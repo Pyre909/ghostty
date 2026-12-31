@@ -2775,15 +2775,14 @@ pub const Surface = struct {
     /// main thread does is clear the update region and ask the core for a
     /// frame.
     fn paint(self: *Surface) void {
-        // ValidateRect, not BeginPaint/EndPaint: the update region still has
-        // to be cleared -- otherwise Windows re-posts WM_PAINT forever and the
-        // loop spins at 100% CPU -- and nothing here draws, so no DC is
-        // needed. In a transparent frame the region is painted black, under
-        // the chain, which validates it too.
+        // The update region has to be cleared, or Windows sends WM_PAINT
+        // again at once, forever, though nothing here draws. In a
+        // transparent frame the region is painted black, under the chain,
+        // which clears it too.
         if (self.window.transparent) {
             Transparency.paintTerminal(self.hwnd);
         } else {
-            _ = win32.ValidateRect(self.hwnd, null);
+            RenderWindow.endPaint(self.hwnd);
         }
 
         // A paint can arrive from inside CreateWindowExW, before the core

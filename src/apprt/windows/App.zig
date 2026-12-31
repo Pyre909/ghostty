@@ -13384,6 +13384,59 @@ test "win32: a render window that outlives its terminal paints without it" {
     _ = win32.SendMessageW(render, win32.WM_PAINT, 0, 0);
 }
 
+/// For tests: take this thread's WM_PAINTs until none is left, at most
+/// `most`, and return how many there were.
+fn testPaints(most: usize) usize {
+    var msg: win32.MSG = undefined;
+    for (0..most) |i| {
+        if (!win32.PeekMessageW(&msg, null, win32.WM_PAINT, win32.WM_PAINT, win32.PM_REMOVE).toBool()) return i;
+        _ = win32.DispatchMessageW(&msg);
+    }
+    return most;
+}
+
+test "win32: a terminal hidden with something left to paint is painted once" {
+    // As the terminal of a tab left while Windows found the app not
+    // responding: hidden, with its update region still there. Hidden by
+    // ShowWindow it loses the region, so here its style is written.
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    defer testCleanup(&app);
+
+    const window = try testFrame(&app);
+    testResize(window, 400, 300);
+    const a = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, a);
+    window.tab().focused = a;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+
+    for ([_]bool{ false, true }) |transparent| {
+        window.transparent = transparent;
+        defer window.transparent = false;
+        for ([_]win32.HWND{ a.hwnd, a.render_hwnd.? }) |hwnd| {
+            // What the frame and its bar have to paint goes first.
+            try std.testing.expect(testPaints(100) < 100);
+            const style = win32.GetWindowLongPtrW(hwnd, win32.GWL_STYLE);
+            _ = win32.InvalidateRect(hwnd, null, .FALSE);
+            _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_STYLE, style & ~@as(isize, win32.WS_VISIBLE));
+            defer _ = win32.SetWindowLongPtrW(hwnd, win32.GWL_STYLE, style);
+            try std.testing.expect(!win32.IsWindowVisible(hwnd).toBool());
+            try std.testing.expect(win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
+
+            // Once, and the render window in the terminal once after it.
+            const paints = testPaints(100);
+            try std.testing.expect(paints >= 1 and paints <= 2);
+            try std.testing.expect(!win32.GetUpdateRect(hwnd, null, .FALSE).toBool());
+        }
+    }
+}
+
 test "win32: a terminal laid out at no width or height empties its render window" {
     // The renderer skips a frame while the window it presents to is
     // empty (`renderer.D3D11.surfaceSize`): a pane given no width or

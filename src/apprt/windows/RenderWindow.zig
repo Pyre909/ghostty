@@ -90,6 +90,25 @@ pub fn place(hwnd: win32.HWND, width: i32, height: i32) void {
     _ = win32.SetWindowPos(hwnd, null, 0, 0, width, height, win32.SWP_NOZORDER | win32.SWP_NOACTIVATE | win32.SWP_NOMOVE);
 }
 
+/// End a WM_PAINT of `hwnd`, a terminal's window or its render window,
+/// with nothing drawn: the renderer draws all of it.
+///
+/// BeginPaint, not ValidateRect: a tab left while Windows found the app
+/// not responding had its terminal hidden with the update region still
+/// there, and for a hidden window ValidateRect says it did its work and
+/// leaves the region as it is (measured, and RedrawWindow the same).
+/// WM_PAINT then came again at once, forever: the loop never ran dry, so
+/// the core did not tick again, no tab could be switched to, and the close
+/// waited for the core's threads without end.
+pub fn endPaint(hwnd: win32.HWND) void {
+    var paint: win32.PAINTSTRUCT = undefined;
+    if (win32.BeginPaint(hwnd, &paint) != null) {
+        _ = win32.EndPaint(hwnd, &paint);
+    } else {
+        _ = win32.ValidateRect(hwnd, null);
+    }
+}
+
 /// The terminal `hwnd` presents for, from its parent's GWLP_USERDATA,
 /// which `App.surfaceDestroyed` zeroes before the Surface is freed: null
 /// from then on. A render window, the current one or one the renderer
@@ -121,7 +140,7 @@ fn wndProc(
         // WM_PAINT again at once, forever.
         win32.WM_PAINT => {
             const transparent = if (terminalOf(hwnd)) |s| s.window.transparent else false;
-            if (transparent) Transparency.paintTerminal(hwnd) else _ = win32.ValidateRect(hwnd, null);
+            if (transparent) Transparency.paintTerminal(hwnd) else endPaint(hwnd);
             return 0;
         },
         else => {},
