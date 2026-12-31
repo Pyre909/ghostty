@@ -1082,7 +1082,7 @@ pub const App = struct {
                 .handoff = entry.handoff,
                 .maximized = entry.maximized,
                 // Here, not with the window, which takes a while to make:
-                // the program is about to run.
+                // the program runs once this returns (`handoff.queue`).
                 .console_window = if (entry.handoff.pty.handoffServer()) |host|
                     ConsoleWindow.watch(alloc, self, host)
                 else
@@ -47389,6 +47389,7 @@ fn testHandoffQuit() !void {
         };
         defer _ = testTakeQuit();
         _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+        _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&App.wndProc)));
 
         app.serveHandoff();
         try std.testing.expect(app.handoff_server != null);
@@ -47488,6 +47489,8 @@ fn testHandoffWindow(late: bool) !void {
     app.com_initialized = true;
     defer _ = testTakeQuit();
     _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_USERDATA, @bitCast(@intFromPtr(&app)));
+    // And with the app's own procedure, which takes what is sent to it.
+    _ = win32.SetWindowLongPtrW(app.msg_hwnd, win32.GWLP_WNDPROC, @bitCast(@intFromPtr(&App.wndProc)));
     TestHandoff.start();
     defer TestQuick.stop();
     defer if (TestHandoff.taken) |*h| h.deinit();
@@ -47522,10 +47525,15 @@ fn testHandoffWindow(late: bool) !void {
     // terminal has the console.
     {
         var caller: handoff.TestCaller = .init(true);
+        caller.host_process = true;
         defer caller.deinit();
         try caller.call();
+        // By the end of the call, and once: the post, which has the loop
+        // go on to open the window, finds nothing more.
+        try std.testing.expectEqual(1, app.requests.items.len);
         try IpcServer.testAwaitPost(app.msg_hwnd, WM_GHOSTTY_HANDOFF);
         try std.testing.expectEqual(0, App.wndProc(app.msg_hwnd, WM_GHOSTTY_HANDOFF, 0, 0));
+        try std.testing.expectEqual(1, app.requests.items.len);
         try std.testing.expectEqual(0, app.windows.items.len);
         try std.testing.expect(app.awaiting_handoff);
         // The wait's timer fires before `run` opens the window, as in the
@@ -47571,9 +47579,9 @@ fn testHandoffWindow(late: bool) !void {
         try caller.expectClosed();
     }
 
-    // Its host's windows are followed from the message on: what its
-    // program did to the console's before the terminal's window was there
-    // is done to that one then.
+    // Its host's windows are followed before the call returns, after which
+    // its program runs: what that did to the console's before the
+    // terminal's window was there is done to that one then.
     {
         TestHandoff.fail = false;
         try TestConsole.register(app.hinstance);
@@ -47582,10 +47590,9 @@ fn testHandoffWindow(late: bool) !void {
         caller.host_process = true;
         defer caller.deinit();
         try caller.call();
-        try IpcServer.testAwaitPost(app.msg_hwnd, WM_GHOSTTY_HANDOFF);
-        _ = App.wndProc(app.msg_hwnd, WM_GHOSTTY_HANDOFF, 0, 0);
         try std.testing.expectEqual(1, app.requests.items.len);
         const watch = app.requests.items[0].handoff.console_window orelse return error.TestUnexpectedResult;
+        try IpcServer.testAwaitPost(app.msg_hwnd, WM_GHOSTTY_HANDOFF);
         const console: TestConsole = try .open(app.hinstance, null, TestConsole.class_name);
         defer _ = win32.DestroyWindow(console.hwnd);
         _ = win32.ShowWindow(console.hwnd, win32.SW_SHOWNOACTIVATE);

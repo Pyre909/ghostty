@@ -720,6 +720,19 @@ pub extern "user32" fn SendMessageW(
     wparam: WPARAM,
     lparam: LPARAM,
 ) callconv(.winapi) LRESULT;
+pub const SMTO_ABORTIFHUNG: UINT = 0x0002;
+/// `SendMessageW`, given up after `timeout_ms`, or with SMTO_ABORTIFHUNG at
+/// once for a window whose thread does not respond. Zero when given up.
+/// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw
+pub extern "user32" fn SendMessageTimeoutW(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    flags: UINT,
+    timeout_ms: UINT,
+    result: ?*usize,
+) callconv(.winapi) LRESULT;
 pub extern "user32" fn PostQuitMessage(code: c_int) callconv(.winapi) void;
 /// A message number for `name`, the same in every process; 0 on failure.
 /// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerwindowmessagew

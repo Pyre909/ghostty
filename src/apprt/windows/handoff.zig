@@ -541,23 +541,48 @@ fn receive(
 /// that never comes, while the refused console stays in conhost's window.
 /// The post is made under the lock, so the UI thread cannot take the entry
 /// before a failed post withdraws it.
+///
+/// Returns once the UI thread has taken the entry, or after `wait_ms`: the
+/// console's program starts when the host's call returns, and what it does
+/// to the console's window is seen only once that is watched, as the entry
+/// is taken (`App.handoffRequests`).
 fn queue(entry: Entry) error{ NotServing, OutOfMemory, PostFailed }!void {
-    shared.mutex.lockUncancelable(global.io());
-    defer shared.mutex.unlock(global.io());
-    const hwnd = shared.hwnd orelse return error.NotServing;
-    try shared.entries.append(shared.alloc, entry);
-    const posted = !(builtin.is_test and test_post_fails) and
-        win32.PostMessageW(hwnd, shared.message, 0, 0).toBool();
-    if (!posted) {
-        log.warn("cannot post a console handed off err={}", .{win32.GetLastError()});
-        _ = shared.entries.pop();
-        return error.PostFailed;
-    }
-    // The console is the terminal's from here on, and not yet the UI
-    // thread's to close. Before the host's call returns, after which its
-    // program starts.
-    shared.entries.items[shared.entries.items.len - 1].handoff.pty.showConsole();
+    const hwnd, const message = queued: {
+        shared.mutex.lockUncancelable(global.io());
+        defer shared.mutex.unlock(global.io());
+        const hwnd = shared.hwnd orelse return error.NotServing;
+        try shared.entries.append(shared.alloc, entry);
+        const posted = !(builtin.is_test and test_post_fails) and
+            win32.PostMessageW(hwnd, shared.message, 0, 0).toBool();
+        if (!posted) {
+            log.warn("cannot post a console handed off err={}", .{win32.GetLastError()});
+            _ = shared.entries.pop();
+            return error.PostFailed;
+        }
+        // The console is the terminal's from here on, and not yet the UI
+        // thread's to close. Before the host's call returns, after which
+        // its program starts.
+        shared.entries.items[shared.entries.items.len - 1].handoff.pty.showConsole();
+        break :queued .{ hwnd, shared.message };
+    };
+    // The same message once more, sent, which waits for its handling. The
+    // post is still needed: a sent message is handled inside GetMessage,
+    // which does not return for it, so the loop would not go on to open
+    // the window. Outside the lock, which `take` needs.
+    const ms = if (builtin.is_test) test_wait_ms else wait_ms;
+    if (win32.SendMessageTimeoutW(hwnd, message, 0, 0, win32.SMTO_ABORTIFHUNG, ms, null) == 0)
+        log.info("the UI thread did not take a console handed off in time err={}", .{win32.GetLastError()});
 }
+
+/// How long a console's host waits for the UI thread at most. A thread
+/// busier than this takes the console from the post, and only what its
+/// program does to its window until then goes unseen.
+const wait_ms = 300;
+
+/// For tests: `wait_ms`, longer, so that a test's thread held up by the
+/// machine still takes the console in time.
+pub var test_wait_ms: if (builtin.is_test) win32.UINT else void =
+    if (builtin.is_test) 10_000 else {};
 
 /// For tests: the post to the UI thread fails, as with its queue full.
 pub var test_post_fails: if (builtin.is_test) bool else void =
@@ -581,6 +606,9 @@ pub const TestCaller = struct {
     /// Give the class this process as the console's host, as OpenConsole
     /// gives the host's, in place of a pipe's end, which is no process.
     host_process: bool = false,
+    /// Whether the call is over (`run`).
+    returned: std.atomic.Value(bool) = .init(false),
+
     /// A caller of a program started maximized or not, with what the
     /// console's host sends (`StartupInfo`).
     pub fn init(maximized: bool) TestCaller {
@@ -589,9 +617,19 @@ pub const TestCaller = struct {
         }) };
     }
 
-    /// Hand the class a console, which it must take.
+    /// Hand the class a console, which it must take. This thread stands in
+    /// for the UI thread meanwhile, which the class waits for: it handles
+    /// what is sent to its windows, and leaves what is posted. It looks for
+    /// a message nobody posts, as a look that finds one takes no notice of
+    /// the rest.
     pub fn call(self: *TestCaller) !void {
         const thread = try std.Thread.spawn(.{}, run, .{self});
+        const none = win32.WM_APP + 0x3FFF;
+        var msg: win32.MSG = undefined;
+        while (!self.returned.load(.acquire)) {
+            _ = win32.PeekMessageW(&msg, null, none, none, win32.PM_NOREMOVE);
+            win32.Sleep(1);
+        }
         thread.join();
         try std.testing.expectEqual(win32.S_OK, self.hr);
         // The console's host is told to show its window before the call
@@ -624,6 +662,7 @@ pub const TestCaller = struct {
     }
 
     fn run(self: *TestCaller) void {
+        defer self.returned.store(true, .release);
         const init_hr = win32.CoInitializeEx(null, win32.COINIT_MULTITHREADED);
         if (init_hr < 0) {
             self.hr = init_hr;
@@ -798,6 +837,39 @@ test "win32: a console handed off is refused when the UI thread cannot be told" 
     defer entries.deinit(testing.allocator);
     try testing.expectEqual(0, entries.items.len);
     try caller.expectClosed();
+}
+
+test "win32: a console handed off waits a while for a UI thread that is busy, and is taken later" {
+    const testing = std.testing;
+    const hwnd = try IpcServer.testWindow();
+    defer _ = win32.DestroyWindow(hwnd);
+    var server = try Server.start(testing.allocator, hwnd, test_message, null, .in_process);
+    defer server.stop();
+    const long = test_wait_ms;
+    test_wait_ms = 100;
+    defer test_wait_ms = long;
+
+    // This thread looks at no message until the call is over, but just
+    // before: one that has not for 5 s is not waited for at all.
+    var msg: win32.MSG = undefined;
+    _ = win32.PeekMessageW(&msg, null, win32.WM_APP + 0x3FFF, win32.WM_APP + 0x3FFF, win32.PM_NOREMOVE);
+    var caller: TestCaller = .init(false);
+    defer caller.deinit();
+    const before = win32.GetTickCount64();
+    const thread = try std.Thread.spawn(.{}, TestCaller.run, .{&caller});
+    thread.join();
+    const took = win32.GetTickCount64() - before;
+    try testing.expectEqual(win32.S_OK, caller.hr);
+    // Less the clock's step, of up to 16 ms at either end.
+    try testing.expect(took >= 100 - 2 * 16);
+    // And not for as long as this thread stays away.
+    try testing.expect(took < 3_000);
+
+    try IpcServer.testAwaitPost(hwnd, test_message);
+    var entries = take();
+    defer entries.deinit(testing.allocator);
+    try testing.expectEqual(1, entries.items.len);
+    entries.items[0].handoff.deinit();
 }
 
 test "win32: a console handed off with no server running is refused, and its handles left alone" {

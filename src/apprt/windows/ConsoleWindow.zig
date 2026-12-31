@@ -53,8 +53,9 @@ threadlocal var watches: std.DoublyLinkedList = .{};
 const class_name = L("PseudoConsoleWindow");
 
 /// Watch the window of the console whose host is the process `host`, from
-/// this thread's message loop. Called before the console's program runs,
-/// so that nothing it does is missed. Null, logged, when it cannot be
+/// this thread's message loop. Called while the host waits for the console
+/// to be taken, before the console's program runs (`handoff.queue`), so
+/// that nothing it does is missed. Null, logged, when it cannot be
 /// watched: the terminal's window then shows whatever the program asks.
 pub fn watch(alloc: Allocator, app: *App, host: win32.HANDLE) ?*ConsoleWindow {
     // Zero for a failure, which is every process to the hook.
