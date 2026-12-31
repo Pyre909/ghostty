@@ -620,7 +620,7 @@ fn checkPipe(pipe: win32.HANDLE, identity: *const IpcServer.Identity) ?Outcome {
     var descriptor: ?win32.PSECURITY_DESCRIPTOR = null;
     const err = win32.GetSecurityInfo(
         pipe,
-        win32.SE_KERNEL_OBJECT,
+        .SE_KERNEL_OBJECT,
         win32.OWNER_SECURITY_INFORMATION | win32.LABEL_SECURITY_INFORMATION,
         &owner,
         null,
@@ -644,7 +644,7 @@ fn checkPipe(pipe: win32.HANDLE, identity: *const IpcServer.Identity) ?Outcome {
 fn labelLevel(sacl: ?*win32.ACL) ?u32 {
     const acl = sacl orelse return win32.SECURITY_MANDATORY_MEDIUM_RID;
     var size: win32.ACL_SIZE_INFORMATION = undefined;
-    if (!win32.GetAclInformation(acl, &size, @sizeOf(win32.ACL_SIZE_INFORMATION), win32.AclSizeInformation).toBool()) return null;
+    if (!win32.GetAclInformation(acl, &size, @sizeOf(win32.ACL_SIZE_INFORMATION), .AclSizeInformation).toBool()) return null;
     var lowest: ?u32 = null;
     for (0..size.AceCount) |i| {
         var entry: ?*anyopaque = null;
@@ -969,7 +969,7 @@ test "win32: an IPC client sends nothing to a pipe that is not its user's" {
         defer t.deinit(alloc);
         var system: [win32.SECURITY_MAX_SID_SIZE]u8 align(4) = undefined;
         var system_len: win32.DWORD = system.len;
-        try std.testing.expect(win32.CreateWellKnownSid(win32.WinLocalSystemSid, null, &system, &system_len).toBool());
+        try std.testing.expect(win32.CreateWellKnownSid(.WinLocalSystemSid, null, &system, &system_len).toBool());
         var other = t.identity;
         other.user = try IpcServer.Sid.copy(@ptrCast(&system));
         var buf: [ipc.max_reply]u8 = undefined;

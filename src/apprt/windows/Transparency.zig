@@ -431,7 +431,7 @@ pub fn fillOpaque(hdc: win32.HDC, rect: *const win32.RECT, brush: win32.HBRUSH) 
     const began = if (builtin.is_test and test_no_buffered_paint)
         null
     else
-        win32.BeginBufferedPaint(hdc, rect, win32.BPBF_TOPDOWNDIB, null, &mem);
+        win32.BeginBufferedPaint(hdc, rect, .BPBF_TOPDOWNDIB, null, &mem);
     const buffer = began orelse {
         if (!buffer_failed_logged) {
             buffer_failed_logged = true;

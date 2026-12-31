@@ -1214,14 +1214,17 @@ comptime {
 pub const WTS_SESSIONSTATE_LOCK: LONG = 0;
 pub const WTS_SESSIONSTATE_UNLOCK: LONG = 1;
 pub const WTS_CURRENT_SESSION: DWORD = 0xFFFF_FFFF;
-/// WTS_INFO_CLASS.
-pub const WTSSessionInfoEx: c_int = 25;
+/// https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_info_class
+pub const WTS_INFO_CLASS = enum(c_int) {
+    WTSSessionInfoEx = 25,
+    _,
+};
 /// A null `server` is this computer. `buffer` is freed with WTSFreeMemory.
 /// https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw
 pub extern "wtsapi32" fn WTSQuerySessionInformationW(
     server: ?HANDLE,
     session: DWORD,
-    class: c_int,
+    class: WTS_INFO_CLASS,
     buffer: *?*align(8) anyopaque,
     bytes: *DWORD,
 ) callconv(.winapi) BOOL;
@@ -2215,8 +2218,12 @@ pub extern "uxtheme" fn DrawThemeBackground(theme: HTHEME, hdc: HDC, part: c_int
 // (`Transparency.fillOpaque`).
 /// A buffered paint context (uxtheme.h).
 pub const HPAINTBUFFER = *opaque {};
-/// BP_BUFFERFORMAT: a top-down 32-bit DIB, which has an alpha channel.
-pub const BPBF_TOPDOWNDIB: c_int = 2;
+/// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/ne-uxtheme-bp_bufferformat
+pub const BP_BUFFERFORMAT = enum(c_int) {
+    /// A top-down 32-bit DIB, which has an alpha channel.
+    BPBF_TOPDOWNDIB = 2,
+    _,
+};
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-bufferedpaintinit
 pub extern "uxtheme" fn BufferedPaintInit() callconv(.winapi) HRESULT;
 /// https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-bufferedpaintuninit
@@ -2225,7 +2232,7 @@ pub extern "uxtheme" fn BufferedPaintUnInit() callconv(.winapi) HRESULT;
 pub extern "uxtheme" fn BeginBufferedPaint(
     target: HDC,
     rect: *const RECT,
-    format: c_int,
+    format: BP_BUFFERFORMAT,
     params: ?*const BP_PAINTPARAMS,
     hdc: *?HDC,
 ) callconv(.winapi) ?HPAINTBUFFER;
@@ -2526,9 +2533,12 @@ pub const SECURITY_IMPERSONATION_LEVEL = enum(c_int) {
 };
 /// For tests, which need a user other than their own.
 /// https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createwellknownsid
-pub extern "advapi32" fn CreateWellKnownSid(kind: c_int, domain: ?PSID, sid: ?*anyopaque, size: *DWORD) callconv(.winapi) BOOL;
-/// WELL_KNOWN_SID_TYPE (winnt.h).
-pub const WinLocalSystemSid: c_int = 22;
+pub extern "advapi32" fn CreateWellKnownSid(kind: WELL_KNOWN_SID_TYPE, domain: ?PSID, sid: ?*anyopaque, size: *DWORD) callconv(.winapi) BOOL;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-well_known_sid_type
+pub const WELL_KNOWN_SID_TYPE = enum(c_int) {
+    WinLocalSystemSid = 22,
+    _,
+};
 pub const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
 /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess
 pub extern "kernel32" fn OpenProcess(access: DWORD, inherit: BOOL, process_id: DWORD) callconv(.winapi) ?HANDLE;
@@ -2596,7 +2606,7 @@ pub extern "advapi32" fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
 /// https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-getsecurityinfo
 pub extern "advapi32" fn GetSecurityInfo(
     handle: HANDLE,
-    object_type: c_int,
+    object_type: SE_OBJECT_TYPE,
     information: DWORD,
     owner: ?*?PSID,
     group: ?*?PSID,
@@ -2604,9 +2614,12 @@ pub extern "advapi32" fn GetSecurityInfo(
     sacl: ?*?*ACL,
     descriptor: ?*?PSECURITY_DESCRIPTOR,
 ) callconv(.winapi) DWORD;
-/// SE_OBJECT_TYPE (accctrl.h).
-pub const SE_FILE_OBJECT: c_int = 1;
-pub const SE_KERNEL_OBJECT: c_int = 6;
+/// https://learn.microsoft.com/en-us/windows/win32/api/accctrl/ne-accctrl-se_object_type
+pub const SE_OBJECT_TYPE = enum(c_int) {
+    SE_FILE_OBJECT = 1,
+    SE_KERNEL_OBJECT = 6,
+    _,
+};
 pub const OWNER_SECURITY_INFORMATION: DWORD = 0x0000_0001;
 pub const DACL_SECURITY_INFORMATION: DWORD = 0x0000_0004;
 /// With DACL_SECURITY_INFORMATION in SetSecurityInfo: the DACL given
@@ -2618,7 +2631,7 @@ pub const UNPROTECTED_DACL_SECURITY_INFORMATION: DWORD = 0x2000_0000;
 /// https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setsecurityinfo
 pub extern "advapi32" fn SetSecurityInfo(
     handle: HANDLE,
-    object_type: c_int,
+    object_type: SE_OBJECT_TYPE,
     information: DWORD,
     owner: ?PSID,
     group: ?PSID,
@@ -2654,14 +2667,17 @@ pub const ACL_SIZE_INFORMATION = extern struct {
     AclBytesInUse: DWORD,
     AclBytesFree: DWORD,
 };
-/// ACL_INFORMATION_CLASS (winnt.h).
-pub const AclSizeInformation: c_int = 2;
+/// https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-acl_information_class
+pub const ACL_INFORMATION_CLASS = enum(c_int) {
+    AclSizeInformation = 2,
+    _,
+};
 /// https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-getaclinformation
 pub extern "advapi32" fn GetAclInformation(
     acl: *ACL,
     information: *anyopaque,
     length: DWORD,
-    class: c_int,
+    class: ACL_INFORMATION_CLASS,
 ) callconv(.winapi) BOOL;
 pub const ACE_HEADER = extern struct {
     AceType: BYTE,

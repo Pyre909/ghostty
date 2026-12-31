@@ -77,13 +77,6 @@ test "win32: plain declarations match the Windows headers" {
         // Promises less than Windows does, which is safe.
         "CreateProcessW: parameter 0 is *u16, the header's is *const u16",
         "CreateProcessW: parameter 7 is *u16, the header's is *const u16",
-        // C enums, of which translate-c keeps only an unsigned number.
-        "WTSQuerySessionInformationW: parameter 2 is i32, the header's is u32",
-        "BeginBufferedPaint: parameter 2 is i32, the header's is u32",
-        "CreateWellKnownSid: parameter 0 is i32, the header's is u32",
-        "GetSecurityInfo: parameter 1 is i32, the header's is u32",
-        "SetSecurityInfo: parameter 1 is i32, the header's is u32",
-        "GetAclInformation: parameter 3 is i32, the header's is u32",
         // A 32-bit picture has no colour table, so its BITMAPINFO is only the
         // header, and its pixels are whole numbers.
         "CreateDIBSection: parameter 1 is *const BITMAPINFOHEADER, the header's is *const BITMAPINFO",

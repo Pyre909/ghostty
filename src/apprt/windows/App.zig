@@ -643,7 +643,7 @@ pub const App = struct {
         if (!win32.WTSQuerySessionInformationW(
             null,
             win32.WTS_CURRENT_SESSION,
-            win32.WTSSessionInfoEx,
+            .WTSSessionInfoEx,
             &buffer,
             &bytes,
         ).toBool()) {
@@ -5486,7 +5486,7 @@ pub const App = struct {
         fn of(handle: win32.HANDLE) !FileDacl {
             var dacl: ?*win32.ACL = null;
             var descriptor: ?win32.PSECURITY_DESCRIPTOR = null;
-            const err = win32.GetSecurityInfo(handle, win32.SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION, null, null, &dacl, null, &descriptor);
+            const err = win32.GetSecurityInfo(handle, .SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION, null, null, &dacl, null, &descriptor);
             if (err != 0) {
                 log.warn("cannot read a file's DACL err={d}", .{err});
                 return error.DaclUnreadable;
@@ -5542,7 +5542,7 @@ pub const App = struct {
             }
             defer _ = win32.CloseHandle(dac);
             const protection = if (self.protected) win32.PROTECTED_DACL_SECURITY_INFORMATION else win32.UNPROTECTED_DACL_SECURITY_INFORMATION;
-            const err = win32.SetSecurityInfo(dac, win32.SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION | protection, null, null, self.dacl, null);
+            const err = win32.SetSecurityInfo(dac, .SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION | protection, null, null, self.dacl, null);
             if (err != 0) {
                 log.warn("cannot give a new file a DACL err={d}", .{err});
                 return error.DaclNotKept;
@@ -36038,7 +36038,7 @@ fn testFileWithDacl(alloc: Allocator, path: []const u8, sddl: []const u8) !void 
     const handle = win32.CreateFileW(wide.ptr, win32.WRITE_DAC | win32.READ_CONTROL, 0, null, 1, 0, null);
     if (handle == win32.INVALID_HANDLE_VALUE) return error.TestUnexpectedResult;
     defer _ = win32.CloseHandle(handle);
-    if (win32.SetSecurityInfo(handle, win32.SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION | protection, null, null, dacl, null) != 0)
+    if (win32.SetSecurityInfo(handle, .SE_FILE_OBJECT, win32.DACL_SECURITY_INFORMATION | protection, null, null, dacl, null) != 0)
         return error.TestUnexpectedResult;
 }
 

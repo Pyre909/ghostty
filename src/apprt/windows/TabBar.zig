@@ -1187,7 +1187,7 @@ fn paintReached(
 ) bool {
     var mem: ?win32.HDC = null;
     const params: win32.BP_PAINTPARAMS = .{ .dwFlags = win32.BPPF_NOCLIP };
-    const buffer = win32.BeginBufferedPaint(hdc, &client, win32.BPBF_TOPDOWNDIB, &params, &mem) orelse {
+    const buffer = win32.BeginBufferedPaint(hdc, &client, .BPBF_TOPDOWNDIB, &params, &mem) orelse {
         if (!buffer_failed_logged) {
             buffer_failed_logged = true;
             log.warn("the tab bar shows added to what is behind it: BeginBufferedPaint failed err={}", .{win32.GetLastError()});

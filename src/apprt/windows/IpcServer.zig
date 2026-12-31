@@ -1058,7 +1058,7 @@ test "win32: the IPC pipe is the user's, who may only read, write and wait" {
     var descriptor: ?win32.PSECURITY_DESCRIPTOR = null;
     try std.testing.expectEqual(0, win32.GetSecurityInfo(
         pipe,
-        win32.SE_KERNEL_OBJECT,
+        .SE_KERNEL_OBJECT,
         win32.OWNER_SECURITY_INFORMATION | win32.DACL_SECURITY_INFORMATION,
         &owner,
         null,
@@ -1077,7 +1077,7 @@ test "win32: the IPC pipe is the user's, who may only read, write and wait" {
     try std.testing.expect(control & win32.SE_DACL_PROTECTED != 0);
 
     var size: win32.ACL_SIZE_INFORMATION = undefined;
-    try std.testing.expect(win32.GetAclInformation(dacl.?, &size, @sizeOf(win32.ACL_SIZE_INFORMATION), win32.AclSizeInformation).toBool());
+    try std.testing.expect(win32.GetAclInformation(dacl.?, &size, @sizeOf(win32.ACL_SIZE_INFORMATION), .AclSizeInformation).toBool());
     try std.testing.expectEqual(1, size.AceCount);
     var ace_ptr: ?*anyopaque = null;
     try std.testing.expect(win32.GetAce(dacl.?, 0, &ace_ptr).toBool());
