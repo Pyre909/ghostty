@@ -545,7 +545,33 @@ const WindowsPty = struct {
         reference: ?windows.HANDLE,
         /// The console server process, which ends with the console.
         server: windows.HANDLE,
+
+        /// Send the host `message`. It reads its signal pipe on a thread
+        /// of its own, so a message this small never waits. The result is
+        /// what the ConPTY functions, which write to the same pipe of a
+        /// pseudoconsole, return.
+        fn send(self: *const Handoff, message: []const u16) windows.HRESULT {
+            const bytes = std.mem.sliceAsBytes(message);
+            var put: windows.DWORD = 0;
+            if (windows.exp.kernel32.WriteFile(self.signal, bytes.ptr, @intCast(bytes.len), &put, null) == windows.FALSE)
+                return hresult(windows.GetLastError());
+            return if (put == bytes.len) windows.S_OK else hresult(.WRITE_FAULT);
+        }
     };
+
+    /// HRESULT_FROM_WIN32, for an error.
+    fn hresult(err: std.os.windows.Win32Error) windows.HRESULT {
+        return @bitCast(@as(u32, 0x80070000) | @backingInt(err));
+    }
+
+    /// Whether a console host needs nothing more said after a message to
+    /// it gave `result`: it took the message, or it has ended, which
+    /// closes the read end of its signal pipe.
+    fn told(result: windows.HRESULT) bool {
+        return result == windows.S_OK or
+            result == hresult(.NO_DATA) or
+            result == hresult(.BROKEN_PIPE);
+    }
 
     /// The signal pipe's resize message, a private protocol between
     /// ConPTY and its console host: a u16 code, then the width and height
@@ -835,7 +861,9 @@ const WindowsPty = struct {
 
     pub const SetSizeError = error{ResizeFailed};
 
-    /// Set the size of the pty.
+    /// Set the size of the pty. A console whose host has ended takes it
+    /// too, as a posix pty does once its programs have ended: the
+    /// terminal still shows what they wrote, at its own size.
     pub fn setSize(self: *Pty, size: winsize) SetSizeError!void {
         switch (self.console) {
             .conpty => |c| {
@@ -843,21 +871,16 @@ const WindowsPty = struct {
                     c.pseudo_console,
                     consoleSize(size),
                 );
-                if (result != windows.S_OK) return error.ResizeFailed;
+                if (!told(result)) return error.ResizeFailed;
             },
             .handoff => |*h| {
-                // The host's signal pipe is synchronous and it reads it on
-                // its own thread, so a message this small never waits.
-                const message = [3]u16{
+                const result = h.send(&.{
                     signal_resize,
                     @min(size.ws_col, max_console),
                     @min(size.ws_row, max_console),
-                };
-                var put: windows.DWORD = 0;
-                if (windows.exp.kernel32.WriteFile(h.signal, &message, @sizeOf(@TypeOf(message)), &put, null) == windows.FALSE or
-                    put != @sizeOf(@TypeOf(message)))
-                {
-                    log.warn("handoff: resize not sent err={}", .{windows.GetLastError()});
+                });
+                if (!told(result)) {
+                    log.warn("handoff: resize not sent err=0x{x}", .{@as(u32, @bitCast(result))});
                     return error.ResizeFailed;
                 }
                 // The host has our size: the console may now end with
@@ -1079,6 +1102,53 @@ test "WindowsPty: the input pipe has no name, and only our end is overlapped" {
     try testing.expectEqual(0, mode & (windows.FILE_SYNCHRONOUS_IO_ALERT | windows.FILE_SYNCHRONOUS_IO_NONALERT));
     try testing.expectEqual(.SUCCESS, ntdll.NtQueryInformationFile(pipes.in_pipe_pty, &io_status, &mode, @sizeOf(windows.ULONG), .Mode));
     try testing.expectEqual(windows.FILE_SYNCHRONOUS_IO_NONALERT, mode & windows.FILE_SYNCHRONOUS_IO_NONALERT);
+}
+
+test "WindowsPty: a console whose host has ended takes a new size" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const k32 = windows.exp.kernel32;
+    const size: winsize = .{ .ws_row = 31, .ws_col = 101, .ws_xpixel = 0, .ws_ypixel = 0 };
+
+    // A handed-off console, its host's read end of the signal pipe closed.
+    var ends: [3][2]windows.HANDLE = undefined;
+    for (&ends) |*e| {
+        try testing.expect(k32.CreatePipe(&e[0], &e[1], null, 0) != windows.FALSE);
+        _ = k32.CloseHandle(e[0]);
+    }
+    const opened = try WindowsPty.openHandoff(.{
+        .signal = ends[0][1],
+        .reference = ends[1][1],
+        .server = ends[2][1],
+    });
+    _ = k32.CloseHandle(opened.host_in);
+    _ = k32.CloseHandle(opened.host_out);
+    var handed = opened.pty;
+    defer handed.deinit();
+    try handed.setSize(size);
+    try testing.expectEqual(size, try handed.getSize());
+
+    // A pseudoconsole, by what its resize gives then. Any other failure
+    // is one, and leaves the size as it was.
+    const Resize = struct {
+        var result: windows.HRESULT = undefined;
+        fn resize(_: windows.HPCON, _: windows.COORD) callconv(.winapi) windows.HRESULT {
+            return result;
+        }
+    };
+    var pty = try Pty.open(.{}, .{});
+    defer pty.deinit();
+    pty.console.conpty.functions.resize = &Resize.resize;
+    for ([_]std.os.windows.Win32Error{ .NO_DATA, .BROKEN_PIPE }) |gone| {
+        pty.size = .{};
+        Resize.result = WindowsPty.hresult(gone);
+        try pty.setSize(size);
+        try testing.expectEqual(size, try pty.getSize());
+    }
+    pty.size = .{};
+    Resize.result = WindowsPty.hresult(.INVALID_PARAMETER);
+    try testing.expectError(error.ResizeFailed, pty.setSize(size));
+    try testing.expectEqual(winsize{}, try pty.getSize());
 }
 
 test "WindowsPty: a handed-off console resizes and ends through its handles" {
