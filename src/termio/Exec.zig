@@ -1528,6 +1528,7 @@ const Subprocess = struct {
             cmd.deinit();
         }
         log.info("started subcommand path={s} pid={?}", .{ self.args[0], cmd.pid });
+        if (comptime builtin.target.os.tag == .windows) self.pty.?.releaseConsole();
 
         self.process = .{ .fork_exec = cmd };
         return switch (builtin.target.os.tag) {
@@ -3669,6 +3670,8 @@ test "Exec: a command's console host is told what the terminal is" {
     const sub = &backend.exec.subprocess;
     try sub.resize(.{ .columns = 80, .rows = 24 }, .{ .width = 800, .height = 480 });
     const fds = try sub.start(alloc);
+    // Released, so that it ends with this command.
+    try testing.expectEqual(1, Package.releases);
     // It heard of its window as it opened.
     try testing.expectEqual(a, Package.owner);
     try testWaitOutput(fds.read, "n24-ready");

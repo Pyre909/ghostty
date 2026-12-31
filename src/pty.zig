@@ -371,6 +371,7 @@ const WindowsPty = struct {
         /// functions, and with a conpty.dll that lacks it.
         clear: ?*const Clear = null,
         reparent: ?*const Reparent = null,
+        release: ?*const Release = null,
         source: Source,
 
         /// ConptyClearPseudoConsole: clear the host's screen, but for the
@@ -378,6 +379,8 @@ const WindowsPty = struct {
         const Clear = fn (windows.HPCON, windows.BOOL) callconv(.winapi) windows.HRESULT;
         /// ConptyReparentPseudoConsole: the owner of the console's window.
         const Reparent = fn (windows.HPCON, windows.HWND) callconv(.winapi) windows.HRESULT;
+        /// ConptyReleasePseudoConsole: the console ends with its last program.
+        const Release = fn (windows.HPCON) callconv(.winapi) windows.HRESULT;
 
         /// Where the functions came from: the package, or kernel32 and
         /// why.
@@ -523,6 +526,7 @@ const WindowsPty = struct {
             }
             conpty.clear = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyClearPseudoConsole")));
             conpty.reparent = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyReparentPseudoConsole")));
+            conpty.release = @ptrCast(@alignCast(windows.exp.kernel32.GetProcAddress(module, "ConptyReleasePseudoConsole")));
             note(.package, .info, "conpty: using {s}", .{dll});
             return conpty;
         }
@@ -971,6 +975,20 @@ const WindowsPty = struct {
         if (!told(result)) log.warn("conpty: the console's window has no owner err=0x{x}", .{@as(u32, @bitCast(result))});
     }
 
+    /// Let the console's host end with the last program in it, called once
+    /// the first one is. The host otherwise waits for others as long as
+    /// the console is open, and so for as long as a terminal is kept after
+    /// its program ended. A handed-off console is released with its first
+    /// size (`setSize`); kernel32's host has no function for this.
+    pub fn releaseConsole(self: *Pty) void {
+        const c = switch (self.console) {
+            .conpty => |c| c,
+            .handoff, .ended => return,
+        };
+        const result = (c.functions.release orelse return)(c.pseudo_console);
+        if (result != windows.S_OK) log.warn("conpty: the console's host stays until the terminal closes err=0x{x}", .{@as(u32, @bitCast(result))});
+    }
+
     /// Get information about the process(es) attached to the PTY. Returns
     /// `null` if there was an error getting the information or the information
     /// is not available on a particular platform.
@@ -1024,7 +1042,7 @@ test "WindowsPty: ConPTY package only with conpty.dll and OpenConsole.exe" {
             try testing.expect(conpty.create == &windows.exp.kernel32.CreatePseudoConsole);
             try testing.expect(conpty.resize == &windows.exp.kernel32.ResizePseudoConsole);
             try testing.expect(conpty.close == &windows.exp.kernel32.ClosePseudoConsole);
-            try testing.expect(conpty.clear == null and conpty.reparent == null);
+            try testing.expect(conpty.clear == null and conpty.reparent == null and conpty.release == null);
         }
     }.f;
 
@@ -1230,6 +1248,7 @@ test "WindowsPty: a console whose host has ended takes a new size" {
 pub const TestPackage = struct {
     pub var clears: usize = 0;
     pub var owner: ?windows.HWND = null;
+    pub var releases: usize = 0;
     var result: windows.HRESULT = windows.S_OK;
 
     /// Have every open from here to `stop` find these beside kernel32's
@@ -1237,6 +1256,7 @@ pub const TestPackage = struct {
     pub fn start() void {
         clears = 0;
         owner = null;
+        releases = 0;
         result = windows.S_OK;
         WindowsPty.ConPty.test_init = &init;
     }
@@ -1246,11 +1266,16 @@ pub const TestPackage = struct {
     }
 
     fn init() WindowsPty.ConPty {
-        return .{ .source = .no_dll, .clear = &clear, .reparent = &reparent };
+        return .{ .source = .no_dll, .clear = &clear, .reparent = &reparent, .release = &release };
     }
 
     fn clear(_: windows.HPCON, keep: windows.BOOL) callconv(.winapi) windows.HRESULT {
         if (keep != windows.FALSE) clears += 1;
+        return result;
+    }
+
+    fn release(_: windows.HPCON) callconv(.winapi) windows.HRESULT {
+        releases += 1;
         return result;
     }
 
@@ -1292,6 +1317,28 @@ test "WindowsPty: a pseudoconsole's window gets its owner through the package" {
     var owned = try Pty.open(.{}, .{ .owner = b });
     defer owned.deinit();
     try testing.expectEqual(b, TestPackage.owner);
+}
+
+test "WindowsPty: a pseudoconsole is released through the package" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var pty = try Pty.open(.{}, .{});
+    defer pty.deinit();
+    TestPackage.releases = 0;
+    TestPackage.result = windows.S_OK;
+
+    // kernel32 has no such function.
+    pty.releaseConsole();
+    pty.console.conpty.functions.release = &TestPackage.release;
+    pty.releaseConsole();
+    try testing.expectEqual(1, TestPackage.releases);
+    // A failure is a warning, and an ended console has nothing to release.
+    TestPackage.result = WindowsPty.hresult(.INVALID_PARAMETER);
+    pty.releaseConsole();
+    try testing.expectEqual(2, TestPackage.releases);
+    pty.endConsole();
+    pty.releaseConsole();
+    try testing.expectEqual(2, TestPackage.releases);
 }
 
 test "WindowsPty: a pseudoconsole is cleared through the package" {
