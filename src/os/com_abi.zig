@@ -1,4 +1,5 @@
-//! Checks hand-written COM declarations against the Windows SDK headers.
+//! Checks hand-written COM and Win32 declarations against the Windows SDK
+//! headers.
 //!
 //! The Windows code declares the COM interfaces it calls as Zig vtable
 //! structs, copied by hand from the mingw headers Zig ships. A slot dropped,
@@ -32,9 +33,15 @@
 //! same shape. Where the header has an anonymous union, each member the Zig
 //! side declares in its place must be one of the union's.
 //!
-//! What it cannot see: two parameters of the same shape swapped, enum
-//! values (translate-c keeps no enum types), interface ids, and mistakes in
-//! the headers themselves.
+//! A plain function is compared as a typed slot is, its first parameter
+//! included, and must be called the same way. A whole-number constant must
+//! have the value the headers give its name, and an enum's fields the
+//! values of the header's names for them.
+//!
+//! What it cannot see: two parameters of the same shape swapped, interface
+//! ids, constants of other types (a string, a handle made of a number),
+//! declarations private to their file, and mistakes in the headers
+//! themselves.
 //!
 //! `mismatches` only reads types, so it runs for any target; the self tests
 //! below check it on hand-made "C" declarations. Against the real headers it
@@ -104,6 +111,156 @@ pub fn entriesOf(comptime M: type, comptime skip: []const []const u8) []const En
     // A module listed by mistake, or whose declarations went private,
     // would otherwise be checked by nobody.
     if (out.len == 0) @compileError(@typeName(M) ++ " has no public interface or extern struct to check");
+    return out;
+}
+
+/// As `expectMatch`, for the interfaces and structs of `M` (`entriesOf`),
+/// with the lines that `known` lists, as `expectDecls` takes them.
+pub fn expectStructs(comptime M: type, comptime known: []const []const u8) void {
+    comptime {
+        const found = notKnown(mismatches(@import("windows-com-h"), entriesOf(M, &.{})), known);
+        if (found.len != 0) @compileError(@typeName(M) ++ "'s structs differ from the headers:\n" ++ found);
+    }
+}
+
+/// Fails compilation, naming each difference, unless the plain declarations
+/// of `M` differ from the translated headers in exactly the lines `known`
+/// lists: what the headers lack, and what is declared otherwise on purpose.
+/// Whole lines, so that the rest of a function listed for one parameter is
+/// still checked, and so that a line no longer true is reported as well. As
+/// with `expectMatch`, only a MinGW Windows test build can call this.
+pub fn expectDecls(comptime M: type, comptime known: []const []const u8) void {
+    comptime {
+        const found = notKnown(declMismatches(@import("windows-com-h"), M), known);
+        if (found.len != 0) @compileError(@typeName(M) ++ " differs from the headers:\n" ++ found);
+    }
+}
+
+/// Every way the plain public declarations of `M` differ from the
+/// translated headers `c`, one per line, or an empty string: its functions
+/// with a calling convention other than Zig's own, its whole-number
+/// constants, and the enums declared in it. A name the headers do not
+/// declare is a line too. Interfaces and structs are `entriesOf`'s.
+pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
+    @setEvalBranchQuota(10_000_000);
+    comptime var out: []const u8 = "";
+    comptime var checked: usize = 0;
+    inline for (@typeInfo(M).@"struct".decl_names) |name| {
+        // A `var` has no value to compare, and is nothing of the headers'.
+        if (!@typeInfo(@TypeOf(&@field(M, name))).pointer.attrs.@"const") continue;
+        const value = @field(M, name);
+        switch (@typeInfo(@TypeOf(value))) {
+            .@"fn" => |f| if (f.attrs.@"callconv" != .auto and f.attrs.@"callconv" != .@"inline") {
+                checked += 1;
+                out = out ++ checkFunction(c, name, f);
+            },
+            .int, .comptime_int => {
+                checked += 1;
+                out = out ++ checkConstant(c, name, name, value);
+            },
+            .type => if (@typeInfo(value) == .@"enum" and declaredIn(M, value)) {
+                checked += 1;
+                out = out ++ checkEnum(c, name, value);
+            },
+            else => {},
+        }
+    }
+    // As in `entriesOf`: a module that offers nothing is checked by nobody.
+    if (checked == 0) @compileError(@typeName(M) ++ " has no public function, constant or enum to check");
+    return out;
+}
+
+/// Whether the type `T` is declared in `M`, not another file's under a
+/// second name. Type names leave out the package, so std's `os/windows.zig`
+/// and ours give the same ones: what std has by that name is std's.
+fn declaredIn(comptime M: type, comptime T: type) bool {
+    const name = @typeName(T);
+    const prefix = @typeName(M) ++ ".";
+    if (!std.mem.startsWith(u8, name, prefix)) return false;
+    const rest = name[prefix.len..];
+    // Nested deeper: std's own `ntstatus.NTSTATUS`, for one.
+    if (std.mem.indexOfScalar(u8, rest, '.') != null) return false;
+    const theirs = std.os.windows;
+    return !(@hasDecl(theirs, rest) and @TypeOf(@field(theirs, rest)) == type and @field(theirs, rest) == T);
+}
+
+fn checkFunction(comptime c: type, comptime name: []const u8, comptime zf: std.lang.Type.Fn) []const u8 {
+    if (!@hasDecl(c, name)) return name ++ ": the headers have none\n";
+    const C = @TypeOf(@field(c, name));
+    if (@typeInfo(C) != .@"fn") return name ++ ": the headers' is no function\n";
+    const cf = @typeInfo(C).@"fn";
+    const z_conv = @tagName(zf.attrs.@"callconv");
+    const c_conv = @tagName(cf.attrs.@"callconv");
+    comptime var out: []const u8 = "";
+    if (!std.mem.eql(u8, z_conv, c_conv))
+        out = out ++ name ++ ": called as " ++ z_conv ++ ", the header's as " ++ c_conv ++ "\n";
+    if (zf.attrs.varargs != cf.attrs.varargs)
+        out = out ++ name ++ ": only one side takes further arguments\n";
+    return out ++ checkFn(c, "", name, zf, cf, false);
+}
+
+/// `label` is the Zig side's name for the line, `name` the headers'.
+fn checkConstant(
+    comptime c: type,
+    comptime label: []const u8,
+    comptime name: []const u8,
+    comptime value: anytype,
+) []const u8 {
+    if (!@hasDecl(c, name)) return label ++ ": the headers have none\n";
+    const h = @field(c, name);
+    switch (@typeInfo(@TypeOf(h))) {
+        .int, .comptime_int => {},
+        else => return label ++ ": the headers' is no whole number\n",
+    }
+    if (sameNumber(value, h)) return "";
+    return std.fmt.comptimePrint("{s}: {d}, the header's is {d}\n", .{ label, value, h });
+}
+
+/// Whether two constants are the same number, or the same 32 bits: a macro
+/// gives an HRESULT or a DWORD of all ones as a signed or an unsigned long
+/// as it happens to be written, and either reaches the call as those bits.
+fn sameNumber(comptime a: i128, comptime b: i128) bool {
+    if (a == b) return true;
+    const min = std.math.minInt(i32);
+    const max = std.math.maxInt(u32);
+    if (a < min or a > max or b < min or b > max) return false;
+    return @as(u32, @truncate(@as(u128, @bitCast(a)))) == @as(u32, @truncate(@as(u128, @bitCast(b))));
+}
+
+/// The headers name an enum's values with the enum's name before them
+/// (`DXGI_SCALING_NONE`), with that name less its last word
+/// (`D3D11_CULL_NONE` of `D3D11_CULL_MODE`), or without it
+/// (`FileDispositionInfo`).
+fn checkEnum(comptime c: type, comptime name: []const u8, comptime E: type) []const u8 {
+    comptime var out: []const u8 = "";
+    const info = @typeInfo(E).@"enum";
+    inline for (info.field_names, info.field_values) |field, value| {
+        const long = name ++ "_" ++ field;
+        const short = name[0 .. std.mem.lastIndexOfScalar(u8, name, '_') orelse name.len] ++ "_" ++ field;
+        const theirs = if (@hasDecl(c, long)) long else if (@hasDecl(c, short)) short else field;
+        out = out ++ checkConstant(c, name ++ "." ++ field, theirs, value);
+    }
+    return out;
+}
+
+/// The lines of `found` that are not in `known`, and those of `known` that
+/// are not in `found`.
+fn notKnown(comptime found: []const u8, comptime known: []const []const u8) []const u8 {
+    @setEvalBranchQuota(10_000_000);
+    comptime var out: []const u8 = "";
+    comptime var seen: [known.len]bool = @splat(false);
+    comptime var lines = std.mem.tokenizeScalar(u8, found, '\n');
+    inline while (lines.next()) |line| {
+        inline for (known, 0..) |k, i| {
+            if (comptime std.mem.eql(u8, k, line)) {
+                seen[i] = true;
+                break;
+            }
+        } else out = out ++ line ++ "\n";
+    }
+    inline for (known, seen) |k, s| if (!s) {
+        out = out ++ "listed as a known difference, but no longer one: " ++ k ++ "\n";
+    };
     return out;
 }
 
@@ -218,10 +375,24 @@ fn checkSlot(
 ) []const u8 {
     const zf = slotFn(ZT) orelse return lineFor(Z, c_name, slot ++ ": not a function pointer");
     const cf = slotFn(CT) orelse return lineFor(Z, c_name, slot ++ ": the header's is not a function pointer");
-    if (zf.param_types.len != cf.param_types.len) return lineFor(Z, c_name, std.fmt.comptimePrint(
-        "{s}: {d} parameters, the header has {d}",
+    return checkFn(c, bareName(Z) ++ " (" ++ c_name ++ "): ", slot, zf, cf, true);
+}
+
+/// Compares two functions' parameters and what they return. Each line
+/// begins with `owner` and `slot`.
+fn checkFn(
+    comptime c: type,
+    comptime owner: []const u8,
+    comptime slot: []const u8,
+    comptime zf: std.lang.Type.Fn,
+    comptime cf: std.lang.Type.Fn,
+    /// Whether the first parameter is the object a method is called on.
+    comptime method: bool,
+) []const u8 {
+    if (zf.param_types.len != cf.param_types.len) return owner ++ std.fmt.comptimePrint(
+        "{s}: {d} parameters, the header has {d}\n",
         .{ slot, zf.param_types.len, cf.param_types.len },
-    ));
+    );
 
     comptime var out: []const u8 = "";
     inline for (zf.param_types, cf.param_types, 0..) |zp, cp, i| {
@@ -229,21 +400,21 @@ fn checkSlot(
         const cs = shape(c, cp.?);
         // The object itself: an implementation names its own type, so
         // only the single pointer is compared.
-        const same = if (i == 0)
+        const same = if (method and i == 0)
             onePointer(zs) and onePointer(cs)
         else
             shapesMatch(zs, cs, false);
-        if (!same) out = out ++ lineFor(Z, c_name, std.fmt.comptimePrint(
-            "{s}: parameter {d} is {s}, the header's is {s}",
+        if (!same) out = out ++ owner ++ std.fmt.comptimePrint(
+            "{s}: parameter {d} is {s}, the header's is {s}\n",
             .{ slot, i, zs, cs },
-        ));
+        );
     }
     const zr = shape(c, zf.return_type.?);
     const cr = shape(c, cf.return_type.?);
-    if (!shapesMatch(zr, cr, false)) out = out ++ lineFor(Z, c_name, std.fmt.comptimePrint(
-        "{s}: returns {s}, the header's returns {s}",
+    if (!shapesMatch(zr, cr, false)) out = out ++ owner ++ std.fmt.comptimePrint(
+        "{s}: returns {s}, the header's returns {s}\n",
         .{ slot, zr, cr },
-    ));
+    );
     return out;
 }
 
@@ -381,7 +552,9 @@ fn isNumber(comptime s: []const u8) bool {
 /// enum, `f32`/`f64`, `fn`, a struct, union or opaque type's name (see
 /// `typeName`), or `*` (and `const `) followed by the pointee's shape.
 /// Optional, many-item and C pointers are all `*`, and a pointer to an
-/// array is a pointer to its element, as a C array parameter is.
+/// array is a pointer to its element, as a C array parameter is. A packed
+/// struct of flags is an enum of its width, and the headers' unions of one
+/// 64-bit number and its halves are that number.
 fn shape(comptime c: type, comptime T: type) []const u8 {
     return switch (@typeInfo(T)) {
         .void => "void",
@@ -396,7 +569,17 @@ fn shape(comptime c: type, comptime T: type) []const u8 {
             .array => |a| shape(c, a.child),
             else => shape(c, p.child),
         },
-        .@"struct", .@"union", .@"opaque" => typeName(c, T),
+        .@"struct" => |s| if (s.layout == .@"packed")
+            std.fmt.comptimePrint("e{d}", .{@bitSizeOf(T)})
+        else
+            typeName(c, T),
+        .@"union" => if (std.mem.eql(u8, bareName(T), "LARGE_INTEGER"))
+            "i64"
+        else if (std.mem.eql(u8, bareName(T), "ULARGE_INTEGER"))
+            "u64"
+        else
+            typeName(c, T),
+        .@"opaque" => typeName(c, T),
         .array => |a| std.fmt.comptimePrint("[{d}]", .{a.len}) ++ shape(c, a.child),
         else => @typeName(T),
     };
@@ -404,17 +587,38 @@ fn shape(comptime c: type, comptime T: type) []const u8 {
 
 /// A container's name as the headers know it: its bare name, or, when the
 /// headers declare that name as a typedef of another struct (dwrite's
-/// `DWRITE_COLOR_F` is `D3DCOLORVALUE`), that struct's.
+/// `DWRITE_COLOR_F` is `D3DCOLORVALUE`), that struct's. The same for a
+/// handle that is another handle's typedef (an `HMODULE` is an
+/// `HINSTANCE`). std nests some names (`OBJECT.ATTRIBUTES`): where the
+/// headers declare the parts joined by `_`, that is the name.
 fn typeName(comptime c: type, comptime T: type) []const u8 {
-    const name = bareName(T);
+    const name = nestedName(c, T) orelse bareName(T);
     if (@hasDecl(c, name) and @TypeOf(@field(c, name)) == type) {
         const C = @field(c, name);
         switch (@typeInfo(C)) {
             .@"struct", .@"union", .@"opaque" => return bareName(C),
+            .pointer => |p| switch (@typeInfo(p.child)) {
+                .@"struct" => return bareName(p.child),
+                else => {},
+            },
             else => {},
         }
     }
     return name;
+}
+
+/// The longest run of `T`'s namespaces and its name that the headers
+/// declare a type for when joined by `_`, if any.
+fn nestedName(comptime c: type, comptime T: type) ?[]const u8 {
+    var rest: []const u8 = @typeName(T);
+    // Not a generic type's: its arguments may hold dots.
+    if (std.mem.indexOfScalar(u8, rest, '(') != null) return null;
+    while (std.mem.indexOfScalar(u8, rest, '.')) |dot| : (rest = rest[dot + 1 ..]) {
+        var joined: []const u8 = "";
+        for (rest) |b| joined = joined ++ [_]u8{if (b == '.') '_' else b};
+        if (@hasDecl(c, joined) and @TypeOf(@field(c, joined)) == type) return joined;
+    }
+    return null;
 }
 
 /// A container's name without its namespace, and with translate-c's
@@ -493,6 +697,30 @@ const FakeHeaders = struct {
     };
     pub const RANGE = struct__RANGE;
     pub const VIEW = struct__VIEW;
+
+    pub const struct_HTHING__ = extern struct { unused: c_int };
+    pub const HTHING = [*c]struct_HTHING__;
+    /// A handle that is another's typedef, as HMODULE is HINSTANCE.
+    pub const HPART = HTHING;
+    pub const union__LARGE_INTEGER = extern union {
+        u: extern struct { LowPart: c_ulong, HighPart: c_int },
+        QuadPart: i64,
+    };
+    // Functions as constants of their type: only the type is read, and an
+    // `extern fn` that no library has can fail the link through debug info.
+    pub const OpenThing: fn (name: [*c]const u16, desc: [*c]THING_DESC, flags: c_uint) callconv(cc) HTHING = undefined;
+    pub const CountThings: fn (count: [*c]union__LARGE_INTEGER) callconv(cc) c_int = undefined;
+    pub const ClosePart: fn (part: HPART) callconv(cc) void = undefined;
+    pub const PrintThing: fn (name: [*c]const u16, ...) callconv(cc) c_int = undefined;
+    pub const THING_NONE = @as(c_int, 0);
+    pub const THING_ALL = -@as(c_int, 1);
+    pub const THING_NAME = "thing";
+    pub const KIND_FLAT = @as(c_int, 2);
+    pub const KindRound = @as(c_int, 3);
+    pub const SHADE_DARK = @as(c_int, 4);
+    pub const struct__OUTER_INNER = extern struct { unused: c_int };
+    pub const OUTER_INNER = struct__OUTER_INNER;
+    pub const NestThing: fn (inner: [*c]OUTER_INNER) callconv(cc) void = undefined;
 };
 
 /// The Zig side, faithful. The variants below each differ in one way.
@@ -610,6 +838,37 @@ const zig_side = struct {
     const IOther = opaque {};
     const IWrong = opaque {};
 };
+
+/// A module of plain declarations, faithful to the fake headers.
+const plain = struct {
+    const HTHING = *opaque {};
+    const HPART = *opaque {};
+    const Flags = packed struct(u32) { open: bool, _: u31 = 0 };
+    pub const OpenThing: fn (name: [*:0]const u16, desc: ?*zig_side.THING_DESC, flags: Flags) callconv(cc) ?HTHING = undefined;
+    pub const CountThings: fn (count: *i64) callconv(cc) Mode = undefined;
+    pub const ClosePart: fn (part: HPART) callconv(cc) void = undefined;
+    pub const PrintThing: fn (name: [*:0]const u16, ...) callconv(cc) i32 = undefined;
+    pub const THING_NONE = 0;
+    pub const THING_ALL: u32 = 0xFFFFFFFF;
+    pub const KIND = enum(c_int) { FLAT = 2, KindRound = 3, _ };
+    pub const SHADE_MODE = enum(c_int) { DARK = 4, _ };
+    // Named as std names OBJECT_ATTRIBUTES.
+    const OUTER = struct {
+        const INNER = extern struct { unused: c_int };
+    };
+    pub const NestThing: fn (inner: *OUTER.INNER) callconv(cc) void = undefined;
+    // None of these is the headers' to know.
+    pub const elsewhere = Mode;
+    pub const title = "thing";
+    pub var opened: u32 = 0;
+    pub fn helper(n: usize) usize {
+        return n;
+    }
+};
+
+fn expectLines(comptime M: type, comptime lines: []const u8) !void {
+    try std.testing.expectEqualStrings(lines, comptime declMismatches(FakeHeaders, M));
+}
 
 fn expectClean(comptime entries: []const Entry) !void {
     const found = comptime mismatches(FakeHeaders, entries);
@@ -757,4 +1016,89 @@ test "com abi: each seeded struct defect is caught" {
     const WrongMemberType = extern struct { Kind: u32, u: extern union { a: f32, b: f32 } };
     try expectCaught(&.{.{ .zig = WrongMemberType, .c = "VIEW" }}, "field u.a is f32, the header's is u32");
     try expectCaught(&.{.{ .zig = NoHeight, .c = "THING_DESC" }}, "field Flags stands where the header has Height");
+}
+
+test "com abi: faithful plain declarations have no mismatches" {
+    try expectLines(plain, "");
+}
+
+test "com abi: each seeded function defect is caught" {
+    const Desc = zig_side.THING_DESC;
+    try expectLines(struct {
+        pub const OpenThing: fn (name: [*:0]const u16, desc: ?*Desc) callconv(cc) ?plain.HTHING = undefined;
+    }, "OpenThing: 2 parameters, the header has 3\n");
+    // A function has no object: its first parameter is compared too.
+    try expectLines(struct {
+        pub const OpenThing: fn (name: [*:0]const u8, desc: ?*Desc, flags: u32) callconv(cc) ?plain.HTHING = undefined;
+    }, "OpenThing: parameter 0 is *const u8, the header's is *const u16\n");
+    try expectLines(struct {
+        pub const OpenThing: fn (name: [*:0]const u16, desc: ?*const Desc, flags: u64) callconv(cc) ?plain.HTHING = undefined;
+    }, "OpenThing: parameter 1 is *const THING_DESC, the header's is *THING_DESC\n" ++
+        "OpenThing: parameter 2 is u64, the header's is u32\n");
+    try expectLines(struct {
+        const Flags = packed struct(u16) { open: bool, _: u15 = 0 };
+        pub const OpenThing: fn (name: [*:0]const u16, desc: ?*Desc, flags: Flags) callconv(cc) u32 = undefined;
+    }, "OpenThing: parameter 2 is e16, the header's is u32\n" ++
+        "OpenThing: returns u32, the header's returns *HTHING\n");
+    try expectLines(struct {
+        pub const CountThings: fn (count: *i32) callconv(cc) c_int = undefined;
+        pub const PrintThing: fn (name: [*:0]const u16) callconv(cc) c_int = undefined;
+        pub const CloseThing: fn (thing: plain.HTHING) callconv(cc) void = undefined;
+        pub const THING_NONE: fn () callconv(cc) void = undefined;
+    }, "CountThings: parameter 0 is *i32, the header's is *i64\n" ++
+        "PrintThing: only one side takes further arguments\n" ++
+        "CloseThing: the headers have none\n" ++
+        "THING_NONE: the headers' is no function\n");
+    // Any convention that is not the target's C one.
+    const target = @import("builtin").target;
+    const other: std.lang.CallingConvention = switch (target.cpu.arch) {
+        .aarch64 => .{ .aarch64_vfabi = .{} },
+        .x86_64 => if (target.os.tag == .windows) .{ .x86_64_sysv = .{} } else .{ .x86_64_win = .{} },
+        else => return,
+    };
+    const Other = struct {
+        pub const ClosePart: fn (plain.HPART) callconv(other) void = undefined;
+    };
+    try std.testing.expect(std.mem.startsWith(
+        u8,
+        comptime declMismatches(FakeHeaders, Other),
+        "ClosePart: called as " ++ @tagName(other) ++ ", the header's as ",
+    ));
+}
+
+test "com abi: each seeded constant and enum defect is caught" {
+    try expectLines(struct {
+        pub const THING_NONE = 1;
+        pub const THING_ALL: u64 = 0xFFFFFFFF_FFFFFFFF;
+        pub const THING_SOME = 1;
+        pub const THING_NAME = 5;
+        pub const KIND = enum(c_int) { FLAT = 5, KindRound = 3, SQUARE = 4 };
+        pub const SHADE_MODE = enum(c_int) { DARK = 1 };
+    }, "THING_NONE: 1, the header's is 0\n" ++
+        "THING_ALL: 18446744073709551615, the header's is -1\n" ++
+        "THING_SOME: the headers have none\n" ++
+        "THING_NAME: the headers' is no whole number\n" ++
+        "KIND.FLAT: 5, the header's is 2\n" ++
+        "KIND.SQUARE: the headers have none\n" ++
+        "SHADE_MODE.DARK: 1, the header's is 4\n");
+}
+
+test "com abi: a known difference is exactly one line, and must still be one" {
+    const found = "A: 1, the header's is 2\nB: the headers have none\n";
+    const eq = std.testing.expectEqualStrings;
+    try eq("", comptime notKnown(found, &.{ "B: the headers have none", "A: 1, the header's is 2" }));
+    try eq("B: the headers have none\n", comptime notKnown(found, &.{"A: 1, the header's is 2"}));
+    // A listed name does not excuse another difference of the same name.
+    try eq(
+        "A: 1, the header's is 2\nlisted as a known difference, but no longer one: A: 1, the header's is 3\n",
+        comptime notKnown(found, &.{ "A: 1, the header's is 3", "B: the headers have none" }),
+    );
+}
+
+test "com abi: only a module's own enums are its to check" {
+    try std.testing.expect(comptime declaredIn(plain, plain.KIND));
+    try std.testing.expect(comptime !declaredIn(plain, plain.elsewhere));
+    // std's, under the type names our own os/windows.zig would give.
+    try std.testing.expect(comptime !declaredIn(std.os.windows, std.os.windows.GUID));
+    try std.testing.expect(comptime !declaredIn(std.os.windows, std.os.windows.OBJECT.ATTRIBUTES));
 }
