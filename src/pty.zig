@@ -796,9 +796,9 @@ const WindowsPty = struct {
             .program = Processes.duplicate(program, "program"),
             .host = switch (self.console) {
                 .conpty => |c| host: {
-                    const duplicate = c.functions.host orelse break :host null;
+                    const host = c.functions.host orelse break :host null;
                     var h: windows.HANDLE = undefined;
-                    const result = duplicate(c.pseudo_console, Processes.access, &h);
+                    const result = host(c.pseudo_console, Processes.access, &h);
                     if (result != windows.S_OK) {
                         log.warn("conpty: the console's host gets no foreground boost err=0x{x}", .{@as(u32, @bitCast(result))});
                         break :host null;
