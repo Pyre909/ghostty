@@ -794,9 +794,10 @@ test "a reset the console host does not see keeps win32-input-mode" {
 /// Whether clearScreen erases the whole screen, the prompt included, and
 /// sends the shell a form feed to redraw it: only at a prompt the shell can
 /// redraw. A shell that marks its prompt with `redraw=0` says it cannot
-/// (cmd.exe and PowerShell, through Ghostty's integration on Windows), and
-/// the form feed would leave its screen blank; there, as away from a
-/// prompt, the rows above the cursor are erased and the prompt row is kept.
+/// (cmd.exe through Ghostty's integration, and PowerShell with no
+/// PSReadLine), and the form feed would leave its screen blank; there, as
+/// away from a prompt, the rows above the cursor are erased and the prompt
+/// row is kept.
 fn clearErasesPrompt(t: *terminalpkg.Terminal) bool {
     return t.cursorIsAtPrompt() and t.flags.shell_redraws_prompt != .false;
 }

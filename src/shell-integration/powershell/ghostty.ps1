@@ -12,7 +12,9 @@
 #
 #   133;D;<code>  the exit status of the command accepted at the last prompt
 #   133;A         the start of the prompt (redraw=0: PowerShell does not
-#                 redraw its prompt on a resize)
+#                 redraw its prompt on a resize; on Windows, where the
+#                 console host redraws the screen then, redraw=1 while
+#                 Ctrl+L redraws it: see below)
 #   OSC 9;9/7     the working directory, when it changed: ConEmu's OSC 9;9
 #                 on Windows, a kitty-shell-cwd OSC 7 elsewhere
 #   133;B         the end of the prompt, with PSReadLine
@@ -361,10 +363,35 @@ if ($Host.Name -ne 'ConsoleHost' -or
         $pre += "$e]133;D;$status$bel"
       }
 
+      # Remove-Module PSReadLine takes its PSConsoleHostReadLine away, and
+      # the console host reads the next line itself; ours goes too.
+      if ($s.ReadLine -and -not (Get-Module PSReadLine)) {
+        Remove-Item Function:\PSConsoleHostReadLine -ErrorAction Ignore
+        $s.ReadLine = $null
+        $h = Get-History -Count 1
+        if ($h) { $s.HistoryId = $h.Id }
+      }
+
+      # On Windows redraw= only says what the terminal's Clear does
+      # (`clearErasesPrompt` in src/termio/Termio.zig). With 0 the prompt's
+      # row moves to the top, and the PSReadLine of Windows PowerShell goes
+      # on drawing the input at the row it was on. With 1 Clear erases the
+      # prompt too and sends Ctrl+L, for PSReadLine's ClearScreen to draw
+      # the prompt and the input again: so only while Ctrl+L is that.
+      $redraw = 0
+      if ($s.Windows -and $s.ReadLine) {
+        foreach ($k in [Microsoft.PowerShell.PSConsoleReadLine]::GetKeyHandlers($true, $false)) {
+          if ($k.Key -ceq 'Ctrl+l') {
+            $redraw = [int]($k.Function -eq 'ClearScreen')
+            break
+          }
+        }
+      }
+
       # 133;A moves the cursor to a fresh line in the terminal, which
       # ConPTY on Windows would not know about. It never has to: PowerShell
       # ends an unfinished line before it runs the prompt.
-      $pre += "$e]133;A;redraw=0$bel"
+      $pre += "$e]133;A;redraw=$redraw$bel"
 
       $loc = $ExecutionContext.SessionState.Path.CurrentLocation
       $fs = $loc.Provider.Name -eq 'FileSystem'
@@ -404,14 +431,6 @@ if ($Host.Name -ne 'ConsoleHost' -or
 
     $end = "$e]133;I$bel"
     try {
-      # Remove-Module PSReadLine takes its PSConsoleHostReadLine away, and
-      # the console host reads the next line itself; ours goes too.
-      if ($s.ReadLine -and -not (Get-Module PSReadLine)) {
-        Remove-Item Function:\PSConsoleHostReadLine -ErrorAction Ignore
-        $s.ReadLine = $null
-        $h = Get-History -Count 1
-        if ($h) { $s.HistoryId = $h.Id }
-      }
       if ($s.ReadLine) {
         $end = "$e]133;B$bel"
         $opt = Get-PSReadLineOption
