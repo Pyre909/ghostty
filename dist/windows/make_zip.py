@@ -24,6 +24,9 @@ while the feed's signing key changes: the build believes a feed either
 signs. A build without it never installs an update, only offers its
 release page.
 
+Build where tic is, on macOS or Linux. Windows has none, so a build made
+there lacks the compiled terminfo entry, and the zip is refused.
+
 The zips are reproducible: their entries are sorted, they hold no directory
 entries and no owners, and every entry has one time, SOURCE_DATE_EPOCH or
 else the time of the HEAD commit. Two runs on the same build with the same
@@ -125,6 +128,8 @@ SHARE = frozenset(
         "ghostty/themes",
         "icons/hicolor",
         "nvim/site",
+        "terminfo/67",
+        "terminfo/78",
         "terminfo/ghostty.terminfo",
         "vim/vimfiles",
         "zsh/site-functions",
@@ -132,7 +137,11 @@ SHARE = frozenset(
 )
 
 # Files and non-empty directories in share that Ghostty needs at run time.
-SHARE_FILES = ("share/terminfo/ghostty.terminfo",)
+SHARE_FILES = (
+    "share/terminfo/67/ghostty",
+    "share/terminfo/78/xterm-ghostty",
+    "share/terminfo/ghostty.terminfo",
+)
 SHARE_DIRS = ("share/ghostty/shell-integration", "share/ghostty/themes")
 
 # https://semver.org's regular expression. The version also names the

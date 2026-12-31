@@ -948,10 +948,14 @@ class TestTree(unittest.TestCase):
             else:
                 content = "x"
             write(top / "bin" / name, content)
+        write(top / "share/terminfo/67/ghostty", b"\x1e\x02")
+        write(top / "share/terminfo/78/xterm-ghostty", b"\x1e\x02")
         write(top / "share/terminfo/ghostty.terminfo", "ghostty|Ghostty,\n")
         write(top / "share/ghostty/shell-integration/bash/ghostty.bash", "#\n")
         write(top / "share/ghostty/themes/Dark", "#\n")
         for d in mz.SHARE - {
+            "terminfo/67",
+            "terminfo/78",
             "terminfo/ghostty.terminfo",
             "ghostty/shell-integration",
             "ghostty/themes",
@@ -1027,6 +1031,10 @@ class TestTree(unittest.TestCase):
         def terminfo(t: Path) -> None:
             (t / "share/terminfo/ghostty.terminfo").unlink()
 
+        def compiled(t: Path) -> None:
+            f = t / "share/terminfo/78/xterm-ghostty"
+            f.rename(f.with_name("ghostty"))
+
         def man(t: Path) -> None:
             write(t / "share/man/man1/ghostty.1", "x")
 
@@ -1070,6 +1078,7 @@ class TestTree(unittest.TestCase):
             (cut_manifest, "bin/ghostty.exe's manifest is not dist/windows/ghostty"),
             (empty, "share/ghostty/themes is missing or empty"),
             (terminfo, "share/terminfo/ghostty.terminfo is missing"),
+            (compiled, "share/terminfo/78/xterm-ghostty is missing"),
             (man, "share/man/man1 is not expected"),
             (doc, "share/ghostty/doc is not expected"),
             (stray_share, "share/README is not expected"),

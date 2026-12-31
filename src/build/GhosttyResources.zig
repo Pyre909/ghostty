@@ -40,6 +40,7 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     // Terminfo
     terminfo: {
         const os_tag = cfg.target.result.os.tag;
+        const host_tag = b.graph.host.result.os.tag;
         const terminfo_share_dir = if (os_tag == .freebsd)
             "site-terminfo"
         else
@@ -63,13 +64,14 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
             try steps.append(b.allocator, &source_install.step);
         }
 
-        // Windows doesn't have the binaries below.
-        if (os_tag == .windows) break :terminfo;
+        // Windows doesn't have the binaries below. A build for Windows made
+        // on another system does.
+        if (os_tag == .windows and host_tag == .windows) break :terminfo;
 
         // Convert to termcap source format if thats helpful to people and
         // install it. The resulting value here is the termcap source in case
         // that is used for other commands.
-        if (cfg.emit_termcap) {
+        if (cfg.emit_termcap and os_tag != .windows) {
             const run_step = RunStep.create(b, "infotocap");
             run_step.addArg("infotocap");
             run_step.addFileArg(source);
@@ -95,6 +97,25 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 
             run_step.addFileArg(source);
             _ = run_step.captureStdErr(.{}); // so we don't see stderr
+
+            // Git for Windows' and MSYS2's programs (less, vim, readline)
+            // look an entry up in a folder named by the code of its first
+            // letter, in hex. That is what tic makes on macOS, where file
+            // names ignore case too; elsewhere it uses the letter.
+            if (os_tag == .windows) {
+                const entry = path.path(b, if (host_tag == .macos)
+                    "78/xterm-ghostty"
+                else
+                    "x/xterm-ghostty");
+                for ([_][]const u8{
+                    "share/terminfo/67/ghostty",
+                    "share/terminfo/78/xterm-ghostty",
+                }) |dest| try steps.append(
+                    b.allocator,
+                    &b.addInstallFile(entry, dest).step,
+                );
+                break :terminfo;
+            }
 
             const install_step = b.addInstallDirectory(.{
                 .source_dir = path,
