@@ -21,7 +21,8 @@ const apprt = @import("../apprt.zig");
 const internal_os = @import("../os/main.zig");
 const windows = internal_os.windows;
 const configpkg = @import("../config.zig");
-const ProcessInfo = @import("../pty.zig").ProcessInfo;
+const ptypkg = @import("../pty.zig");
+const ProcessInfo = ptypkg.ProcessInfo;
 const compat_file = @import("../lib/compat/file.zig");
 
 const log = std.log.scoped(.io_exec);
@@ -865,6 +866,12 @@ pub fn focusGained(self: *Termio, td: *ThreadData, focused: bool) !void {
 
     // We always notify our backend of focus changes.
     try self.backend.focusGained(td, focused);
+}
+
+/// Called when the terminal's top-level window is `owner` from now on.
+/// Only Windows' app says so.
+pub fn setOwner(self: *Termio, owner: ptypkg.Owner) void {
+    self.backend.setOwner(owner);
 }
 
 /// Process output from the pty. This is the manual API that users can
