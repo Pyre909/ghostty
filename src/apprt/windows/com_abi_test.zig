@@ -101,9 +101,12 @@ test "win32: plain structs match the Windows headers" {
         "WTSINFOEXW_HEAD (WTSINFOEXW_HEAD): the header has no WTSINFOEXW_HEAD",
         // Nine numbers in a row.
         "BITMAPV5HEADER (BITMAPV5HEADER): field bV5Endpoints is [9]i32, the header's is ICEXYZTRIPLE",
-        // A tooltip's text is only read when the tool is added.
+        // Windows only reads the text (TTM_ADDTOOLW, TTM_UPDATETIPTEXTW):
+        // nothing here asks for it back (TTM_GETTEXTW).
         "TOOLINFOW (TOOLINFOW): field lpszText is *const u16, the header's is *u16",
-        // std's, whose names for the unions are the ones of plain C.
+        // Upstream's own, in os/windows.zig. It names the union and the
+        // struct in it with the SDK's DUMMYUNIONNAME and DUMMYSTRUCTNAME
+        // macros, which the headers leave empty.
         "OVERLAPPED (OVERLAPPED): field DUMMYUNIONNAME.DUMMYSTRUCTNAME is not a member of the header's anonymous union",
     });
 }
@@ -149,7 +152,9 @@ test "win32: the shared plain declarations match the Windows headers" {
 test "win32: the shared plain structs match the Windows headers" {
     if (comptime !builtin.target.isMinGW()) return error.SkipZigTest;
     com_abi.expectStructs(@import("../../os/windows.zig"), &.{
-        // std's, whose names for the unions are the ones of plain C.
+        // Upstream's own, in os/windows.zig. It names the union and the
+        // struct in it with the SDK's DUMMYUNIONNAME and DUMMYSTRUCTNAME
+        // macros, which the headers leave empty.
         "OVERLAPPED (OVERLAPPED): field DUMMYUNIONNAME.DUMMYSTRUCTNAME is not a member of the header's anonymous union",
         // The name without a letter is the ANSI one in the headers.
         "STARTUPINFOEX (STARTUPINFOEX): field StartupInfo is STARTUPINFOW, the header's is STARTUPINFOA",

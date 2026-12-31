@@ -38,7 +38,6 @@ const windows_com_headers: []const translate_c.Options.IncludeFile = &.{
     .{ .path = "processsnapshot.h" },
     .{ .path = "roapi.h" },
     .{ .path = "winstring.h" },
-    .{ .path = "dbghelp.h" },
 };
 
 const Key = struct {
@@ -137,7 +136,7 @@ pub fn add(b: *std.Build, dep: CDeps, module: *std.Build.Module, config: *const 
                         .@"ghostty-h" => &.{.{ .path = "ghostty.h" }},
                         // Verify our libghostty-vt header.
                         .@"ghostty-vt-h" => &.{.{ .path = "ghostty/vt.h" }},
-                        // Verify our COM declarations.
+                        // Verify our hand-written Windows declarations.
                         .@"windows-com-h" => windows_com_headers,
                     },
                 },
