@@ -4794,8 +4794,10 @@ pub const App = struct {
             .app => return false,
             .surface => |v| v,
         };
-        // It keeps its place and size (`Window.quick`).
-        if (from.rt_surface.window.quick) return false;
+        // It keeps its place and size (`Window.quick`). One its console's
+        // program hid would show for it.
+        const window = from.rt_surface.window;
+        if (window.quick or window.console_hidden) return false;
         self.requests.append(self.core_app.alloc, .{ .maximize = from }) catch |err| {
             log.warn("cannot record toggling maximized err={}", .{err});
             return false;
@@ -5051,13 +5053,15 @@ pub const App = struct {
     /// since the terminals are laid out again, and made then
     /// (`Window.resetSize`). `false` when the window has no size to go
     /// back to, or covers its monitor (`Window.defaultSize`), as macOS
-    /// does nothing then.
+    /// does nothing then, or when its console's program hid it: a window
+    /// is maximized or restored by being shown so.
     fn requestResetWindowSize(self: *App, target: apprt.Target) bool {
         const from = switch (target) {
             .app => return false,
             .surface => |v| v,
         };
-        if (from.rt_surface.window.defaultSize() == null) return false;
+        const window = from.rt_surface.window;
+        if (window.console_hidden or window.defaultSize() == null) return false;
         self.requests.append(self.core_app.alloc, .{ .reset_window_size = from }) catch |err| {
             log.warn("cannot record resetting the window size err={}", .{err});
             return false;
@@ -47096,6 +47100,43 @@ fn testConsoleWindow() !void {
     try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
     try std.testing.expect(shown(window.hwnd));
     try std.testing.expect(win32.IsZoomed(window.hwnd).toBool());
+    _ = win32.ShowWindow(window.hwnd, win32.SW_RESTORE);
+
+    // Hidden, it is not maximized, nor its size reset, which would show
+    // it. Shown, it is.
+    {
+        const target: apprt.Target = .{ .surface = &pane.core_surface };
+        const maximize = app.config.maximize;
+        defer app.config.maximize = maximize;
+        app.config.maximize = true;
+        try std.testing.expect(window.defaultSize() != null);
+        try console.show(watch, window, win32.SW_HIDE);
+        try std.testing.expect(!try app.performAction(target, .toggle_maximize, {}));
+        try std.testing.expect(!try app.performAction(target, .reset_window_size, {}));
+        try std.testing.expectEqual(0, app.requests.items.len);
+        try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+        try std.testing.expect(try app.performAction(target, .toggle_maximize, {}));
+        try std.testing.expect(try app.performAction(target, .reset_window_size, {}));
+        try std.testing.expectEqual(2, app.requests.items.len);
+        app.requests.clearRetainingCapacity();
+    }
+
+    // Shown by something else, its size kept or not, it is a shown window
+    // like any other: its terminal draws, and its program can hide it.
+    for ([_]bool{ false, true }) |sized| {
+        try console.show(watch, window, win32.SW_HIDE);
+        try std.testing.expect(window.console_hidden);
+        Seen.visible = null;
+        if (sized) {
+            window.toggleMaximize();
+        } else {
+            _ = win32.SetWindowPos(window.hwnd, null, 0, 0, 0, 0, win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE | win32.SWP_SHOWWINDOW);
+        }
+        try std.testing.expect(shown(window.hwnd));
+        try std.testing.expect(!window.console_hidden);
+        try std.testing.expectEqual(true, Seen.visible);
+        try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+    }
     _ = win32.ShowWindow(window.hwnd, win32.SW_RESTORE);
 
     // Minimized by the user, which hides the console's with it, as

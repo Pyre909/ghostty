@@ -2882,7 +2882,17 @@ fn handleMessage(
         // WM_MOVE come from it.
         win32.WM_WINDOWPOSCHANGED => {
             const pos: *const win32.WINDOWPOS = @ptrFromInt(@as(usize, @bitCast(lparam)));
-            if (pos.flags & win32.SWP_SHOWWINDOW != 0) self.onScreen();
+            if (pos.flags & win32.SWP_SHOWWINDOW != 0) {
+                // Hidden by its console's program, and shown by something
+                // other than `reveal`, as a maximized window leaving
+                // fullscreen is: it is hidden no more, whoever asked, and
+                // its terminals have to know.
+                if (self.console_hidden) {
+                    self.console_hidden = false;
+                    self.reportOcclusion();
+                }
+                self.onScreen();
+            }
         },
 
         // Sent to the top-level window, not to the terminal with the focus.
