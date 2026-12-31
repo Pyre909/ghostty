@@ -19995,8 +19995,6 @@ test "win32: a prompt's body follows its window's mode" {
     defer ClipboardDialog.test_run = null;
 
     const seen = struct {
-        extern "user32" fn GetClassNameW(win32.HWND, [*]u16, c_int) callconv(.winapi) c_int;
-
         var frame: *Window = undefined;
         var failed: ?anyerror = null;
         /// Whether a check box with no visual style was seen.
@@ -20073,7 +20071,7 @@ test "win32: a prompt's body follows its window's mode" {
             while (next) |control| : (next = win32.GetWindow(control, win32.GW_HWNDNEXT)) {
                 var name: [32]u16 = undefined;
                 var utf8: [64]u8 = undefined;
-                const len: usize = @intCast(GetClassNameW(control, &name, name.len));
+                const len: usize = @intCast(win32.GetClassNameW(control, &name, name.len));
                 const class = utf8[0..try std.unicode.utf16LeToUtf8(&utf8, name[0..len])];
                 errdefer std.debug.print("a control of class {s}, dark {}\n", .{ class, dark });
                 const style = win32.GetWindowLongPtrW(control, win32.GWL_STYLE);
