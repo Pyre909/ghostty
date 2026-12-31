@@ -127,15 +127,6 @@ test "win32: the shared plain declarations match the Windows headers" {
         // The console package's own conpty.h.
         "PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES: the headers have none",
         "PSEUDOCONSOLE_GLYPH_WIDTH_WCSWIDTH: the headers have none",
-        // The headers begin these with ComputerName, without a `_`.
-        "COMPUTER_NAME_FORMAT.NetBIOS: the headers have none",
-        "COMPUTER_NAME_FORMAT.DnsHostname: the headers have none",
-        "COMPUTER_NAME_FORMAT.DnsDomain: the headers have none",
-        "COMPUTER_NAME_FORMAT.DnsFullyQualified: the headers have none",
-        "COMPUTER_NAME_FORMAT.PhysicalNetBIOS: the headers have none",
-        "COMPUTER_NAME_FORMAT.PhysicalDnsHostname: the headers have none",
-        "COMPUTER_NAME_FORMAT.PhysicalDnsDomain: the headers have none",
-        "COMPUTER_NAME_FORMAT.PhysicalDnsFullyQualified: the headers have none",
     });
     com_abi.expectDecls(windows.exp.kernel32, &.{
         // As in win32.zig.

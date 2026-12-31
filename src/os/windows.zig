@@ -250,14 +250,14 @@ pub const FILE_INFO_BY_HANDLE_CLASS = enum(c_int) {
 
 /// https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ne-sysinfoapi-computer_name_format
 pub const COMPUTER_NAME_FORMAT = enum(c_int) {
-    NetBIOS = 0,
-    DnsHostname = 1,
-    DnsDomain = 2,
-    DnsFullyQualified = 3,
-    PhysicalNetBIOS = 4,
-    PhysicalDnsHostname = 5,
-    PhysicalDnsDomain = 6,
-    PhysicalDnsFullyQualified = 7,
+    ComputerNameNetBIOS = 0,
+    ComputerNameDnsHostname = 1,
+    ComputerNameDnsDomain = 2,
+    ComputerNameDnsFullyQualified = 3,
+    ComputerNamePhysicalNetBIOS = 4,
+    ComputerNamePhysicalDnsHostname = 5,
+    ComputerNamePhysicalDnsDomain = 6,
+    ComputerNamePhysicalDnsFullyQualified = 7,
 };
 
 // Exported functions by library

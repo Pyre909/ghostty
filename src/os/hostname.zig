@@ -29,7 +29,7 @@ pub fn isLocal(hostname: []const u8) LocalHostnameValidationError!bool {
                     netbios_buf[0..netbios_len]
                 else
                     null,
-                if (windows.exp.kernel32.GetComputerNameExA(.DnsHostname, &dns_buf, &dns_len) != windows.FALSE)
+                if (windows.exp.kernel32.GetComputerNameExA(.ComputerNameDnsHostname, &dns_buf, &dns_len) != windows.FALSE)
                     dns_buf[0..dns_len]
                 else
                     null,
@@ -110,7 +110,7 @@ test "isLocal ignores case and takes the DNS host name on windows" {
     try std.testing.expect(try isLocal(lower));
 
     nSize = buf.len;
-    if (windows.exp.kernel32.GetComputerNameExA(.DnsHostname, &buf, &nSize) == windows.FALSE)
+    if (windows.exp.kernel32.GetComputerNameExA(.ComputerNameDnsHostname, &buf, &nSize) == windows.FALSE)
         return error.GetComputerNameFailed;
     try std.testing.expect(try isLocal(buf[0..nSize]));
     const upper = std.ascii.upperString(buf[0..nSize], buf[0..nSize]);
