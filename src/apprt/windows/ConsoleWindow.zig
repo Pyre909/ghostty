@@ -140,13 +140,17 @@ pub fn sync(app: *App) void {
         if (!self.changed or surface.closing) continue;
         self.changed = false;
         const hwnd = self.hwnd orelse continue;
-        // At its end the console's window goes, hidden first, which the
-        // program did not ask for.
-        if (ended(surface) or !win32.IsWindow(hwnd).toBool()) continue;
-        if (win32.IsWindowVisible(hwnd).toBool())
-            surface.window.showForConsole()
-        else
+        if (!win32.IsWindow(hwnd).toBool()) continue;
+        if (win32.IsWindowVisible(hwnd).toBool()) {
+            // Whichever program did it: another can go on in the console
+            // once the one it was handed off with has ended.
+            surface.window.showForConsole();
+        } else if (!ended(surface)) {
+            // At its end the console's window goes, hidden first, which no
+            // program asked for. So a hide by another program, after the
+            // first has ended, is not followed: the window stays.
             surface.window.hideForConsole();
+        }
     }
     // A hidden window that has come to hold more than the console, or
     // whose program ended with the terminal kept, shows.

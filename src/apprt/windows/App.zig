@@ -47471,9 +47471,10 @@ fn testConsoleWindowEnd() !void {
     pane.core_surface.child_exited = false;
     pane.core_state = .none;
 
-    // The host hides the console's window as the console ends, which the
-    // program did not do.
+    // Hidden while the program runs, for the next step.
     try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+    try console.show(watch, window, win32.SW_HIDE);
+    try std.testing.expect(!shown(window.hwnd));
     var line = std.unicode.utf8ToUtf16LeStringLiteral("cmd.exe /d /c exit 3").*;
     var si: internal_os.windows.STARTUPINFOW = std.mem.zeroes(internal_os.windows.STARTUPINFOW);
     si.cb = @sizeOf(internal_os.windows.STARTUPINFOW);
@@ -47485,6 +47486,17 @@ fn testConsoleWindowEnd() !void {
     pane.processes.?.deinit();
     pane.processes = null;
     pane.consoleProcesses(.{ .program = pi.hProcess, .host = null });
+
+    // It has ended, and another program goes on in its console, which
+    // shows the window.
+    ConsoleWindow.sync(&app);
+    try std.testing.expect(!shown(window.hwnd));
+    try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+    try std.testing.expect(shown(window.hwnd));
+    try std.testing.expect(!window.console_hidden);
+
+    // The host hides the console's window as the console ends, which no
+    // program did.
     try console.show(watch, window, win32.SW_HIDE);
     try std.testing.expect(shown(window.hwnd));
     try std.testing.expect(!window.console_hidden);
