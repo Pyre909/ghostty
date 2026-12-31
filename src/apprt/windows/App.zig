@@ -28375,7 +28375,7 @@ const TestAbout = struct {
     var title_len: usize = 0;
     var content: [256]u16 = undefined;
     var content_len: usize = 0;
-    var callback: ?About.Callback = null;
+    var callback: ?About.PFTASKDIALOGCALLBACK = null;
     /// What the fake dialog answers.
     var result: win32.HRESULT = win32.S_OK;
 
@@ -28969,7 +28969,7 @@ const TestOffer = struct {
     var default: c_int = 0;
     var content: [512]u16 = undefined;
     var content_len: usize = 0;
-    var callback: ?About.Callback = null;
+    var callback: ?About.PFTASKDIALOGCALLBACK = null;
     var data: isize = 0;
     /// The button the fake dialog answers.
     var choose: c_int = win32.IDCANCEL;

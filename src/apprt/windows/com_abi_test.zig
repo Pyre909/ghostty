@@ -3,8 +3,9 @@
 //! the font backend's are checked by their own api.zig.
 //!
 //! Every public interface and extern struct of the files below is checked,
-//! and every public function, whole-number constant and enum of win32.zig,
-//! os/windows.zig, d2d1.zig and About.zig, so one added later is too. The
+//! and every public function, function pointer type, whole-number constant
+//! and enum of win32.zig, os/windows.zig, d2d1.zig and About.zig, so one
+//! added later is too. The
 //! lists are of lines the check prints: each is a difference that is meant.
 //! What is left out, and why:
 //!
@@ -50,6 +51,9 @@ test "win32: plain declarations match the Windows headers" {
         "ASSOCSTR_PROGID: the headers have none",
         "PathFindExtensionW: the headers have none",
         "SHGetKnownFolderPath: the headers have none",
+        // Newer than the headers Zig ships.
+        "IsWindowArrangedFn: the headers have none",
+        "SetAdditionalForegroundBoostProcessesFn: the headers have none",
         // Names of ours: Windows documents these values without one.
         "SC_MASK: the headers have none",
         "TOUNICODE_NO_STATE_CHANGE: the headers have none",

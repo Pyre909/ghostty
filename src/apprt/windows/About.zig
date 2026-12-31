@@ -264,7 +264,8 @@ pub const TDF_RTL_LAYOUT: c_int = 0x2000;
 const TDCBF_OK_BUTTON: c_int = 0x0001;
 pub const TDN_HYPERLINK_CLICKED: UINT = 3;
 
-pub const Callback = *const fn (?HWND, UINT, win32.WPARAM, win32.LPARAM, isize) callconv(.winapi) HRESULT;
+/// https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nc-commctrl-pftaskdialogcallback
+pub const PFTASKDIALOGCALLBACK = *const fn (?HWND, UINT, win32.WPARAM, win32.LPARAM, isize) callconv(.winapi) HRESULT;
 
 /// commctrl.h declares it between pshpack1.h and poppack.h, so it is
 /// packed: each field at byte alignment.
@@ -292,7 +293,7 @@ pub const TASKDIALOGCONFIG = extern struct {
     pszCollapsedControlText: ?LPCWSTR align(1) = null,
     footer_icon: extern union { pszFooterIcon: ?LPCWSTR align(1) } align(1) = .{ .pszFooterIcon = null },
     pszFooter: ?LPCWSTR align(1) = null,
-    pfCallback: ?Callback align(1) = null,
+    pfCallback: ?PFTASKDIALOGCALLBACK align(1) = null,
     lpCallbackData: isize align(1) = 0,
     cxWidth: UINT align(1) = 0,
 };

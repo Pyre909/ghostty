@@ -36,9 +36,13 @@
 //! A plain function is compared as a typed slot is, its first parameter
 //! included, and must be called the same way. A whole-number constant must
 //! have the value the headers give its name, and an enum's fields the
-//! values of the header's names for them.
+//! values of the header's names for them. The type of a function pointer is
+//! compared as the function is: one that ends in `Fn` with the function
+//! named before that, and any other with the header's type of its name.
 //!
-//! What it cannot see: two parameters of the same shape swapped, interface
+//! What it cannot see: two parameters of the same shape swapped, the
+//! signature of a function pointer whose type has no public name (a
+//! parameter or a field is compared as a pointer to some function), interface
 //! ids, constants of other types (a string, a handle made of a number),
 //! declarations private to their file, and mistakes in the headers
 //! themselves.
@@ -138,9 +142,10 @@ pub fn expectDecls(comptime M: type, comptime known: []const []const u8) void {
 
 /// Every way the plain public declarations of `M` differ from the
 /// translated headers `c`, one per line, or an empty string: its functions
-/// with a calling convention other than Zig's own, its whole-number
-/// constants, and the enums declared in it. A name the headers do not
-/// declare is a line too. Interfaces and structs are `entriesOf`'s.
+/// with a calling convention other than Zig's own, the types of pointers to
+/// such functions, its whole-number constants, and the enums declared in it.
+/// A name the headers do not declare is a line too. Interfaces and structs
+/// are `entriesOf`'s.
 pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
     @setEvalBranchQuota(10_000_000);
     comptime var out: []const u8 = "";
@@ -150,9 +155,9 @@ pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
         if (!@typeInfo(@TypeOf(&@field(M, name))).pointer.attrs.@"const") continue;
         const value = @field(M, name);
         switch (@typeInfo(@TypeOf(value))) {
-            .@"fn" => |f| if (f.attrs.@"callconv" != .auto and f.attrs.@"callconv" != .@"inline") {
+            .@"fn" => |f| if (foreign(f)) {
                 checked += 1;
-                out = out ++ checkFunction(c, name, f);
+                out = out ++ checkFunction(c, name, name, f);
             },
             .int, .comptime_int => {
                 checked += 1;
@@ -161,6 +166,12 @@ pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
             .type => if (@typeInfo(value) == .@"enum" and declaredIn(M, value)) {
                 checked += 1;
                 out = out ++ checkEnum(c, name, value);
+            } else if (fnOf(value)) |f| if (foreign(f)) {
+                checked += 1;
+                // Ours for a function looked up at run time, or the headers'
+                // own for one that Windows calls (WNDPROC).
+                const theirs = if (std.mem.endsWith(u8, name, "Fn")) name[0 .. name.len - 2] else name;
+                out = out ++ checkFunction(c, name, theirs, f);
             },
             else => {},
         }
@@ -184,19 +195,41 @@ fn declaredIn(comptime M: type, comptime T: type) bool {
     return !(@hasDecl(theirs, rest) and @TypeOf(@field(theirs, rest)) == type and @field(theirs, rest) == T);
 }
 
-fn checkFunction(comptime c: type, comptime name: []const u8, comptime zf: std.lang.Type.Fn) []const u8 {
-    if (!@hasDecl(c, name)) return name ++ ": the headers have none\n";
+/// Whether a function is called as another language's, not as Zig's own.
+fn foreign(comptime f: std.lang.Type.Fn) bool {
+    return f.attrs.@"callconv" != .auto and f.attrs.@"callconv" != .@"inline";
+}
+
+/// The function that `T` is, or that a pointer of that type points at.
+fn fnOf(comptime T: type) ?std.lang.Type.Fn {
+    return switch (@typeInfo(T)) {
+        .@"fn" => |f| f,
+        .optional => |o| fnOf(o.child),
+        .pointer => |p| if (@typeInfo(p.child) == .@"fn") @typeInfo(p.child).@"fn" else null,
+        else => null,
+    };
+}
+
+/// `label` is the Zig side's name for the lines, `name` the headers', of a
+/// function or of a type of pointers to one.
+fn checkFunction(
+    comptime c: type,
+    comptime label: []const u8,
+    comptime name: []const u8,
+    comptime zf: std.lang.Type.Fn,
+) []const u8 {
+    if (!@hasDecl(c, name)) return label ++ ": the headers have none\n";
     const C = @TypeOf(@field(c, name));
-    if (@typeInfo(C) != .@"fn") return name ++ ": the headers' is no function\n";
-    const cf = @typeInfo(C).@"fn";
+    const cf = fnOf(if (C == type) @field(c, name) else C) orelse
+        return label ++ ": the headers' is no function\n";
     const z_conv = @tagName(zf.attrs.@"callconv");
     const c_conv = @tagName(cf.attrs.@"callconv");
     comptime var out: []const u8 = "";
     if (!std.mem.eql(u8, z_conv, c_conv))
-        out = out ++ name ++ ": called as " ++ z_conv ++ ", the header's as " ++ c_conv ++ "\n";
+        out = out ++ label ++ ": called as " ++ z_conv ++ ", the header's as " ++ c_conv ++ "\n";
     if (zf.attrs.varargs != cf.attrs.varargs)
-        out = out ++ name ++ ": only one side takes further arguments\n";
-    return out ++ checkFn(c, "", name, zf, cf, false);
+        out = out ++ label ++ ": only one side takes further arguments\n";
+    return out ++ checkFn(c, "", label, zf, cf, false);
 }
 
 /// `label` is the Zig side's name for the line, `name` the headers'.
@@ -712,6 +745,7 @@ const FakeHeaders = struct {
     pub const CountThings: fn (count: [*c]union__LARGE_INTEGER) callconv(cc) c_int = undefined;
     pub const ClosePart: fn (part: HPART) callconv(cc) void = undefined;
     pub const PrintThing: fn (name: [*c]const u16, ...) callconv(cc) c_int = undefined;
+    pub const THINGPROC = ?*const fn (other: [*c]IOther, code: c_uint) callconv(cc) c_int;
     pub const THING_NONE = @as(c_int, 0);
     pub const THING_ALL = -@as(c_int, 1);
     pub const THING_NAME = "thing";
@@ -848,6 +882,8 @@ const plain = struct {
     pub const CountThings: fn (count: *i64) callconv(cc) Mode = undefined;
     pub const ClosePart: fn (part: HPART) callconv(cc) void = undefined;
     pub const PrintThing: fn (name: [*:0]const u16, ...) callconv(cc) i32 = undefined;
+    pub const OpenThingFn = *const fn (name: [*:0]const u16, desc: ?*zig_side.THING_DESC, flags: Flags) callconv(cc) ?HTHING;
+    pub const THINGPROC = *const fn (other: *zig_side.IOther, code: u32) callconv(cc) i32;
     pub const THING_NONE = 0;
     pub const THING_ALL: u32 = 0xFFFFFFFF;
     pub const KIND = enum(c_int) { FLAT = 2, KindRound = 3, _ };
@@ -860,6 +896,7 @@ const plain = struct {
     // None of these is the headers' to know.
     pub const elsewhere = Mode;
     pub const title = "thing";
+    pub const Helper = *const fn (n: usize) usize;
     pub var opened: u32 = 0;
     pub fn helper(n: usize) usize {
         return n;
@@ -1064,6 +1101,22 @@ test "com abi: each seeded function defect is caught" {
         comptime declMismatches(FakeHeaders, Other),
         "ClosePart: called as " ++ @tagName(other) ++ ", the header's as ",
     ));
+}
+
+test "com abi: each seeded defect of a function pointer's type is caught" {
+    try expectLines(struct {
+        pub const OpenThingFn = *const fn (name: [*:0]const u16, desc: ?*zig_side.THING_DESC, flags: u64) callconv(cc) ?plain.HTHING;
+        pub const CloseThingFn = *const fn (thing: plain.HTHING) callconv(cc) void;
+        pub const THINGPROC = ?*const fn (other: *zig_side.IOther, code: u64) callconv(cc) i32;
+        pub const THINGPROCFn = *const fn (other: *zig_side.IWrong, code: u32) callconv(cc) i32;
+        pub const THING_NAME = *const fn () callconv(cc) void;
+        pub const THING_DESC = *const fn () callconv(cc) void;
+    }, "OpenThingFn: parameter 2 is u64, the header's is u32\n" ++
+        "CloseThingFn: the headers have none\n" ++
+        "THINGPROC: parameter 1 is u64, the header's is u32\n" ++
+        "THINGPROCFn: parameter 0 is *IWrong, the header's is *IOther\n" ++
+        "THING_NAME: the headers' is no function\n" ++
+        "THING_DESC: the headers' is no function\n");
 }
 
 test "com abi: each seeded constant and enum defect is caught" {
