@@ -641,6 +641,9 @@ const WindowsPty = struct {
     /// its console host: a u16 code, then the message's own data.
     /// Ref: https://github.com/microsoft/terminal/blob/d61c5f920adbc27ae2ee41bd02dd4d5f846818ed/src/host/PtySignalInputThread.hpp#L39-L51
     ///
+    /// Show the console's window or hide it (PtySignal::ShowHideWindow): a
+    /// u16, not 0 to show it (ShowHideData).
+    const signal_show: u16 = 1;
     /// Clear the screen (PtySignal::ClearBuffer): a u16, not 0 to keep
     /// the cursor's row (ClearBufferData). The hosts of Windows Terminal
     /// 1.22 before 1.22.12111 and 1.23 before 1.23.12102 read no data
@@ -1041,6 +1044,21 @@ const WindowsPty = struct {
             .ended => return,
         };
         if (!told(result)) log.warn("conpty: the console's window has no owner err=0x{x}", .{@as(u32, @bitCast(result))});
+    }
+
+    /// Tell the host of a handed-off console that the console shows, once
+    /// it is opened. The host makes the console's window (`setOwner`)
+    /// hidden, and shows it only when told: until then a program that
+    /// hides it changes nothing, and nobody could tell that it wants to
+    /// run unseen. The host keeps this until the program is connected, so
+    /// it may come before.
+    /// Ref: https://github.com/microsoft/terminal/blob/v1.25.3551.0/src/host/PtySignalInputThread.cpp
+    pub fn showConsole(self: *Pty) void {
+        const result = switch (self.console) {
+            .handoff => |h| h.send(&.{ signal_show, 1 }),
+            .conpty, .ended => return,
+        };
+        if (!told(result)) log.warn("conpty: the console's window stays hidden err=0x{x}", .{@as(u32, @bitCast(result))});
     }
 
     /// Let the console's host end with the last program in it, called once
@@ -1624,6 +1642,10 @@ test "WindowsPty: a handed-off console resizes and ends through its handles" {
     });
     var pty = opened.pty;
     defer _ = k32.CloseHandle(opened.host_in);
+
+    // The console's window shows: the host's message for it, not 0.
+    pty.showConsole();
+    try testing.expectEqual([2]u16{ 1, 1 }, try testSignalMessage(2, ends[0][0]));
 
     // A resize is the host's resize message on the signal pipe.
     const size: winsize = .{ .ws_row = 31, .ws_col = 101, .ws_xpixel = 0, .ws_ypixel = 0 };
