@@ -1559,8 +1559,8 @@ test "WindowsPty: a program that grants no such handle gets no boost" {
     startup.cb = @sizeOf(windows.STARTUPINFOW);
     var command = std.unicode.utf8ToUtf16LeStringLiteral("cmd.exe").*;
     var pi: windows.PROCESS_INFORMATION = undefined;
-    // CREATE_SUSPENDED: it never runs.
-    try testing.expect(k32.CreateProcessW(null, &command, &attributes, null, windows.FALSE, 0x00000004, null, null, &startup, &pi) != windows.FALSE);
+    // Never resumed.
+    try testing.expect(k32.CreateProcessW(null, &command, &attributes, null, windows.FALSE, windows.CREATE_SUSPENDED, null, null, &startup, &pi) != windows.FALSE);
     defer _ = k32.CloseHandle(pi.hProcess);
     defer _ = k32.TerminateProcess(pi.hProcess, 0);
     _ = k32.CloseHandle(pi.hThread);
