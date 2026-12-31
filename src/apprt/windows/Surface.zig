@@ -2016,13 +2016,13 @@ pub const Surface = struct {
     /// clipboard holds by then, as macOS does.
     fn completeKitty(self: *Surface, state: apprt.ClipboardRequest, complete: CoreSurface.CompleteClipboard) void {
         self.completeClipboard(state, complete) catch |err| switch (err) {
-            error.UnauthorizedPaste => switch (ClipboardDialog.ask(
+            error.UnauthorizedPaste => switch (if (self.canAsk()) ClipboardDialog.ask(
                 self.app,
                 self.hwnd,
                 self.window,
                 state,
                 complete.contents,
-            )) {
+            ) else .deny) {
                 .deny => self.denyClipboard(state),
                 .allow, .allow_and_remember => |answer| {
                     var allowed = complete;
@@ -2086,6 +2086,18 @@ pub const Surface = struct {
         };
     }
 
+    /// Whether the user can be asked about a clipboard request of this
+    /// terminal's. Not while its console's program has the window hidden
+    /// (`Window.console_hidden`): the question would come over another
+    /// window, about one that nobody sees, so what needs an answer is
+    /// refused, logged. What the configuration allows is not asked about,
+    /// and is done.
+    fn canAsk(self: *const Surface) bool {
+        if (!self.window.console_hidden) return true;
+        log.info("refused a clipboard request that asks: its window is hidden by its program", .{});
+        return false;
+    }
+
     /// Paste `contents` for `state` if the user says so, else deny it
     /// (`completePaste`).
     fn confirmPaste(
@@ -2093,6 +2105,7 @@ pub const Surface = struct {
         state: apprt.ClipboardRequest,
         contents: []const terminal.clipboard.Content,
     ) !void {
+        if (!self.canAsk()) return self.denyClipboard(state);
         var question: Question = .{};
         // MessageBoxW runs a nested modal loop. Win32 messages keep
         // pumping, but `core_app.tick` does not (`confirm` raises
@@ -2231,7 +2244,6 @@ pub const Surface = struct {
         contents: []const apprt.ClipboardContent,
         confirm_write: bool,
     ) !void {
-        var question: Question = .{};
         if (!self.supportsClipboard(clipboard_type)) return;
         // As for a read (`clipboardRequest`).
         if (self.parked) return;
@@ -2244,12 +2256,7 @@ pub const Surface = struct {
                 log.info("selection clipboard write had nothing to hold", .{});
                 return error.NothingWritable;
             }
-            if (confirm_write and !confirm(
-                self.app,
-                self.hwnd,
-                clipboardPrompt(.osc_52_write, &question),
-                .cancel,
-            )) return;
+            if (confirm_write and !self.confirmWrite()) return;
             return self.app.selection.set(contents, confirm_write);
         }
 
@@ -2260,12 +2267,7 @@ pub const Surface = struct {
             return error.NothingWritable;
         }
 
-        if (confirm_write and !confirm(
-            self.app,
-            self.hwnd,
-            clipboardPrompt(.osc_52_write, &question),
-            .cancel,
-        )) return;
+        if (confirm_write and !self.confirmWrite()) return;
 
         // An error when nothing could be written: the core must not believe
         // a copy landed when it did not.
@@ -2274,6 +2276,13 @@ pub const Surface = struct {
         if (AppNotice.Message.ofWrite(&self.app.config, clipboard_type, written)) |message| {
             AppNotice.show(self.window.noticeTarget(self), message);
         }
+    }
+
+    /// Ask whether the program may write to the clipboard (`setClipboard`).
+    fn confirmWrite(self: *Surface) bool {
+        if (!self.canAsk()) return false;
+        var question: Question = .{};
+        return confirm(self.app, self.hwnd, clipboardPrompt(.osc_52_write, &question), .cancel);
     }
 
     /// The console handed off for this terminal, if any: the core shows

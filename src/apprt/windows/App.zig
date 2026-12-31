@@ -2491,7 +2491,8 @@ pub const App = struct {
     /// this runtime never does there: WM_SIZE would call into the core.
     ///
     /// A window its console's program hid owns none either, for the same
-    /// reason (`Window.console_hidden`).
+    /// reason (`Window.console_hidden`), and a clipboard request of its
+    /// terminal's that would ask is refused (`Surface.canAsk`).
     ///
     /// A frame with a title prompt open is disabled by it, so the prompt
     /// is the owner instead: the activation then comes back to it, and the
@@ -47281,6 +47282,141 @@ fn testConsoleWindowHidden() !void {
     try std.testing.expect(!window.console_hidden);
     try std.testing.expect(!window.closing);
     core_app.focused_surface = null;
+    core_app.surfaces.clearRetainingCapacity();
+}
+
+test "win32: a clipboard request that would ask is refused while its console's program has the window hidden" {
+    try testOnOwnDesktop(testConsoleWindowClipboard, .{});
+}
+
+fn testConsoleWindowClipboard() !void {
+    const alloc = std.testing.allocator;
+    var core_app: CoreApp = undefined;
+    core_app.alloc = alloc;
+    core_app.surfaces = .empty;
+    defer core_app.surfaces.deinit(alloc);
+    core_app.focused_surface = null;
+    var app: App = undefined;
+    try testApp(&app, &core_app);
+    try registerClasses(app.hinstance);
+    defer unregisterClasses(app.hinstance);
+    try TestConsole.register(app.hinstance);
+    defer TestConsole.unregister(app.hinstance);
+    defer testCleanup(&app);
+    const clipboard = @import("clipboard.zig");
+    const ClipboardDialog = @import("ClipboardDialog.zig");
+    const message_box = &@import("dialog.zig").test_message_box;
+
+    // The core, which finds each request to need an answer, or none, and
+    // the user, who allows whatever is asked.
+    const Seen = struct {
+        var asks = true;
+        var boxes: usize = 0;
+        var completed: usize = 0;
+        var denied: usize = 0;
+
+        fn complete(_: *Surface, state: apprt.ClipboardRequest, done: CoreSurface.CompleteClipboard) Surface.TestClipboardError!void {
+            if (asks and !done.confirmed) return error.UnauthorizedPaste;
+            completed += 1;
+            consume(state);
+        }
+        fn deny(_: *Surface, state: apprt.ClipboardRequest) void {
+            denied += 1;
+            consume(state);
+        }
+        fn consume(state: apprt.ClipboardRequest) void {
+            switch (state) {
+                .kitty_read => |kitty| kitty.destroy(),
+                .kitty_write => |kitty| kitty.destroy(),
+                else => {},
+            }
+        }
+        fn box(_: ?win32.HWND, _: win32.LPCWSTR, _: win32.UINT) c_int {
+            boxes += 1;
+            return win32.IDOK;
+        }
+        fn dialog(hwnd: win32.HWND) void {
+            boxes += 1;
+            _ = win32.SendMessageW(hwnd, win32.WM_COMMAND, win32.IDOK, 0);
+        }
+        /// Every request that can ask, each answered, and how many were
+        /// asked about, done and refused since the last call.
+        fn requests(pane: *Surface) ![3]usize {
+            const a = std.testing.allocator;
+            boxes = 0;
+            completed = 0;
+            denied = 0;
+            const read = try testKittyRead(a, .selection, &.{"text/plain"}, false);
+            try std.testing.expectEqual(.started, try pane.clipboardRequest(.selection, .{ .kitty_read = read }));
+            const write = try testKittyWrite(a, .selection, "w");
+            try std.testing.expectEqual(.started, try pane.clipboardRequest(.selection, .{ .kitty_write = write }));
+            try std.testing.expectEqual(.started, try pane.clipboardRequest(.selection, .{ .osc_52_read = .selection }));
+            return .{ boxes, completed, denied };
+        }
+        /// What the app's own clipboard holds after a write of `text`.
+        fn written(pane: *Surface, text: [:0]const u8, ask: bool) !bool {
+            const a = std.testing.allocator;
+            boxes = 0;
+            try pane.setClipboard(.selection, &.{.{ .mime = "text/plain", .data = text }}, ask);
+            var arena: std.heap.ArenaAllocator = .init(a);
+            defer arena.deinit();
+            const found = try pane.app.selection.read(arena.allocator(), &.{"text/plain"}, false);
+            return found.contents().len == 1 and std.mem.eql(u8, found.contents()[0].data, text);
+        }
+    };
+    Seen.asks = true;
+    Surface.test_clipboard_core = &Seen.complete;
+    defer Surface.test_clipboard_core = null;
+    Surface.test_clipboard_deny = &Seen.deny;
+    defer Surface.test_clipboard_deny = null;
+    ClipboardDialog.test_run = &Seen.dialog;
+    defer ClipboardDialog.test_run = null;
+    message_box.* = &Seen.box;
+    defer message_box.* = null;
+
+    // Beside a window of the user's, which would own the questions.
+    const window = try testFrame(&app);
+    const pane = try testPane(&app, window);
+    window.tab().tree = try .init(alloc, pane);
+    window.tab().focused = pane;
+    _ = win32.ShowWindow(window.hwnd, win32.SW_SHOWNOACTIVATE);
+    window.relayout();
+    const user = try testFrame(&app);
+    const users = try testPane(&app, user);
+    user.tab().tree = try .init(alloc, users);
+    user.tab().focused = users;
+    _ = win32.ShowWindow(user.hwnd, win32.SW_SHOWNOACTIVATE);
+    try core_app.surfaces.appendSlice(alloc, &.{ pane, users });
+    const console: TestConsole = try .open(app.hinstance, window.hwnd, TestConsole.class_name);
+    const watch = try TestConsole.watch(pane);
+    try console.show(watch, window, win32.SW_SHOWNOACTIVATE);
+
+    // Shown, each is asked about and allowed.
+    try std.testing.expect(try Seen.written(pane, "one", true));
+    try std.testing.expectEqual(1, Seen.boxes);
+    try std.testing.expectEqual([3]usize{ 3, 3, 0 }, try Seen.requests(pane));
+
+    // Hidden, none is asked about, and each is refused, once.
+    try console.show(watch, window, win32.SW_HIDE);
+    try std.testing.expect(window.console_hidden);
+    try std.testing.expect(!try Seen.written(pane, "two", true));
+    try std.testing.expectEqual(0, Seen.boxes);
+    try std.testing.expectEqual([3]usize{ 0, 0, 3 }, try Seen.requests(pane));
+
+    // Nor is the system's clipboard written to.
+    {
+        const saved = try clipboard.TestSaved.save(window.hwnd);
+        defer saved.restore(window.hwnd);
+        try pane.setClipboard(.standard, &.{.{ .mime = "text/plain", .data = "refused" }}, true);
+        const text = try clipboard.readClipboardText(alloc, window.hwnd);
+        defer if (text) |t| alloc.free(t);
+        if (text) |t| try std.testing.expect(!std.mem.eql(u8, t, "refused"));
+    }
+
+    // What needs no answer is done all the same.
+    Seen.asks = false;
+    try std.testing.expect(try Seen.written(pane, "three", false));
+    try std.testing.expectEqual([3]usize{ 0, 3, 0 }, try Seen.requests(pane));
     core_app.surfaces.clearRetainingCapacity();
 }
 
