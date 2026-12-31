@@ -1455,11 +1455,7 @@ test "WindowsPty: a pseudoconsole is released through the package" {
 test "WindowsPty: a console's processes are its program and its host" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const testing = std.testing;
-    const k32 = struct {
-        extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
-        extern "kernel32" fn GetPriorityClass(windows.HANDLE) callconv(.winapi) windows.DWORD;
-        extern "kernel32" fn SetPriorityClass(windows.HANDLE, windows.DWORD) callconv(.winapi) windows.BOOL;
-    };
+    const k32 = windows.exp.kernel32;
     const current = std.os.windows.GetCurrentProcess();
     const id = k32.GetProcessId(current);
     const class = k32.GetPriorityClass(current);
@@ -1502,17 +1498,17 @@ test "WindowsPty: a console's processes are its program and its host" {
 
     // Windows hands a console over with its host.
     var ends: [4][2]windows.HANDLE = undefined;
-    for (&ends) |*e| try testing.expect(windows.exp.kernel32.CreatePipe(&e[0], &e[1], null, 0) != windows.FALSE);
+    for (&ends) |*e| try testing.expect(k32.CreatePipe(&e[0], &e[1], null, 0) != windows.FALSE);
     defer for (ends) |e| {
-        _ = windows.exp.kernel32.CloseHandle(e[0]);
+        _ = k32.CloseHandle(e[0]);
     };
     const opened = try WindowsPty.openHandoff(.{
         .signal = ends[0][1],
         .reference = ends[1][1],
         .server = try windows.duplicateHandle(current),
     });
-    _ = windows.exp.kernel32.CloseHandle(opened.host_in);
-    _ = windows.exp.kernel32.CloseHandle(opened.host_out);
+    _ = k32.CloseHandle(opened.host_in);
+    _ = k32.CloseHandle(opened.host_out);
     var handed = opened.pty;
     defer handed.deinit();
     {

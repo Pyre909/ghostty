@@ -3621,12 +3621,9 @@ test "Exec: stopping a handed-off console ends its program by closing it" {
 
     // The program is the one handed over.
     {
-        const GetProcessId = struct {
-            extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
-        }.GetProcessId;
         const processes = sub.processes();
         defer processes.deinit();
-        try testing.expectEqual(GetProcessId(client), GetProcessId(processes.program.?));
+        try testing.expectEqual(k32.GetProcessId(client), k32.GetProcessId(processes.program.?));
     }
 
     // Still running until the console closes.
@@ -3707,9 +3704,7 @@ test "Exec: a command's console host is told what the terminal is" {
     try testWaitOutput(fds.read, "n24-ready");
     // Its program and its host, for the apprt.
     {
-        const k32 = struct {
-            extern "kernel32" fn GetProcessId(windows.HANDLE) callconv(.winapi) windows.DWORD;
-        };
+        const k32 = windows.exp.kernel32;
         const processes = sub.processes();
         defer processes.deinit();
         try testing.expectEqual(k32.GetProcessId(sub.process.?.fork_exec.pid.?), k32.GetProcessId(processes.program.?));

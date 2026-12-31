@@ -180,6 +180,8 @@ pub const PROC_THREAD_ATTRIBUTE_ADDITIVE = 0x00040000;
 pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
 pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
+pub const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+pub const PROCESS_SET_INFORMATION = 0x0200;
 /// CreatePseudoConsole dwFlags, as Microsoft's ConPTY package
 /// (Microsoft.Windows.Console.ConPTY) names them in its conpty.h: how the
 /// console host measures text, a grapheme cluster as one character or
@@ -197,8 +199,6 @@ pub const STD_ERROR_HANDLE: DWORD = 0xFFFFFFF4;
 pub const STD_INPUT_HANDLE: DWORD = 0xFFFFFFF6;
 pub const STD_OUTPUT_HANDLE: DWORD = 0xFFFFFFF5;
 pub const SYNCHRONIZE = 0x00100000;
-pub const PROCESS_SET_INFORMATION = 0x0200;
-pub const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0x00000000;
@@ -584,6 +584,15 @@ pub const exp = struct {
             lpExitTime: *FILETIME,
             lpKernelTime: *FILETIME,
             lpUserTime: *FILETIME,
+        ) callconv(.winapi) BOOL;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocessid
+        pub extern "kernel32" fn GetProcessId(Process: HANDLE) callconv(.winapi) DWORD;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getpriorityclass
+        pub extern "kernel32" fn GetPriorityClass(hProcess: HANDLE) callconv(.winapi) DWORD;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setpriorityclass
+        pub extern "kernel32" fn SetPriorityClass(
+            hProcess: HANDLE,
+            dwPriorityClass: DWORD,
         ) callconv(.winapi) BOOL;
         /// https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemtimepreciseasfiletime
         pub extern "kernel32" fn GetSystemTimePreciseAsFileTime(
