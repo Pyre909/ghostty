@@ -1231,9 +1231,10 @@ test "WindowsPty: a console whose host has ended takes a new size" {
     var pty = try Pty.open(.{}, .{});
     defer pty.deinit();
     pty.console.conpty.functions.resize = &Resize.resize;
-    for ([_]std.os.windows.Win32Error{ .NO_DATA, .BROKEN_PIPE }) |gone| {
+    // HRESULT_FROM_WIN32 of ERROR_NO_DATA and of ERROR_BROKEN_PIPE.
+    for ([_]u32{ 0x800700E8, 0x8007006D }) |gone| {
         pty.size = .{};
-        Resize.result = WindowsPty.hresult(gone);
+        Resize.result = @bitCast(gone);
         try pty.setSize(size);
         try testing.expectEqual(size, try pty.getSize());
     }
@@ -1241,6 +1242,39 @@ test "WindowsPty: a console whose host has ended takes a new size" {
     Resize.result = WindowsPty.hresult(.INVALID_PARAMETER);
     try testing.expectError(error.ResizeFailed, pty.setSize(size));
     try testing.expectEqual(winsize{}, try pty.getSize());
+}
+
+test "WindowsPty: a handed-off console that a size does not reach keeps its own" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    const k32 = windows.exp.kernel32;
+
+    // A pipe's read end as the signal: writing to it is refused.
+    var ends: [3][2]windows.HANDLE = undefined;
+    for (&ends) |*e| try testing.expect(k32.CreatePipe(&e[0], &e[1], null, 0) != windows.FALSE);
+    defer for (ends, 0..) |e, i| {
+        _ = k32.CloseHandle(e[if (i == 0) 1 else 0]);
+    };
+    const opened = try WindowsPty.openHandoff(.{
+        .signal = ends[0][0],
+        .reference = ends[1][1],
+        .server = ends[2][1],
+    });
+    _ = k32.CloseHandle(opened.host_in);
+    _ = k32.CloseHandle(opened.host_out);
+    var pty = opened.pty;
+    defer pty.deinit();
+
+    const before = try pty.getSize();
+    try testing.expectError(error.ResizeFailed, pty.setSize(.{
+        .ws_row = 31,
+        .ws_col = 101,
+        .ws_xpixel = 0,
+        .ws_ypixel = 0,
+    }));
+    try testing.expectEqual(before, try pty.getSize());
+    // The host was not told our size, so the console must not end yet.
+    try testing.expectEqual(ends[1][1], pty.console.handoff.reference.?);
 }
 
 /// Stand-ins for the package's functions beyond kernel32's, which record
