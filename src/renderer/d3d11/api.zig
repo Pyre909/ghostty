@@ -1453,7 +1453,8 @@ test "d3d11 api: declarations match the Windows headers" {
         "IDCompositionVisual",
     }) ++ &[_]com_abi.Entry{.{ .zig = ID3DBlob, .c = "ID3D10Blob" }});
     com_abi.expectDecls(@This(), &.{
-        // dcomp.h, which declares for C++ only.
+        // Of dcomp.h, which is not translated: its interfaces are for C++
+        // only. The function itself is declared for C too.
         "DCompositionCreateDeviceFn: the headers have none",
     });
 }

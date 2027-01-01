@@ -5,9 +5,8 @@
 //! Every public interface and extern struct of the files below is checked,
 //! and every public function, function pointer type, whole-number constant
 //! and enum of win32.zig, os/windows.zig, d2d1.zig and About.zig, so one
-//! added later is too. The
-//! lists are of lines the check prints: each is a difference that is meant.
-//! What is left out, and why:
+//! added later is too. The lists are of lines the check prints: each is a
+//! difference that is meant. What is left out, and why:
 //!
 //!   - The Windows Runtime interfaces (toast.zig, input_pane.zig's
 //!     IInputPane2 and SystemColors.zig's IUISettings3): their headers are
