@@ -47411,10 +47411,14 @@ fn testConsoleWindowHidden() !void {
     _ = win32.ShowWindow(user.hwnd, win32.SW_SHOWNOACTIVATE);
     try core_app.surfaces.appendSlice(alloc, &.{ pane, users });
     core_app.focused_surface = &pane.core_surface;
+    pane.core_surface.id = 0x11;
+    users.core_surface.id = 0x22;
     try std.testing.expectEqual(window.hwnd, app.promptOwner(null).?);
     try std.testing.expectEqual(window.hwnd, app.promptOwner(pane.hwnd).?);
     try std.testing.expectEqual(window, app.windowBeside(user, .next).?);
     try std.testing.expectEqual(&pane.core_surface, app.ipcTabParent(0).?);
+    try std.testing.expectEqual(&pane.core_surface, app.ipcTabParent(0x11).?);
+    try std.testing.expectEqual(&users.core_surface, app.ipcTabParent(0x22).?);
     try std.testing.expect(app.undo.parksWindow(&app, window));
     try std.testing.expect(app.undo.parksWindow(&app, user));
 
@@ -47426,6 +47430,7 @@ fn testConsoleWindowHidden() !void {
     // It is not gone to, nor given a tab.
     try std.testing.expectEqual(null, app.windowBeside(user, .next));
     try std.testing.expectEqual(null, app.ipcTabParent(0));
+    try std.testing.expectEqual(null, app.ipcTabParent(0x11));
     // Closed, it is not kept for `undo`, and with the user's own closed
     // there is no window left to take one back from.
     try std.testing.expect(!app.undo.parksWindow(&app, window));
