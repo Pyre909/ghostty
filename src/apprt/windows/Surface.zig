@@ -1682,6 +1682,13 @@ pub const Surface = struct {
         return self.app;
     }
 
+    /// Whether something new can open for this terminal, a tab beside it or
+    /// what goes over its window: not once it or its window is closing, nor
+    /// in a window its console's program hid (`Window.hideForConsole`).
+    pub fn takesNew(self: *const Surface) bool {
+        return !self.closing and !self.window.closing and !self.window.console_hidden;
+    }
+
     /// The core asks the runtime to close this surface. `process_alive` means
     /// a child process is still running and the user should be asked.
     ///

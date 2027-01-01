@@ -593,7 +593,7 @@ pub fn open(surface: *Surface) bool {
     const app = window.app;
     const o = &window.overview;
     if (o.hwnd != null) return true;
-    if (surface.closing or window.closing or window.console_hidden) return false;
+    if (!surface.takesNew()) return false;
     if (window.title_prompt.hwnd != null) {
         log.info("no tab overview over a title prompt", .{});
         return false;

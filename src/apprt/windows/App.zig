@@ -938,22 +938,15 @@ pub const App = struct {
 
     /// The terminal an IPC new tab goes beside, as GTK picks it: the one
     /// of `id` (`CoreApp.findSurfaceByID`), else the focused one; null for
-    /// none, which opens a window for it. Not one closing, nor one of a
-    /// window closing.
+    /// none, which opens a window for it. Only one that takes something
+    /// new (`Surface.takesNew`).
     fn ipcTabParent(self: *App, id: u64) ?*CoreSurface {
         if (id != 0) {
-            if (self.core_app.findSurfaceByID(id)) |core| if (opensBeside(core)) return core;
+            if (self.core_app.findSurfaceByID(id)) |core| if (core.rt_surface.takesNew()) return core;
             log.info("no terminal of id 0x{x:0>16} for the IPC new tab, beside the focused one instead", .{id});
         }
         const focused = self.core_app.focusedSurface() orelse return null;
-        return if (opensBeside(focused)) focused else null;
-    }
-
-    /// Whether a new tab can go beside `core`: not if it is closing, or
-    /// its window is, nor in a window its console's program hid.
-    fn opensBeside(core: *CoreSurface) bool {
-        const surface = core.rt_surface;
-        return !surface.closing and !surface.window.closing and !surface.window.console_hidden;
+        return if (focused.rt_surface.takesNew()) focused else null;
     }
 
     /// Serve the console handoff class (`handoff`), or log why not: a

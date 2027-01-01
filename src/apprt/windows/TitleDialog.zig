@@ -121,7 +121,7 @@ pub fn open(surface: *Surface, target: Target) bool {
     }
     // Nor for a window its console's program hid, which would come back
     // held disabled by a prompt not on the screen.
-    if (surface.closing or window.closing or window.console_hidden) return false;
+    if (!surface.takesNew()) return false;
 
     const tab: ?*Tab = switch (target) {
         .surface, .window => null,
