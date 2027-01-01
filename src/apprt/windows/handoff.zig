@@ -12,9 +12,11 @@
 //!
 //! The class object is registered from a thread of its own in the
 //! multithreaded apartment, as the UI thread's is single-threaded: COM
-//! calls it on its own threads, so a busy UI thread never holds a console
-//! up. A call queues what it got (`take`) and posts a message to a window
-//! of the UI thread, as `IpcServer` does with a request.
+//! calls it on its own threads, so a busy UI thread holds a console up for
+//! `wait_ms` at most. A call queues what it got (`take`) and posts a message
+//! to a window of the UI thread, as `IpcServer` does with a request. It then
+//! sends the message too, to wait until the console's window is watched
+//! before its program starts (`queue`).
 //!
 //! Windows ignores the user's classes for an elevated caller: an elevated
 //! console never comes here, and keeps the inbox conhost.
@@ -120,8 +122,8 @@ var shared: struct {
     mutex: std.Io.Mutex = .init,
     /// The server's (`Server.start`): the queue's, set with `hwnd`.
     alloc: std.mem.Allocator = undefined,
-    /// Where a call posts `message`; null while no server runs, when a
-    /// call is refused.
+    /// Where a call posts and sends `message`; null while no server runs,
+    /// when a call is refused.
     hwnd: ?win32.HWND = null,
     message: win32.UINT = 0,
     entries: std.ArrayList(Entry) = .empty,
@@ -188,10 +190,10 @@ pub const Server = struct {
 
     pub const Error = std.Thread.SpawnError || error{ EventFailed, RegisterFailed, OutOfMemory };
 
-    /// Serve the class to the callers of `context`, posting `message` to
-    /// `hwnd` as consoles come (`take`), until stopped or, with `watch`,
-    /// until the class names another executable. The queue is allocated
-    /// with `alloc`. One server at a time.
+    /// Serve the class to the callers of `context`, posting and sending
+    /// `message` to `hwnd` as consoles come (`take`), until stopped or, with
+    /// `watch`, until the class names another executable. The queue is
+    /// allocated with `alloc`. One server at a time.
     pub fn start(
         alloc: std.mem.Allocator,
         hwnd: win32.HWND,
