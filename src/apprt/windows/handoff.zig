@@ -572,8 +572,10 @@ fn queue(entry: Entry) error{ NotServing, OutOfMemory, PostFailed }!void {
     // which does not return for it, so the loop would not go on to open
     // the window. Outside the lock, which `take` needs.
     const ms = if (builtin.is_test) test_wait_ms else wait_ms;
-    if (win32.SendMessageTimeoutW(hwnd, message, 0, 0, win32.SMTO_ABORTIFHUNG, ms, null) == 0)
+    if (win32.SendMessageTimeoutW(hwnd, message, 0, 0, win32.SMTO_ABORTIFHUNG, ms, null) == 0) {
         log.info("the UI thread did not take a console handed off in time err={}", .{win32.GetLastError()});
+        if (builtin.is_test) test_unanswered += 1;
+    }
 }
 
 /// How long a console's host waits for the UI thread at most. A thread
@@ -585,6 +587,11 @@ const wait_ms = 300;
 /// machine still takes the console in time.
 pub var test_wait_ms: if (builtin.is_test) win32.UINT else void =
     if (builtin.is_test) 10_000 else {};
+
+/// For tests: how many calls gave up their wait for the UI thread. To be
+/// read once the thread that called has ended.
+var test_unanswered: if (builtin.is_test) u32 else void =
+    if (builtin.is_test) 0 else {};
 
 /// For tests: the post to the UI thread fails, as with its queue full.
 pub var test_post_fails: if (builtin.is_test) bool else void =
@@ -623,6 +630,7 @@ pub const TestCaller = struct {
     /// for the UI thread meanwhile, which the class waits for: it handles
     /// what is sent to its windows, and leaves what is posted.
     pub fn call(self: *TestCaller) !void {
+        const unanswered = test_unanswered;
         const thread = try std.Thread.spawn(.{}, run, .{self});
         while (!self.returned.load(.acquire)) {
             IpcServer.testHandleSent();
@@ -630,6 +638,9 @@ pub const TestCaller = struct {
         }
         thread.join();
         try std.testing.expectEqual(win32.S_OK, self.hr);
+        // The class was answered. It would not be if it sent the message
+        // with the lock held, which `take` waits for.
+        try std.testing.expectEqual(unanswered, test_unanswered);
         // The console's host is told to show its window before the call
         // returns (`Pty.showConsole`), ahead of anything else.
         var message: [2]u16 = undefined;
@@ -852,11 +863,13 @@ test "win32: a console handed off waits a while for a UI thread that is busy, an
     IpcServer.testHandleSent();
     var caller: TestCaller = .init(false);
     defer caller.deinit();
+    const unanswered = test_unanswered;
     const before = win32.GetTickCount64();
     const thread = try std.Thread.spawn(.{}, TestCaller.run, .{&caller});
     thread.join();
     const took = win32.GetTickCount64() - before;
     try testing.expectEqual(win32.S_OK, caller.hr);
+    try testing.expectEqual(unanswered + 1, test_unanswered);
     // Less the clock's step, of up to 16 ms at either end.
     try testing.expect(took >= 100 - 2 * 16);
     // And not for as long as this thread stays away.
