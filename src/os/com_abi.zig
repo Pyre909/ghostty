@@ -148,8 +148,10 @@ pub fn expectDecls(comptime M: type, comptime known: []const []const u8) void {
 /// translated headers `c`, one per line, or an empty string: its functions
 /// with a calling convention other than Zig's own, the types of pointers to
 /// such functions, its whole-number constants, and the enums declared in it.
-/// A name the headers do not declare is a line too. Interfaces and structs
-/// are `entriesOf`'s.
+/// A type of pointers to functions that is named as a Windows function's is
+/// checked whatever its convention, which is easily left out of one. A name
+/// the headers do not declare is a line too. Interfaces and structs are
+/// `entriesOf`'s.
 pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
     @setEvalBranchQuota(10_000_000);
     comptime var out: []const u8 = "";
@@ -170,12 +172,14 @@ pub fn declMismatches(comptime c: type, comptime M: type) []const u8 {
             .type => if (@typeInfo(value) == .@"enum" and declaredIn(M, value)) {
                 checked += 1;
                 out = out ++ checkEnum(c, name, value);
-            } else if (fnOf(value)) |f| if (foreign(f)) {
-                checked += 1;
+            } else if (fnOf(value)) |f| {
                 // Ours for a function looked up at run time, or the headers'
                 // own for one that Windows calls (WNDPROC).
-                const theirs = if (std.mem.endsWith(u8, name, "Fn")) name[0 .. name.len - 2] else name;
-                out = out ++ checkFunction(c, name, theirs, f);
+                const looked_up = std.mem.cutSuffix(u8, name, "Fn");
+                if (foreign(f) or looked_up != null or @hasDecl(c, name)) {
+                    checked += 1;
+                    out = out ++ checkFunction(c, name, looked_up orelse name, f);
+                }
             },
             else => {},
         }
@@ -1140,6 +1144,12 @@ test "com abi: each seeded defect of a function pointer's type is caught" {
         "THINGPROCFn: parameter 0 is *IWrong, the header's is *IOther\n" ++
         "THING_NAME: the headers' is no function\n" ++
         "THING_DESC: the headers' is no function\n");
+    // The convention left out, which makes the type one of Zig's functions.
+    try expectLines(struct {
+        pub const OpenThingFn = *const fn (name: [*:0]const u16, desc: ?*zig_side.THING_DESC, flags: u32) ?plain.HTHING;
+        pub const THINGPROC = *const fn (other: *zig_side.IOther, code: u32) i32;
+    }, "OpenThingFn: called as auto, the header's as " ++ @tagName(cc) ++ "\n" ++
+        "THINGPROC: called as auto, the header's as " ++ @tagName(cc) ++ "\n");
 }
 
 test "com abi: each seeded constant and enum defect is caught" {
