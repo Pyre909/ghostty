@@ -621,15 +621,11 @@ pub const TestCaller = struct {
 
     /// Hand the class a console, which it must take. This thread stands in
     /// for the UI thread meanwhile, which the class waits for: it handles
-    /// what is sent to its windows, and leaves what is posted. It looks for
-    /// a message nobody posts, as a look that finds one takes no notice of
-    /// the rest.
+    /// what is sent to its windows, and leaves what is posted.
     pub fn call(self: *TestCaller) !void {
         const thread = try std.Thread.spawn(.{}, run, .{self});
-        const none = win32.WM_APP + 0x3FFF;
-        var msg: win32.MSG = undefined;
         while (!self.returned.load(.acquire)) {
-            _ = win32.PeekMessageW(&msg, null, none, none, win32.PM_NOREMOVE);
+            IpcServer.testHandleSent();
             win32.Sleep(1);
         }
         thread.join();
@@ -853,8 +849,7 @@ test "win32: a console handed off waits a while for a UI thread that is busy, an
 
     // This thread looks at no message until the call is over, but just
     // before: one that has not for 5 s is not waited for at all.
-    var msg: win32.MSG = undefined;
-    _ = win32.PeekMessageW(&msg, null, win32.WM_APP + 0x3FFF, win32.WM_APP + 0x3FFF, win32.PM_NOREMOVE);
+    IpcServer.testHandleSent();
     var caller: TestCaller = .init(false);
     defer caller.deinit();
     const before = win32.GetTickCount64();

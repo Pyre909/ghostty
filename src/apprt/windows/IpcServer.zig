@@ -820,6 +820,17 @@ pub fn testAwaitPost(hwnd: win32.HWND, message: win32.UINT) !void {
     if (msg.message != message) return error.TestUnexpectedMessage;
 }
 
+/// For tests: handle what is sent to this thread's windows, and call the
+/// hooks it set for other threads' events, taking nothing from its queue. A
+/// look that finds a posted message ends there, before the hooks, so this
+/// one is for a message nobody posts: the last number from WM_APP on, which
+/// no message of ours may be given.
+pub fn testHandleSent() void {
+    const unposted = win32.WM_APP + 0x3FFF;
+    var msg: win32.MSG = undefined;
+    _ = win32.PeekMessageW(&msg, null, unposted, unposted, win32.PM_NOREMOVE);
+}
+
 /// Whether a post to `hwnd` is waiting, taking it.
 fn testPosted(hwnd: win32.HWND) bool {
     var msg: win32.MSG = undefined;

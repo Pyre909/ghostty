@@ -46950,10 +46950,8 @@ const TestConsole = struct {
     /// That `of` hears nothing, looked for as `awaitEvent` does, for as
     /// long as an event that comes has ever been seen to take, and more.
     fn expectQuiet(of: *const ConsoleWindow) !void {
-        const none = win32.WM_APP + 0x3FFF;
-        var msg: win32.MSG = undefined;
         for (0..10) |_| {
-            _ = win32.PeekMessageW(&msg, null, none, none, win32.PM_NOREMOVE);
+            IpcServer.testHandleSent();
             win32.Sleep(10);
         }
         try std.testing.expect(!of.changed);
@@ -46962,13 +46960,9 @@ const TestConsole = struct {
 
     /// Look at this thread's queue, in which the hook is called, taking
     /// nothing from it, until `of` has an event, for two seconds at most.
-    /// For a message nobody posts: a look that finds one ends there,
-    /// before the hook is called.
     fn awaitEvent(of: *const ConsoleWindow) !void {
-        const none = win32.WM_APP + 0x3FFF;
-        var msg: win32.MSG = undefined;
         for (0..200) |_| {
-            _ = win32.PeekMessageW(&msg, null, none, none, win32.PM_NOREMOVE);
+            IpcServer.testHandleSent();
             if (of.changed) return;
             win32.Sleep(10);
         }
