@@ -253,21 +253,25 @@ fn checkConstant(
         .int, .comptime_int => {},
         else => return label ++ ": the headers' is no whole number\n",
     }
-    // Only a constant of 32 bits or fewer can equal the header's by its bits
-    // alone: a `usize` of 0xFFFFFFFF is not a header's -1.
-    const T = @TypeOf(value);
-    const narrow = T == comptime_int or @typeInfo(T).int.bits <= 32;
-    if (@as(i128, value) == @as(i128, h) or (narrow and sameBits(value, h))) return "";
+    // Only two constants of 32 bits or fewer can be equal by their bits
+    // alone: a `usize` of 0xFFFFFFFF is not a header's -1, and neither is a
+    // `u32` of it a -1 of 64 bits.
+    const by_bits = narrow(@TypeOf(value)) and narrow(@TypeOf(h));
+    if (@as(i128, value) == @as(i128, h) or (by_bits and sameBits(value, h))) return "";
     return std.fmt.comptimePrint("{s}: {d}, the header's is {d}\n", .{ label, value, h });
 }
 
-/// Whether two constants are the same 32 bits: a macro gives an HRESULT or
-/// a DWORD of all ones as a signed or an unsigned long as it happens to be
-/// written, and either reaches the call as those bits.
+/// Whether a constant of type `T` has 32 bits or fewer wherever it is used.
+/// One without a type takes the width of each place that uses it.
+fn narrow(comptime T: type) bool {
+    return T != comptime_int and @typeInfo(T).int.bits <= 32;
+}
+
+/// Whether two constants, each of 32 bits or fewer, are the same 32 bits: a
+/// macro gives an HRESULT or a DWORD of all ones as a signed or an unsigned
+/// long as it happens to be written, and either reaches the call as those
+/// bits.
 fn sameBits(comptime a: i128, comptime b: i128) bool {
-    const min = std.math.minInt(i32);
-    const max = std.math.maxInt(u32);
-    if (a < min or a > max or b < min or b > max) return false;
     return @as(u32, @truncate(@as(u128, @bitCast(a)))) == @as(u32, @truncate(@as(u128, @bitCast(b))));
 }
 
@@ -282,7 +286,8 @@ fn checkEnum(comptime c: type, comptime name: []const u8, comptime E: type) []co
         const long = name ++ "_" ++ field;
         const short = name[0 .. std.mem.lastIndexOfScalar(u8, name, '_') orelse name.len] ++ "_" ++ field;
         const theirs = if (@hasDecl(c, long)) long else if (@hasDecl(c, short)) short else field;
-        out = out ++ checkConstant(c, name ++ "." ++ field, theirs, value);
+        // As wide as the enum is: `field_values` has them without a type.
+        out = out ++ checkConstant(c, name ++ "." ++ field, theirs, @as(info.tag_type, value));
     }
     return out;
 }
@@ -762,9 +767,11 @@ const FakeHeaders = struct {
     pub const THING_NONE = @as(c_int, 0);
     pub const THING_ALL = -@as(c_int, 1);
     pub const THING_WIDE = @as(c_ulonglong, 0x1_0000_0001);
+    pub const THING_ALL_WIDE = -@as(c_longlong, 1);
     pub const THING_NAME = "thing";
     pub const KIND_FLAT = @as(c_int, 2);
     pub const KindRound = @as(c_int, 3);
+    pub const KIND_ALL = -@as(c_int, 1);
     pub const SHADE_DARK = @as(c_int, 4);
     pub const struct__OUTER_INNER = extern struct { unused: c_int };
     pub const OUTER_INNER = struct__OUTER_INNER;
@@ -1167,10 +1174,25 @@ test "com abi: each seeded constant and enum defect is caught" {
         "KIND.FLAT: 5, the header's is 2\n" ++
         "KIND.SQUARE: the headers have none\n" ++
         "SHADE_MODE.DARK: 1, the header's is 4\n");
-    // The header's 32 bits, in a constant that is wider.
+    // The header's 32 bits, in a constant that is wider, or that is as wide
+    // as the place it is used in.
     try expectLines(struct {
         pub const THING_ALL: u64 = 0xFFFFFFFF;
     }, "THING_ALL: 4294967295, the header's is -1\n");
+    try expectLines(struct {
+        pub const THING_ALL = 0xFFFFFFFF;
+    }, "THING_ALL: 4294967295, the header's is -1\n");
+    // The low 32 bits of a header's constant that is wider.
+    try expectLines(struct {
+        pub const THING_ALL_WIDE: u32 = 0xFFFFFFFF;
+    }, "THING_ALL_WIDE: 4294967295, the header's is -1\n");
+    // An enum's values are as wide as the enum.
+    try expectLines(struct {
+        pub const KIND = enum(u32) { ALL = 0xFFFFFFFF };
+    }, "");
+    try expectLines(struct {
+        pub const KIND = enum(u64) { ALL = 0xFFFFFFFF };
+    }, "KIND.ALL: 4294967295, the header's is -1\n");
     // More than 32 bits are not the same as the low ones of them.
     try expectLines(struct {
         pub const THING_NONE = 0x1_0000_0000;
